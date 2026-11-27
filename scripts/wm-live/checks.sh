@@ -345,6 +345,39 @@ check_crash() {
 	all_on_screen "$window_pid" || fail 'a window stayed hidden after the crash' || return 1
 }
 
+# A window that tiling hid, of an app that does not answer when tiling stops,
+# stays at the corner. It must come back by itself when the app runs again.
+readonly STRANDED_SECONDS=12
+check_stranded() {
+	local original
+	start_windows --count 3 || return 1
+	original=$(probe frames "$window_pid")
+	start_app && tile "$window_pid" && hide_two "$window_pid" || return 1
+	kill -STOP "$window_pid"
+	ctl off || fail 'tiling did not stop beside a stopped app' || return 1
+	! all_on_screen "$window_pid" || fail 'no window stayed hidden, so the check would prove nothing' || return 1
+	kill -CONT "$window_pid"
+	wait_for "$STRANDED_SECONDS" frames_are "$original" "$window_pid" 2>/dev/null ||
+		frames_are "$original" "$window_pid" || fail 'a window left hidden at the stop did not come back' || return 1
+}
+
+# The same, but tiling starts again before the app runs again. The next stop
+# must give each window the frame it had before the first start, not the corner.
+check_stranded_restart() {
+	local original
+	start_windows --count 3 || return 1
+	original=$(probe frames "$window_pid")
+	start_app && tile "$window_pid" && hide_two "$window_pid" || return 1
+	kill -STOP "$window_pid"
+	ctl off || fail 'tiling did not stop beside a stopped app' || return 1
+	ctl on >/dev/null || fail 'tiling did not start beside a stopped app' || return 1
+	kill -CONT "$window_pid"
+	wait_for "$STRANDED_SECONDS" eval "query && [[ \$(tiled_count) -eq 3 ]] && frames_match $window_pid" ||
+		fail 'the windows of the app did not tile after it ran again' || return 1
+	ctl off || return 1
+	frames_are "$original" "$window_pid" || fail 'the second stop did not give every window its first frame' || return 1
+}
+
 # The permission goes away: tiling stops, SweetMX says why, app search works.
 # The build acts the loss out; the real permission is not touched.
 check_permission() {

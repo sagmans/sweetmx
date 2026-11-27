@@ -11,7 +11,7 @@
 #        WM_LIVE_EVIDENCE=<folder> sets where the screenshot goes.
 set -euo pipefail
 
-readonly CHECKS=(tile_three tile_and_restore float app_killed sigterm crash permission stopped_app release_program timing)
+readonly CHECKS=(tile_three tile_and_restore float app_killed sigterm crash permission stopped_app stranded stranded_restart release_program timing)
 readonly REQUIRED_TOOLS=(jq perl swiftc screencapture)
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)

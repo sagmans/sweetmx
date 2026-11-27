@@ -407,6 +407,8 @@ No check moves a window that it did not open.
 | `crash`            | After a crash of SweetMX, each hidden window is on the screen.                                                                               |
 | `permission`       | Tiling stops, the status names the cause, and the launcher opens.                                                                            |
 | `stopped_app`      | With a tiled app stopped (SIGSTOP), the launcher opens as fast as before.                                                                    |
+| `stranded`         | A window left hidden at a stop, because its app was stopped, returns to its first frame when the app runs again.                             |
+| `stranded_restart` | The same with tiling started again in between: the next stop gives each window its first frame, not the corner.                              |
 | `release_program`  | The release program holds no control socket code; a development build fails the same check.                                                  |
 | `timing`           | `make benchmark-windows` passes; see [PERFORMANCE.md](PERFORMANCE.md).                                                                       |
 
