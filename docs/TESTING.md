@@ -60,8 +60,10 @@ SweetMX/
 │
 ├── Sources/WMCore/          # Window manager model (Foundation only)
 ├── Sources/WMPlatform/      # Real windows, keys and touches
+├── Sources/WMControl/       # Control socket wire format (development builds only)
 ├── Sources/wm-sim/          # Development tool: runs the model, no window needed
-├── Sources/wmctl/           # Development tool: control client (no commands yet)
+├── Sources/wmctl/           # Development tool: control client for a development build
+├── Sources/wm-windows/      # Development tool: opens test windows for the live checks
 │
 ├── Tests/WMScenarios/       # Window manager scenario files and expected output
 │   └── invalid/             # Files that wm-sim must refuse, and the error for each
@@ -194,7 +196,7 @@ Accessibility tests ensure the UI works with VoiceOver and keyboard navigation.
 
 ### Window manager scenario checks
 
-The window manager lives in four targets beside the app, and it is off by
+The window manager lives in six targets beside the app, and it is off by
 default. [AGENTS.md](../AGENTS.md#targets) lists the targets and what each may
 import.
 
@@ -207,18 +209,20 @@ exit status with the expected result. The checks are in
 make wm-scenarios
 ```
 
-| Scenario                                  | Passes when                                   |
-| ----------------------------------------- | --------------------------------------------- |
-| `wm-sim --version`                        | It prints `wm-sim` and the model version.     |
-| `wm-sim` with no argument                 | It prints the usage text and exits 64.        |
-| `wm-sim` with an unknown flag             | It prints the usage text and exits 64.        |
-| `wm-sim --version` with an extra argument | It prints the usage text and exits 64.        |
-| `wm-sim` with a file that does not exist  | It says it cannot read the file and exits 66. |
-| `wm-sim --fuzz 0`, or a seed of `x`       | It prints the usage text and exits 64.        |
-| Each file in `Tests/WMScenarios/`         | The output equals its `.expected` file.       |
-| Each file in `Tests/WMScenarios/invalid/` | It prints the one expected error, exits 65.   |
-| `wm-sim --fuzz 100000`                    | Every rule holds after each random input.     |
-| `wmctl query`                             | It says it has no commands yet and exits 69.  |
+| Scenario                                    | Passes when                                   |
+| ------------------------------------------- | --------------------------------------------- |
+| `wm-sim --version`                          | It prints `wm-sim` and the model version.     |
+| `wm-sim` with no argument                   | It prints the usage text and exits 64.        |
+| `wm-sim` with an unknown flag               | It prints the usage text and exits 64.        |
+| `wm-sim --version` with an extra argument   | It prints the usage text and exits 64.        |
+| `wm-sim` with a file that does not exist    | It says it cannot read the file and exits 66. |
+| `wm-sim --fuzz 0`, or a seed of `x`         | It prints the usage text and exits 64.        |
+| Each file in `Tests/WMScenarios/`           | The output equals its `.expected` file.       |
+| Each file in `Tests/WMScenarios/invalid/`   | It prints the one expected error, exits 65.   |
+| `wm-sim --fuzz 100000`                      | Every rule holds after each random input.     |
+| `wmctl` with no request                     | It prints the usage text and exits 64.        |
+| `wmctl query` with no build listening       | It says no build listens and exits 69.        |
+| `wmctl` with a socket path that is too long | It refuses the path and exits 64.             |
 
 The model version is `WMVersion.current` in `Sources/WMCore`. It is apart from
 the app version in `Resources/Info.plist`.
@@ -342,17 +346,90 @@ try other inputs:
 swift run wm-sim --fuzz 100000 --seed 7
 ```
 
-`wm-sim` and `wmctl` are never in `SweetMX.app`. `make bundle` fails when the
-bundle holds any program but the app executable, in any folder.
+`wm-sim`, `wmctl` and `wm-windows` are never in `SweetMX.app`. `make bundle`
+fails when the bundle holds any program but the app executable, in any folder.
 `make bundle-check` runs the same check on a bundle that exists.
+
+### Control socket (development builds only)
+
+A development build listens on a Unix socket, so `wmctl` can read the window
+manager's state and send it commands. The code is in `#if DEBUG`. The release
+program must not hold it: a socket that moves windows on request is an attack
+surface. `make release-check` builds the release program and reads its symbols
+and its text to prove that. `make bundle` and the `pre-push` hook run it.
+
+The socket is for the user who started SweetMX only. Its folder has mode 0700,
+the socket has mode 0600, and the build refuses a caller with another user ID.
+`SWEETMX_WM_SOCKET` sets the path; the folder must exist with mode 0700.
+
+| Request                                    | Result                                                        |
+| ------------------------------------------ | ------------------------------------------------------------- |
+| `wmctl query`                              | JSON: status, tiling area, model state, each window's frames. |
+| `wmctl do <command>`                       | Runs one model command (as in a scenario file), then `query`. |
+| `wmctl scope <pid>...`, `wmctl scope none` | Limits tiling to these processes, or removes the limit.       |
+| `wmctl on`, `wmctl off`                    | Turns tiling on or off for this run; the setting stays.       |
+| `wmctl launcher`                           | Opens and closes the launcher; prints the time in ms.         |
+| `wmctl fault permission`                   | Acts out a withdrawn permission.                              |
+| `wmctl fault crash`                        | Makes the build crash, to prove that hidden windows return.   |
+
+`wmctl` exits 0 on success, 1 when the build refuses the request, 64 for a
+bad request, 69 when no build listens and 76 when the build sends no reply.
+
+### Live window checks
+
+`make wm-live` tiles real windows with a development build and judges the
+result from outside: `wmctl query` gives the model's frames, and the window
+server gives the real ones. The checks are in `scripts/wm-live/`.
+
+```bash
+make wm-live                         # all checks
+make wm-live CHECKS="float crash"    # some checks
+```
+
+They need an unlocked screen, and the terminal must be allowed to control
+this Mac (Privacy & Security settings). No hook can give either, so no hook
+runs them. Run them before a push that changes how windows are found, moved
+or given back. With a locked screen they fail at once and say so.
+
+Each check opens its own windows with `wm-windows`, limits the build to those
+processes with `wmctl scope`, gives the build a home folder of its own, and
+ends each process by its ID. No check moves a window that it did not open.
+
+| Check              | Passes when                                                                                                                                  |
+| ------------------ | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| `tile_three`       | Three TextEdit windows tile within 2 pt of `wmctl query`; closing the middle one makes the other two fill the screen. Writes the screenshot. |
+| `tile_and_restore` | Helper windows tile, a window keeps its smallest width, and `wmctl off` gives each window its first frame.                                   |
+| `float`            | A Save dialog, a fixed-size window and the launcher leave the layout as it was.                                                              |
+| `app_killed`       | After SIGKILL to an app with a tiled window, the gap closes within 1 s.                                                                      |
+| `sigterm`          | After SIGTERM to SweetMX, each hidden window is on the screen.                                                                               |
+| `crash`            | After a crash of SweetMX, each hidden window is on the screen.                                                                               |
+| `permission`       | Tiling stops, the status names the cause, and the launcher opens.                                                                            |
+| `stopped_app`      | With a tiled app stopped (SIGSTOP), the launcher opens as fast as before.                                                                    |
+| `release_program`  | The release program holds no control socket code; a development build fails the same check.                                                  |
+| `timing`           | `make benchmark-windows` passes; see [PERFORMANCE.md](PERFORMANCE.md).                                                                       |
+
+`tile_three` uses TextEdit, which another window manager would also move. When
+AeroSpace runs, the check stops unless `WM_LIVE_USE_OTHER_MANAGER=1` lets it
+tell AeroSpace to leave those three windows alone. No other window changes.
+`WM_LIVE_EVIDENCE` sets the folder for the screenshot (default
+`.build/wm-live/evidence`).
+
+The `permission` check acts the loss out inside the build. It does not remove
+the real permission. To check the real path by hand: turn **Window Manager**
+on, remove SweetMX from the list in Privacy & Security settings, and wait five
+seconds. Tiling must stop, the menu must show
+**Window Manager Needs Permission…**, and app search must still open. macOS
+then refuses each move, so a window stays where it was.
 
 ### Window Manager switch (manual check)
 
 Run a dev build (`make run`) and open the SweetMX menu. **Window Manager** must
-show with no checkmark. Choose it: a checkmark appears and nothing else
-changes. Quit and start SweetMX again: the checkmark is still there. Choose it
-again to turn it off. App search and the clipboard history must work the same
-in both states.
+show with no checkmark. Choose it: macOS asks for the permission if SweetMX
+does not have it; with the permission, a checkmark appears and the windows of
+the apps in the Dock tile. Quit and start SweetMX again: the checkmark is still
+there and the windows tile again. Choose it again to turn it off: each window
+returns to the frame it had. App search and the clipboard history must work the
+same in both states.
 
 ### Paste permission (manual check)
 

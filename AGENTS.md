@@ -6,18 +6,23 @@ SweetMX: a macOS launcher (app search and clipboard history) in Swift. See
 ## Targets
 
 `Package.swift` holds the app and the window manager. The window manager is off
-by default; its switch is in the SweetMX menu and does nothing yet.
+by default; its switch is in the SweetMX menu. On, it tiles the windows of the
+apps in the Dock on one screen, and it needs the permission to control the Mac.
 
-| Target | Holds | May import |
-| --- | --- | --- |
-| `SweetMX` | The app: app search, clipboard history, the menu. | AppKit and the system frameworks |
-| `WMCore` | The window manager model. It never touches a real window. | Foundation only |
-| `WMPlatform` | Real windows, keys and touches. No default main-actor isolation. | `WMCore`, AppKit |
-| `wm-sim` | Development tool. Runs the model with no window and no permission. | `WMCore` |
-| `wmctl` | Development tool. Will talk to a development build over a socket. | Foundation only |
+| Target       | Holds                                                                         | May import                       |
+| ------------ | ----------------------------------------------------------------------------- | -------------------------------- |
+| `SweetMX`    | The app: app search, clipboard history, the menu.                             | AppKit and the system frameworks |
+| `WMCore`     | The window manager model. It never touches a real window.                     | Foundation only                  |
+| `WMPlatform` | Real windows, keys and touches. No default main-actor isolation.              | `WMCore`, AppKit                 |
+| `wm-sim`     | Development tool. Runs the model with no window and no permission.            | `WMCore`                         |
+| `WMControl`  | The control socket's wire format. All of it is in `#if DEBUG`.                | Foundation only                  |
+| `wmctl`      | Development tool. Talks to a development build over the control socket.       | `WMControl`                      |
+| `wm-windows` | Development tool. Opens test windows for the live checks and the timing gate. | AppKit                           |
 
-`wm-sim` and `wmctl` never ship: `make bundle` fails when `SweetMX.app` holds
-any program but the app executable, and the release build makes the app only.
+`wm-sim`, `wmctl` and `wm-windows` never ship: `make bundle` fails when
+`SweetMX.app` holds any program but the app executable, and the release build
+makes the app only. The control socket is development-only code:
+`make release-check` fails when the release program holds any of it.
 Keep shared window manager code in `WMCore`
 so `make duplication` stays clean.
 
@@ -33,6 +38,13 @@ screen after each line in `<name>.expected`), not with a unit test. Read an
 expected file line by line before you commit it. `wm-sim --fuzz` applies random
 inputs and checks the rules in `Sources/WMCore/StateCheck.swift` after each
 one; add a rule there when the model gains a promise. See `docs/TESTING.md`.
+
+Live checks prove a change to how real windows are found, moved or given back.
+`make wm-live` tiles test windows with a development build and compares the
+window server's frames with `wmctl query`; `make benchmark-windows` times a
+command to the last real frame. Both need an unlocked screen and a terminal
+that may control the Mac, so no hook runs them: run both before you push such
+a change, and put the output in the report.
 
 ## Git hooks
 
@@ -54,13 +66,14 @@ template (`templates/githooks/`); change them there, not here.
   the Homebrew cask template with `brew style` (`make cask-check`), audits
   the Swift dependency revisions, scans Swift code and bundle config with the
   rules in `.semgrep-swift.yml` (`make swift-sast`), blocks duplicated
-  production Swift (`make duplication`), builds, and runs the test suite and the
-  performance gate (`make benchmark`) once on each pushed tip. A push is one
-  commit or a group of commits with one goal; the generic signature, sign-off,
-  message and secret checks still run on every pushed commit. The suite includes
-  the app search and clipboard smoke flows, and `make test` ends with the window
-  manager scenario checks. The Swift checks read all of `Sources`, so they cover
-  every target.
+  production Swift (`make duplication`), builds, runs the test suite, proves
+  that the release program holds no control socket code (`make release-check`),
+  and runs the performance gate (`make benchmark`) once on each pushed tip. A
+  push is one commit or a group of commits with one goal; the generic
+  signature, sign-off, message and secret checks still run on every pushed
+  commit. The suite includes the app search and clipboard smoke flows, and
+  `make test` ends with the window manager scenario checks. The Swift checks
+  read all of `Sources`, so they cover every target.
 - `make benchmark` fails when a metric passes its limit in
   `benchmarks/baseline.json`. Fix the regression; never raise a limit to pass.
   Re-record with `make benchmark-baseline` only for an intended change, and
