@@ -82,15 +82,20 @@ enum Probe {
 
     /// Median wall time of `work` in milliseconds. Wall time, not CPU time, because the user waits on
     /// wall time; the median rejects a preempted pass that a mean would absorb. A throw ends the
-    /// measurement at once, so a failing pass never counts as a fast one.
-    static func medianMilliseconds(warmup: Int = warmupPasses, samples: Int = samplePasses, _ work: () throws -> Void) rethrows -> Double {
+    /// measurement at once, so a failing pass never counts as a fast one. `prepare` runs before
+    /// each pass and is not timed, for work that must be undone between passes.
+    static func medianMilliseconds(
+        warmup: Int = warmupPasses, samples: Int = samplePasses, prepare: () -> Void = {}, _ work: () throws -> Void
+    ) rethrows -> Double {
         for _ in 0 ..< warmup {
+            prepare()
             try work()
         }
         let clock = ContinuousClock()
         var durations: [Double] = []
         durations.reserveCapacity(samples)
         for _ in 0 ..< samples {
+            prepare()
             let start = clock.now
             try autoreleasepool { try work() }
             let parts = (clock.now - start).components
@@ -162,8 +167,23 @@ enum PerformanceGate {
     /// One step of the window manager model must cost far less than moving one real window, so
     /// the model is never what the user waits for. The budget is fixed by the window manager plan.
     static let windowManagerStep = (name: "wm_reduce_layout_ms", limitMilliseconds: 1.0)
+    /// The slowest move and resize of one window that the window speed spike measured on the
+    /// reference Mac, and the room the window manager plan gives a whole command on top of it.
+    private static let slowestWindowFrameMilliseconds = 5.19
+    private static let windowCommandRoomMilliseconds = 20.0
+    /// From a command to the last real window in its frame. The budget is what the spike says the
+    /// windows alone can cost, plus the plan's room; the engine may use the room and no more.
+    static func windowTiling(count: Int) -> (name: String, limitMilliseconds: Double) {
+        ("wm_tile_\(count)_windows_ms", slowestWindowFrameMilliseconds * Double(count) + windowCommandRoomMilliseconds)
+    }
+
+    /// The window counts the tiling time is gated for: a common desk, and a full one.
+    static let windowTilingCounts = [3, 10]
+    /// Metrics that need real windows, so only `make benchmark-windows` measures them. A run
+    /// without them is still complete; see `PerformanceGateTests.measureWindowTiling`.
+    static let liveMetricNames = Set(windowTilingCounts.map { windowTiling(count: $0).name })
     /// Metrics whose limit is a design budget, not a factor of what one recording measured.
-    private static let fixedTimeBudgets = [appIndexScan, windowManagerStep]
+    private static let fixedTimeBudgets = [appIndexScan, windowManagerStep] + windowTilingCounts.map(windowTiling)
 
     /// Wall time on a shared desktop varies by tens of percent run to run; 1.5x stays clear of that
     /// noise while still catching an accidental quadratic path or a lost cache.

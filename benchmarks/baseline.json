@@ -105,6 +105,20 @@
       "limit" : 1,
       "summary" : "Slowest of 10 inputs: reduce plus layout, 100 windows",
       "unit" : "ms"
+    },
+    "wm_tile_10_windows_ms" : {
+      "baseline" : 25.257,
+      "kind" : "time",
+      "limit" : 71.9,
+      "summary" : "Zoom out to the last of 10 real windows in its frame, read back",
+      "unit" : "ms"
+    },
+    "wm_tile_3_windows_ms" : {
+      "baseline" : 7.822,
+      "kind" : "time",
+      "limit" : 35.57,
+      "summary" : "Zoom out to the last of 3 real windows in its frame, read back",
+      "unit" : "ms"
     }
   },
   "recordedAt" : "2026-11-27T17:42:11Z"

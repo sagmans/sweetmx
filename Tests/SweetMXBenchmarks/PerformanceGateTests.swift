@@ -1,5 +1,6 @@
 @testable import SweetMX
 import WMCore
+import WMPlatform
 import XCTest
 
 /// The performance regression gate: measures every hot path the user waits on and every resource the
@@ -21,6 +22,9 @@ final class PerformanceGateTests: XCTestCase {
         static let binary = "SWEETMX_BENCHMARK_BINARY"
         /// Where this run's raw numbers go, for comparing runs or charting them.
         static let results = "SWEETMX_BENCHMARK_RESULTS"
+        /// Set by `make benchmark-windows`: also time real windows. Off in the push gate, which
+        /// must pass with the screen locked, where no window can be reached.
+        static let windows = "SWEETMX_BENCHMARK_WINDOWS"
         static let on = "1"
     }
 
@@ -93,6 +97,10 @@ final class PerformanceGateTests: XCTestCase {
         measureWindowManagerModel()
 
         let environment = ProcessInfo.processInfo.environment
+        let timesWindows = environment[Environment.windows] == Environment.on
+        if timesWindows {
+            try measureWindowTiling()
+        }
         try writeResults(to: environment[Environment.results].map(URL.init(fileURLWithPath:)) ?? Self.defaultResultsURL)
 
         if let request = environment[Environment.record] {
@@ -108,7 +116,9 @@ final class PerformanceGateTests: XCTestCase {
             XCTAssertEqual(outcome, .pass, "\(measurement.name) = \(measurement.value) \(measurement.unit): \(measurement.summary)")
         }
         // A metric dropped from the suite must also leave the baseline, so the gate never looks wider than it is.
-        let measured = Set(measurements.map(\.name))
+        // Metrics that need real windows are the one exception, and only in a run that was not
+        // asked to time windows.
+        let measured = Set(measurements.map(\.name)).union(timesWindows ? [] : PerformanceGate.liveMetricNames)
         XCTAssertEqual(Set(baseline.metrics.keys).subtracting(measured), [], "Baseline lists metrics this run did not measure")
     }
 
@@ -285,6 +295,52 @@ final class PerformanceGateTests: XCTestCase {
         add(PerformanceGate.windowManagerStep.name, .time, "ms", slowest,
             "Slowest of \(BenchmarkFixtures.windowManagerInputs.count) inputs: reduce plus layout, \(BenchmarkFixtures.windowManagerWindowCount) windows")
     }
+
+    /// The time from a command to the last real window in its frame, through the same engine the
+    /// app runs. The windows belong to a helper process, so no window of the user is moved.
+    ///
+    /// It fails, and never skips, when the windows cannot be reached: a number that was not
+    /// measured must not look like a pass.
+    private func measureWindowTiling() throws {
+        let display = try XCTUnwrap(Display.current(), "Timing windows needs a display")
+        for count in PerformanceGate.windowTilingCounts {
+            let helper = try WindowHelper(count: count)
+            defer { helper.stop() }
+            let engine = WindowEngine { _ in }
+            engine.start(
+                WindowEngine.Configuration(display: display, ownProcessID: ProcessInfo.processInfo.processIdentifier,
+                                           scope: [helper.processID], logSubsystem: Self.windowLogSubsystem),
+                applications: [WindowEngine.Application(processID: helper.processID, isRegular: false)]
+            )
+            defer { _ = engine.stopAndWait(timeout: Self.windowRestoreLimit) }
+            guard Self.isTiled(engine.snapshotAndWait(), count: count) else {
+                XCTFail("Cannot tile \(count) helper windows: unlock the screen and allow this terminal in Privacy & Security settings")
+                return
+            }
+            // Zoom in leaves one window on the screen; zoom out then gives every window a frame
+            // again, which is the most work one command can ask of real windows.
+            let median = Probe.medianMilliseconds(prepare: { _ = engine.performAndWait(.zoomIn) }, {
+                XCTAssertTrue(Self.isTiled(engine.performAndWait(.zoomOut), count: count), "Every window must be in its frame when the command returns")
+            })
+            add(PerformanceGate.windowTiling(count: count).name, .time, "ms", median,
+                "Zoom out to the last of \(count) real windows in its frame, read back")
+        }
+    }
+
+    /// True when every one of `count` windows has the frame the model gives it.
+    private static func isTiled(_ snapshot: WindowEngine.Snapshot, count: Int) -> Bool {
+        snapshot.windows.count == count && snapshot.windows.allSatisfy { window in
+            guard let frame = window.frame, let actual = window.actual else { return false }
+            return zip([frame.x, frame.y, frame.width, frame.height], [actual.x, actual.y, actual.width, actual.height])
+                .allSatisfy { abs($0 - $1) <= windowFrameTolerance }
+        }
+    }
+
+    /// The acceptance bar of the tiling step: a real frame within 2 points of the model's.
+    private static let windowFrameTolerance = 2.0
+    /// The helper's own log lines group with the app's.
+    private static let windowLogSubsystem = "com.sagmans.sweetmx.benchmark"
+    private static let windowRestoreLimit: DispatchTimeInterval = .seconds(5)
 
     private func add(_ name: String, _ kind: MetricKind, _ unit: String, _ value: Double, _ summary: String) {
         measurements.append(Measurement(name: name, kind: kind, unit: unit, value: value, summary: summary))
