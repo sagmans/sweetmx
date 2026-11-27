@@ -15,7 +15,7 @@ enum ScenarioFile {
         let lines: [ScenarioLine]
         do {
             lines = try ScenarioParser.parse(read(path))
-        } catch let error as ScenarioSyntaxError {
+        } catch let error as TextSyntaxError {
             throw SimulatorFailure(message: "\(path):\(error.message)", status: EX_DATAERR)
         } catch let failure as SimulatorFailure {
             throw failure
@@ -89,58 +89,5 @@ struct Simulation {
             state = result.state
             return result.effects
         }
-    }
-}
-
-/// The text form of a state. Short words and whole numbers, so an expected file reads like a
-/// description of the screen and a diff shows which window moved.
-enum StateText {
-    /// Marks the node that fills the screen, in front of it.
-    private static let viewMark = "@"
-    /// Marks the focused window, after it.
-    private static let focusMark = "*"
-    /// Stands for "none" where a list or a tree is empty, so no line ends in a bare keyword.
-    private static let nothing = "-"
-
-    static func lines(_ state: WMState) -> [String] {
-        let workspace = state.grid.currentWorkspace
-        let presentation = Presentation(of: state)
-        let hidden = presentation.hidden.map { String($0.rawValue) }
-        return [
-            "grid \(state.grid.current.x),\(state.grid.current.y) workspaces \(state.grid.cells.count) zoom \(workspace.zoomDepth)",
-            "tree \(workspace.root.map { tree($0, in: workspace) } ?? nothing)",
-        ] + presentation.frames.map { "frame \($0.window.rawValue) \(rect($0.frame))" }
-            + ["hidden \(hidden.isEmpty ? nothing : hidden.joined(separator: " "))"]
-    }
-
-    static func effect(_ effect: Effect) -> String {
-        switch effect {
-        case let .setFrame(window, frame): "frame \(window.rawValue) \(rect(frame))"
-        case let .hide(window): "hide \(window.rawValue)"
-        case let .raiseAndFocus(window): "focus \(window.rawValue)"
-        }
-    }
-
-    /// The tree on one line: `h(...)` and `v(...)` for the two kinds of split, window numbers for
-    /// windows.
-    private static func tree(_ node: Node, in workspace: Workspace) -> String {
-        let view = node.id == workspace.viewRoot ? viewMark : ""
-        switch node.content {
-        case let .window(window):
-            return "\(view)\(window.rawValue)\(node.id == workspace.focus ? focusMark : "")"
-        case let .split(split):
-            let children = split.children.map { tree($0.node, in: workspace) }.joined(separator: " ")
-            return "\(view)\(split.axis == .horizontal ? "h" : "v")(\(children))"
-        }
-    }
-
-    private static func rect(_ rect: Rect) -> String {
-        [rect.x, rect.y, rect.width, rect.height].map(number).joined(separator: " ")
-    }
-
-    /// Frames are whole points, so they print as whole numbers. A value too large for that prints
-    /// as it is; it can only come from a screen of that size.
-    private static func number(_ value: Double) -> String {
-        Int(exactly: value).map(String.init) ?? String(value)
     }
 }
