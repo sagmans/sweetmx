@@ -1,0 +1,383 @@
+#!/usr/bin/env bash
+# The live window manager checks and what they share; sourced by run.sh.
+# One function for each check, named check_<name>. Each one starts what it
+# needs and leaves the cleanup to run.sh, which ends every process it started.
+#
+# Every check works on windows it opened itself. The development build is told
+# to manage only those processes (`wmctl scope`), runs with a home folder of its
+# own, and is stopped by process ID, so a check never moves a window, reads a
+# setting or ends a process that belongs to the person at the Mac.
+
+# A real frame may differ from the model's by this many points and still match.
+readonly FRAME_TOLERANCE=2
+# How long a tool may take to start, and how often a wait looks again.
+readonly START_SECONDS=10
+readonly POLL_SECONDS=0.05
+# The helper windows close by themselves after this long, so a check that dies
+# cannot leave them on the screen.
+readonly WINDOW_LIFETIME=300
+readonly SIMULATED_HOME=home
+readonly SOCKET_FOLDER=sock
+readonly SOCKET_FOLDER_MODE=700
+
+# Set by run.sh before a check runs: the folder of this run, and the folder
+# of the built tools.
+scratch=''
+bin_dir=''
+readonly DEFAULT_EVIDENCE=.build/wm-live/evidence
+readonly evidence=${WM_LIVE_EVIDENCE:-$DEFAULT_EVIDENCE}
+
+app_pid=''
+# Every process a check started, so the exit trap ends them all, by ID.
+started_pids=()
+
+# fail <message>: one check failed; `check` names it.
+fail() {
+	printf '❌ wm-live: %s: %s\n' "${check:-setup}" "$1" >&2
+	# What the build said last and what the screen holds, so one run is enough to see why.
+	if [[ -s "$scratch/query.json" ]]; then
+		printf 'model: %s\n' "$(jq -c '[.windows[] | {id, frame, actual}]' "$scratch/query.json" 2>/dev/null)" >&2
+		printf 'real:  %s\n' "$(probe frames "${started_pids[@]}" 2>/dev/null)" >&2
+	fi
+	return 1
+}
+
+now_ms() {
+	perl -MTime::HiRes=time -e 'printf "%d\n", time * 1000'
+}
+
+# wait_for <seconds> <command...>: runs the command until it succeeds.
+wait_for() {
+	local limit_ms=$(($1 * 1000)) start
+	shift
+	start=$(now_ms)
+	until "$@" >/dev/null 2>&1; do
+		if [[ $(($(now_ms) - start)) -ge "$limit_ms" ]]; then
+			return 1
+		fi
+		sleep "$POLL_SECONDS"
+	done
+}
+
+ctl() {
+	"$bin_dir/wmctl" "$@"
+}
+
+probe() {
+	"$scratch/probe" "$@"
+}
+
+is_running() {
+	kill -0 "$1" 2>/dev/null
+}
+
+# start_app: a development build of SweetMX with its own home folder and its
+# own socket. Sets `app_pid`.
+start_app() {
+	mkdir -p "$scratch/$SIMULATED_HOME"
+	[[ -d "$scratch/$SOCKET_FOLDER" ]] || mkdir -m "$SOCKET_FOLDER_MODE" "$scratch/$SOCKET_FOLDER"
+	export SWEETMX_WM_SOCKET="$scratch/$SOCKET_FOLDER/control.sock"
+	CFFIXED_USER_HOME="$scratch/$SIMULATED_HOME" "$bin_dir/SweetMX" >>"$scratch/app.log" 2>&1 &
+	app_pid=$!
+	started_pids+=("$app_pid")
+	wait_for "$START_SECONDS" ctl query || fail "the development build did not answer on $SWEETMX_WM_SOCKET"
+}
+
+# stop_app: gives every window back, then ends the build.
+stop_app() {
+	[[ -n "$app_pid" ]] || return 0
+	if is_running "$app_pid"; then
+		ctl off >/dev/null 2>&1 || true
+		kill "$app_pid" 2>/dev/null || true
+		wait_for "$START_SECONDS" eval "! kill -0 $app_pid 2>/dev/null" || kill -KILL "$app_pid" 2>/dev/null || true
+	fi
+	app_pid=''
+}
+
+# start_windows <wm-windows arguments...>: opens helper windows and waits until
+# they are on the screen. Sets `window_pid`. Not for a command substitution:
+# the helper must be a child of this shell, so the exit trap can end it.
+window_pid=''
+start_windows() {
+	local log
+	log=$(mktemp "$scratch/windows.XXXXXX")
+	"$bin_dir/wm-windows" --lifetime "$WINDOW_LIFETIME" "$@" >"$log" 2>&1 &
+	window_pid=$!
+	started_pids+=("$window_pid")
+	wait_for "$START_SECONDS" grep -q '^ready ' "$log" || fail "the helper windows did not open: $(cat "$log")" || return 1
+	wait_for "$START_SECONDS" frames_rest "$window_pid" || fail 'the helper windows did not come to rest'
+}
+
+# frames_rest <pid>...: two readings some time apart are the same. A window
+# grows into place as it opens, and a frame read in that time is not its frame.
+readonly REST_SECONDS=0.3
+frames_rest() {
+	local first
+	first=$(probe frames "$@") || return 1
+	sleep "$REST_SECONDS"
+	[[ "$(probe frames "$@")" == "$first" ]]
+}
+
+# tile <pid>...: turns tiling on for these processes only.
+tile() {
+	ctl scope "$@" >/dev/null || fail 'the scope was refused' || return 1
+	ctl on >"$scratch/query.json" || fail 'tiling did not start' || return 1
+	jq '.screen' "$scratch/query.json" >"$scratch/screen.json"
+}
+
+# query: the build's state, into query.json.
+query() {
+	ctl query >"$scratch/query.json"
+}
+
+# tiled_count: how many windows the model has on the screen.
+tiled_count() {
+	jq '[.windows[] | select(.frame)] | length' "$scratch/query.json"
+}
+
+# frames_match <pid>...: every window the model has on the screen is where the
+# model says, as the window server sees it.
+frames_match() {
+	local real
+	real=$(probe frames "$@") || return 1
+	jq -e --argjson real "$real" --argjson tolerance "$FRAME_TOLERANCE" '
+		[.windows[] | select(.frame)] as $tiled
+		| ($tiled | length) > 0
+		and all($tiled[]; . as $window
+			| [$real[] | select(.id == $window.id)] as $seen
+			| ($seen | length) == 1
+			and ([$window.frame.x - $seen[0].x, $window.frame.y - $seen[0].y,
+				$window.frame.width - $seen[0].width, $window.frame.height - $seen[0].height]
+				| map(fabs) | max) <= $tolerance)
+	' "$scratch/query.json" >/dev/null
+}
+
+# fills_screen: the tiled frames cover the whole tiling area and nothing more.
+# With no gaps and no overlap (a rule of the model) equal areas mean exactly that.
+fills_screen() {
+	jq -e --argjson tolerance "$FRAME_TOLERANCE" '
+		([.windows[] | select(.frame) | .frame.width * .frame.height] | add) as $tiled
+		| (.screen.width * .screen.height) as $screen
+		| (($tiled - $screen) | fabs) <= $tolerance * (.screen.width + .screen.height)
+	' "$scratch/query.json" >/dev/null
+}
+
+# all_on_screen <pid>...: every window of the processes is inside the tiling area for more than
+# its corner. A hidden window shows one point; a real one shows its title bar.
+readonly VISIBLE_POINTS=40
+all_on_screen() {
+	local real
+	real=$(probe frames "$@") || return 1
+	jq -e --argjson need "$VISIBLE_POINTS" --slurpfile state "$scratch/screen.json" '
+		$state[0] as $screen
+		| length > 0
+		and all(.[]; .x + $need <= $screen.x + $screen.width and .y + $need <= $screen.y + $screen.height
+			and .x + .width >= $screen.x + $need and .y + .height >= $screen.y + $need)
+	' <<<"$real" >/dev/null
+}
+
+# frames_are <frames json> <pid>...: the windows are where the JSON says. On a
+# difference it prints both, so the failure can be read without a second run.
+frames_are() {
+	local expected=$1 real
+	shift
+	real=$(probe frames "$@") || return 1
+	[[ "$real" == "$expected" ]] && return 0
+	printf 'expected: %s\nreal:     %s\n' "$expected" "$real" >&2
+	return 1
+}
+
+# A closed gap, a withdrawn permission and a returned window must show within
+# this long.
+readonly REACTION_SECONDS=1
+# The engine looks at the permission every two seconds.
+readonly PERMISSION_SECONDS=5
+# The launcher may take this much longer to open beside a stopped app than it
+# did before: the factor and the floor that the performance gate gives a time.
+readonly LAUNCHER_FACTOR=1.5
+readonly LAUNCHER_SLACK_MS=5
+readonly TEXTEDIT=TextEdit
+readonly OTHER_MANAGER=AeroSpace
+readonly EVIDENCE_NAME=p2-tile-three.png
+
+# Three windows of a real app tile, and the real frames are the model's.
+# TextEdit is an app like any other, so another window manager would take its
+# windows too. The check tells that one to leave these three windows alone,
+# and only when it is allowed to: nothing else of that manager changes.
+check_tile_three() {
+	local before after pid file files=() window other_manager=''
+	# A manager that is switched off answers no command and moves no window.
+	if pgrep -x "$OTHER_MANAGER" >/dev/null && aerospace list-windows --all >/dev/null 2>&1; then
+		[[ "${WM_LIVE_USE_OTHER_MANAGER:-}" == 1 ]] ||
+			fail "$OTHER_MANAGER is running and would also move $TEXTEDIT's windows; set WM_LIVE_USE_OTHER_MANAGER=1 to let this check make its three windows float there" || return 1
+		other_manager=1
+	fi
+	for file in one two three; do
+		printf 'SweetMX live check: %s\n' "$file" >"$scratch/$file.txt"
+		files+=("$scratch/$file.txt")
+	done
+	before=$(pgrep -x "$TEXTEDIT" || true)
+	# A new copy with no saved state: the windows of a copy that already runs stay as they are.
+	open -n -F -a "$TEXTEDIT" "${files[@]}"
+	wait_for "$START_SECONDS" eval "[[ -n \$(comm -13 <(printf '%s\n' $before | sort) <(pgrep -x $TEXTEDIT | sort)) ]]" ||
+		fail "$TEXTEDIT did not start" || return 1
+	after=$(pgrep -x "$TEXTEDIT" | sort)
+	pid=$(comm -13 <(printf '%s\n' "$before" | sort) <(printf '%s\n' "$after") | head -1)
+	started_pids+=("$pid")
+	wait_for "$START_SECONDS" eval "[[ \$(probe frames $pid | jq length) -eq 3 ]]" || fail "$TEXTEDIT did not open three windows" || return 1
+	if [[ -n "$other_manager" ]]; then
+		for window in $(probe frames "$pid" | jq '.[].id'); do
+			aerospace layout floating --window-id "$window" >/dev/null || fail "$OTHER_MANAGER did not let go of window $window" || return 1
+		done
+	fi
+	wait_for "$START_SECONDS" frames_rest "$pid" || fail "the $TEXTEDIT windows did not come to rest" || return 1
+
+	start_app && tile "$pid" || return 1
+	[[ $(tiled_count) -eq 3 ]] || fail "the model tiles $(tiled_count) windows, not 3" || return 1
+	wait_for "$REACTION_SECONDS" frames_match "$pid" || fail 'the real frames are not the frames of wmctl query' || return 1
+	fills_screen || fail 'three windows do not fill the screen' || return 1
+	mkdir -p "$evidence"
+	screencapture -x "$evidence/$EVIDENCE_NAME" || fail 'cannot take the screenshot' || return 1
+	printf 'screenshot: %s\n' "$evidence/$EVIDENCE_NAME"
+
+	# The middle window closes, as a user closes it; the other two fill the screen.
+	local middle
+	middle=$(jq '[.windows[] | select(.frame)] | sort_by(.frame.x) | .[1].id' "$scratch/query.json")
+	probe close "$pid" "$middle" || return 1
+	wait_for "$REACTION_SECONDS" eval "query && [[ \$(tiled_count) -eq 2 ]] && fills_screen && frames_match $pid" ||
+		fail 'the other two windows did not fill the screen within the time limit' || return 1
+
+	stop_app
+	kill "$pid" 2>/dev/null || true
+}
+
+# Helper windows tile; a window with a smallest size keeps it; turning tiling
+# off gives every window back as it was.
+check_tile_and_restore() {
+	local original
+	start_windows --count 3 --min-width 900 || return 1
+	original=$(probe frames "$window_pid")
+	start_app && tile "$window_pid" || return 1
+	[[ $(tiled_count) -eq 3 ]] || fail "the model tiles $(tiled_count) windows, not 3" || return 1
+	wait_for "$REACTION_SECONDS" frames_match "$window_pid" || fail 'the real frames are not the frames of wmctl query' || return 1
+	fills_screen || fail 'three windows do not fill the screen' || return 1
+	jq -e '[.windows[] | select(.frame.width >= 900)] | length == 1' "$scratch/query.json" >/dev/null ||
+		fail 'the window that takes no less than 900 points did not get them' || return 1
+	ctl off || return 1
+	frames_are "$original" "$window_pid" || fail 'turning tiling off did not give every window back as it was' || return 1
+}
+
+# A Save dialog, a window that cannot change size and the launcher all float:
+# the layout is the same with them on the screen.
+check_float() {
+	local layout
+	start_windows --count 2 --fixed 1 --save-dialog 2 || return 1
+	start_app && tile "$window_pid" || return 1
+	[[ $(tiled_count) -eq 2 ]] || fail "the model tiles $(tiled_count) windows, not the 2 that can change size" || return 1
+	layout=$(jq -c '.state' "$scratch/query.json")
+	wait_for "$START_SECONDS" eval "[[ \$(probe frames $window_pid | jq length) -eq 4 ]]" || fail 'the Save dialog did not open' || return 1
+	ctl launcher >/dev/null || fail 'the launcher did not open' || return 1
+	sleep "$REACTION_SECONDS"
+	query || return 1
+	[[ $(jq -c '.state' "$scratch/query.json") == "$layout" ]] || fail 'a floating window changed the layout' || return 1
+	frames_match "$window_pid" || fail 'a tiled window moved' || return 1
+}
+
+# An app that is killed leaves no gap.
+check_app_killed() {
+	local first
+	start_windows --count 2 || return 1
+	first=$window_pid
+	start_windows --count 1 || return 1
+	start_app && tile "$first" "$window_pid" || return 1
+	[[ $(tiled_count) -eq 3 ]] || fail "the model tiles $(tiled_count) windows, not 3" || return 1
+	kill -KILL "$window_pid"
+	wait_for "$REACTION_SECONDS" eval "query && [[ \$(tiled_count) -eq 2 ]] && fills_screen && frames_match $first" ||
+		fail 'the gap of the killed app did not close within the time limit' || return 1
+}
+
+# hide_two <pid>: zooms in, so two of three windows are hidden at the corner.
+hide_two() {
+	ctl 'do' zoom in >"$scratch/query.json" || return 1
+	[[ $(tiled_count) -eq 1 ]] || fail 'zoom in did not leave one window on the screen' || return 1
+	! all_on_screen "$1" || fail 'no window is hidden, so the check would prove nothing' || return 1
+}
+
+# SIGTERM to SweetMX: every window is on the screen again.
+check_sigterm() {
+	start_windows --count 3 || return 1
+	start_app && tile "$window_pid" && hide_two "$window_pid" || return 1
+	kill -TERM "$app_pid"
+	wait_for "$START_SECONDS" eval "! kill -0 $app_pid 2>/dev/null" || fail 'SweetMX did not end on SIGTERM' || return 1
+	all_on_screen "$window_pid" || fail 'a window stayed hidden after SIGTERM' || return 1
+}
+
+# A crash of SweetMX: the hidden windows come back.
+check_crash() {
+	start_windows --count 3 || return 1
+	start_app && tile "$window_pid" && hide_two "$window_pid" || return 1
+	ctl fault crash || return 1
+	wait_for "$START_SECONDS" eval "! kill -0 $app_pid 2>/dev/null" || fail 'SweetMX did not crash on request' || return 1
+	all_on_screen "$window_pid" || fail 'a window stayed hidden after the crash' || return 1
+}
+
+# The permission goes away: tiling stops, SweetMX says why, app search works.
+# The build acts the loss out; the real permission is not touched.
+check_permission() {
+	local original
+	start_windows --count 3 || return 1
+	original=$(probe frames "$window_pid")
+	start_app && tile "$window_pid" && hide_two "$window_pid" || return 1
+	ctl fault permission || return 1
+	wait_for "$PERMISSION_SECONDS" eval "ctl query | jq -e '.status | test(\"may not control\")'" ||
+		fail 'SweetMX did not stop and report the missing permission' || return 1
+	frames_are "$original" "$window_pid" || fail 'a window that could still be reached was not given back' || return 1
+	ctl launcher >/dev/null || fail 'app search did not open without the permission' || return 1
+	! ctl on >/dev/null 2>"$scratch/refused" || fail 'tiling started without the permission' || return 1
+	grep -q 'may not control' "$scratch/refused" || fail "the refusal does not name the cause: $(cat "$scratch/refused")" || return 1
+}
+
+# launcher_ms: the median time to open the launcher. One opening can be slow
+# for a reason that has nothing to do with windows; the median leaves it out.
+readonly LAUNCHER_SAMPLES=9
+launcher_ms() {
+	local sample samples=()
+	for _ in $(seq "$LAUNCHER_SAMPLES"); do
+		sample=$(ctl launcher) || return 1
+		samples+=("$sample")
+	done
+	printf '%s\n' "${samples[@]}" | sort -n | sed -n "$(((LAUNCHER_SAMPLES + 1) / 2))p"
+}
+
+# An app that is stopped holds a tiled window: the launcher opens as fast as
+# before, commands still return, and the app gets its frame when it runs again.
+check_stopped_app() {
+	local first before after
+	start_windows --count 2 || return 1
+	first=$window_pid
+	start_windows --count 1 || return 1
+	start_app && tile "$first" "$window_pid" || return 1
+	ctl launcher >/dev/null || return 1
+	before=$(launcher_ms) || return 1
+	kill -STOP "$window_pid"
+	ctl 'do' zoom in >/dev/null && ctl 'do' zoom out >/dev/null || fail 'a command did not return beside a stopped app' || return 1
+	after=$(launcher_ms) || fail 'the launcher did not open beside a stopped app' || return 1
+	kill -CONT "$window_pid"
+	printf 'launcher: %s ms before, %s ms beside a stopped app\n' "$before" "$after"
+	jq -en --argjson before "$before" --argjson after "$after" --argjson factor "$LAUNCHER_FACTOR" --argjson slack "$LAUNCHER_SLACK_MS" \
+		'$after <= ([$before * $factor, $before + $slack] | max)' >/dev/null ||
+		fail "the launcher took $after ms beside a stopped app, $before ms before" || return 1
+	wait_for "$START_SECONDS" eval "query && frames_match $first $window_pid" || fail 'the app did not get its frame after it ran again' || return 1
+}
+
+# The release program holds no control socket code, and the check can fail.
+check_release_program() {
+	make release-check || return 1
+	! bash scripts/check-release-binary.sh "$bin_dir/SweetMX" >/dev/null 2>&1 ||
+		fail 'the check passed a development build, so it proves nothing' || return 1
+}
+
+# The time from a command to the last frame, against benchmarks/baseline.json.
+check_timing() {
+	make benchmark-windows
+}
