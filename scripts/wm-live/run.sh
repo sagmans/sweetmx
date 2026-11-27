@@ -30,11 +30,7 @@ scratch=$(mktemp -d "${TMPDIR:-/tmp}/wm-live.XXXXXX")
 # Ends everything a check started, by process ID, and removes only the folder
 # this run made.
 cleanup() {
-	stop_app
-	local pid
-	for pid in "${started_pids[@]:-}"; do
-		[[ -n "$pid" ]] && kill "$pid" 2>/dev/null || true
-	done
+	end_started
 	case "$scratch" in
 	*/wm-live.*) rm -rf -- "$scratch" ;;
 	esac
@@ -67,11 +63,7 @@ for check in "${selected[@]}"; do
 		failures=$((failures + 1))
 	fi
 	# Each check starts from nothing: no build, no helper window.
-	stop_app
-	for pid in "${started_pids[@]:-}"; do
-		[[ -n "$pid" ]] && kill "$pid" 2>/dev/null || true
-	done
-	started_pids=()
+	end_started
 done
 
 if [[ "$failures" -gt 0 ]]; then

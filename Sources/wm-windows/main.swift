@@ -5,14 +5,13 @@ import AppKit
 // copied into `SweetMX.app` (`make bundle` refuses a bundle that holds it).
 //
 // The process is an accessory by default: it has no Dock icon, it never takes the focus, and other
-// window managers leave its windows alone. `--regular` makes it an app like any other, for the
-// checks that need the window manager to find it by itself.
+// window managers leave its windows alone.
 
 /// The whole command line in one place, so the usage text and the parser cannot drift apart.
 private struct Invocation {
     static let toolName = "wm-windows"
     static let usage = "usage: \(toolName) [--count <1-\(Limit.windows)>] [--fixed <0-\(Limit.windows)>] [--min-width <points>] "
-        + "[--save-dialog <seconds>] [--lifetime <seconds>] [--regular]"
+        + "[--save-dialog <seconds>] [--lifetime <seconds>]"
 
     enum Limit {
         /// More windows than any check opens; it only stops a typing mistake from filling the screen.
@@ -35,17 +34,12 @@ private struct Invocation {
     /// The process ends by itself after this long, so a check that fails half way cannot leave
     /// windows on the screen for good.
     var lifetime = 300.0
-    var regular = false
 
     /// Anything but a known form is nil and fails with the usage text.
     static func parse(_ arguments: [String]) -> Invocation? {
         var invocation = Invocation()
         var rest = arguments[...]
         while let flag = rest.popFirst() {
-            if flag == "--regular" {
-                invocation.regular = true
-                continue
-            }
             guard let value = rest.popFirst() else { return nil }
             switch flag {
             case "--count":
@@ -162,5 +156,5 @@ guard let invocation = Invocation.parse(Array(CommandLine.arguments.dropFirst())
 let application = NSApplication.shared
 private let host = WindowHost(invocation: invocation)
 application.delegate = host
-application.setActivationPolicy(invocation.regular ? .regular : .accessory)
+application.setActivationPolicy(.accessory)
 application.run()

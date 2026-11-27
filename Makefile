@@ -372,6 +372,7 @@ benchmark:
 	@$(BENCHMARK_RUN)
 	@# Fails closed: a skipped or filtered-out test exits 0 without measuring anything.
 	@test -s "$(BENCHMARK_RESULTS)" || { echo "$(RED)The performance gate measured nothing; is the test skipped?$(NC)" >&2; exit 1; }
+	@echo "$(YELLOW)Not measured here: the time to tile real windows (run make benchmark-windows)$(NC)"
 	@echo "$(GREEN)Performance within baseline$(NC)"
 
 # The gate plus the time real windows take to reach their frames. It opens helper windows, so

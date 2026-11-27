@@ -83,6 +83,19 @@ start_app() {
 	wait_for "$START_SECONDS" ctl query || fail "the development build did not answer on $SWEETMX_WM_SOCKET"
 }
 
+# end_started: ends every process a check started, by ID. A stopped process
+# takes no signal but KILL, so each one runs again first.
+end_started() {
+	stop_app
+	local pid
+	for pid in "${started_pids[@]:-}"; do
+		[[ -n "$pid" ]] || continue
+		kill -CONT "$pid" 2>/dev/null || true
+		kill "$pid" 2>/dev/null || true
+	done
+	started_pids=()
+}
+
 # stop_app: gives every window back, then ends the build.
 stop_app() {
 	[[ -n "$app_pid" ]] || return 0
@@ -247,6 +260,7 @@ check_tile_three() {
 	wait_for "$REACTION_SECONDS" eval "query && [[ \$(tiled_count) -eq 2 ]] && fills_screen && frames_match $pid" ||
 		fail 'the other two windows did not fill the screen within the time limit' || return 1
 
+	# The windows hold no text, so TextEdit ends with no question.
 	stop_app
 	kill "$pid" 2>/dev/null || true
 }
@@ -261,7 +275,8 @@ check_tile_and_restore() {
 	[[ $(tiled_count) -eq 3 ]] || fail "the model tiles $(tiled_count) windows, not 3" || return 1
 	wait_for "$REACTION_SECONDS" frames_match "$window_pid" || fail 'the real frames are not the frames of wmctl query' || return 1
 	fills_screen || fail 'three windows do not fill the screen' || return 1
-	jq -e '[.windows[] | select(.frame.width >= 900)] | length == 1' "$scratch/query.json" >/dev/null ||
+	# The engine learns a smallest size a moment after the first frames.
+	wait_for "$REACTION_SECONDS" eval "query && jq -e '[.windows[] | select(.frame.width >= 900)] | length == 1' '$scratch/query.json' >/dev/null && frames_match $window_pid" ||
 		fail 'the window that takes no less than 900 points did not get them' || return 1
 	ctl off || return 1
 	frames_are "$original" "$window_pid" || fail 'turning tiling off did not give every window back as it was' || return 1
