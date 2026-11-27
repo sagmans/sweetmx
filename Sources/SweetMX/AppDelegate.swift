@@ -44,6 +44,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let loginItemMenu = LoginItemMenu()
     private let windowManager = WindowManagerController()
     private lazy var windowManagerMenu = WindowManagerMenu(controller: windowManager)
+    #if DEBUG
+        /// Lets `wmctl` drive this build; see `DevelopmentControl`.
+        private var developmentControl: DevelopmentControl?
+    #endif
     private let pasteRelaunch = PasteRelaunchMenu()
     private let statusBadge = StatusBadgeView()
 
@@ -124,11 +128,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Last, and after the menu exists: tiling is the one service that can fail for a reason
         // the user must see there, and it must never delay app search or the clipboard history.
         #if DEBUG
-            windowManager.exerciseLauncher = { [weak launcher] in
+            developmentControl = DevelopmentControl(controller: windowManager) { [weak launcher] in
                 launcher?.show(mode: .applications)
                 launcher?.hide()
             }
-            windowManager.startControlSocket()
         #endif
         windowManager.startIfChosen()
     }

@@ -22,7 +22,7 @@ readonly VERSION_LINE="^${SIMULATOR} [0-9]+\.[0-9]+\.[0-9]+\$"
 readonly USAGE_LINE="usage: ${SIMULATOR} .*"
 # The control client prints the reason first and then one usage line for each
 # request it knows.
-readonly CONTROL_USAGE_LINES="${CONTROL}: no request|usage: ${CONTROL} .*| +${CONTROL} .*"
+readonly CONTROL_USAGE_LINES="${CONTROL}: (no request|not a request: .*)|usage: ${CONTROL} .*| +${CONTROL} .*"
 # The client reads the socket path from this variable. The scenarios set it,
 # so they never reach a development build that happens to run.
 readonly CONTROL_PATH_VARIABLE=SWEETMX_WM_SOCKET
@@ -194,6 +194,7 @@ scenario "$SIMULATOR --fuzz $FUZZ_STEPS keeps every rule" "$FUZZ_SECONDS" "$EXIT
 # to would let a live check pass without running.
 export "$CONTROL_PATH_VARIABLE=$scratch/no-build.sock"
 scenario "$CONTROL rejects no request" "$RUN_SECONDS" "$EXIT_USAGE" "$EMPTY" "$CONTROL_USAGE_LINES" "$CONTROL"
+scenario "$CONTROL rejects a request it does not know" "$RUN_SECONDS" "$EXIT_USAGE" "$EMPTY" "$CONTROL_USAGE_LINES" "$CONTROL" no-such-request
 scenario "$CONTROL says that no build is listening" "$RUN_SECONDS" "$EXIT_UNAVAILABLE" "$EMPTY" "${CONTROL}: no development build of SweetMX is listening at .*" "$CONTROL" query
 export "$CONTROL_PATH_VARIABLE=$scratch/$(printf '%*s' "$LONG_PATH_LENGTH" '' | tr ' ' x)"
 scenario "$CONTROL rejects a socket path that is too long" "$RUN_SECONDS" "$EXIT_USAGE" "$EMPTY" "${CONTROL}: the socket path is too long: .*" "$CONTROL" query

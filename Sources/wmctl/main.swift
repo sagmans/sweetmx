@@ -9,14 +9,10 @@ import Foundation
 
     private enum Tool {
         static let name = "wmctl"
-        static let usage = """
-        usage: \(name) query                  the window manager state and every managed window, as JSON
-               \(name) do <command>           one command, as a scenario file writes it (focus left, zoom in)
-               \(name) scope <pid>... | none  manage only these processes, from the next `on`
-               \(name) on | off               start or stop tiling, for this run of the app only
-               \(name) launcher               open and close the launcher; prints the time it took
-               \(name) fault permission|crash act out a withdrawn permission, or a crash
-        """
+        private static let usageLabel = "usage: "
+        /// One line for each request, lined up under the first as `wm-sim` prints its usage.
+        static let usage = usageLabel + ControlRequest.usage.map { "\(name) \($0)" }
+            .joined(separator: "\n" + String(repeating: " ", count: usageLabel.count))
 
         /// Exit statuses from `sysexits.h`, so a check can tell "no build is listening" from
         /// "the build said no".
@@ -26,8 +22,12 @@ import Foundation
         }
     }
 
-    private let words = CommandLine.arguments.dropFirst()
+    private let words = Array(CommandLine.arguments.dropFirst())
     guard !words.isEmpty else { Tool.fail("no request\n\(Tool.usage)", status: EX_USAGE) }
+    guard let request = ControlRequest(words: words) else {
+        Tool.fail("not a request: \(words.joined(separator: " "))\n\(Tool.usage)", status: EX_USAGE)
+    }
+
     guard let path = ControlWire.socketPath() else { Tool.fail("this system has no temporary folder for the user", status: EX_OSERR) }
     guard let descriptor = ControlWire.makeSocket() else { Tool.fail("cannot make a socket: \(String(cString: strerror(errno)))", status: EX_OSERR) }
 
@@ -36,7 +36,7 @@ import Foundation
     }
 
     guard connected else { Tool.fail("no development build of SweetMX is listening at \(path)", status: EX_UNAVAILABLE) }
-    guard ControlWire.writeRequest(words.joined(separator: " "), to: descriptor),
+    guard ControlWire.writeRequest(request.line, to: descriptor),
           let reply = ControlWire.readReply(from: descriptor)
     else { Tool.fail("SweetMX gave no complete reply within \(ControlWire.timeoutSeconds) s", status: EX_PROTOCOL) }
 

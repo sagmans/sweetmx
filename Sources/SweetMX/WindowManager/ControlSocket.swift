@@ -77,10 +77,6 @@
             logger.info("Control socket listening: path=\(path, privacy: .public)")
         }
 
-        func stop() {
-            source.cancel()
-        }
-
         private static func prepareFolder(for path: String) throws(Failure) {
             let folder = (path as NSString).deletingLastPathComponent
             if mkdir(folder, Limit.folderMode) != 0, errno != EEXIST {
