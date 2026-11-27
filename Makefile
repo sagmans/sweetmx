@@ -1,4 +1,4 @@
-.PHONY: build test wm-scenarios python-policy format format-check swiftformat-version swiftlint-version lint lint-scripts hooks bundle bundle-check run stop status install uninstall clean icons \
+.PHONY: build test wm-scenarios wm-live release-check benchmark-windows python-policy format format-check swiftformat-version swiftlint-version lint lint-scripts hooks bundle bundle-check run stop status install uninstall clean icons \
         audit-swift-dependencies swift-sast duplication benchmark benchmark-baseline profile-app profile-trace \
         local-signing sign verify-sign check-adhoc notarize check-notarize check-notarize-creds \
         notary-check zip dmg dist tag tag-push release ship cask cask-render cask-check _gh-release \
@@ -179,7 +179,7 @@ BENCHMARK_RUN = SWEETMX_BENCHMARK=1 SWEETMX_BENCHMARK_BINARY="$(CURDIR)/$(RELEAS
 # for the scenario checks, so no release copy of them exists to be packaged by mistake.
 RELEASE_BUILD := swift build -c release --product $(APP_NAME)
 # Development tools that must never ship; the bundle guard refuses them by name, in any folder.
-WM_DEV_TOOLS := wm-sim wmctl
+WM_DEV_TOOLS := wm-sim wmctl wm-windows
 # Lists what the bundle must not hold: any program but the app executable, and any file named as
 # a development tool. Deny by default, so a later copy step cannot ship a second program unseen.
 BUNDLE_STRAYS = find "$(APP_BUNDLE)" ! -type d \( -perm -u+x -o -perm -g+x -o -perm -o+x $(foreach tool,$(WM_DEV_TOOLS),-o -name "$(tool)") \) \
@@ -263,7 +263,10 @@ help:
 	@echo "  make build        - Build release binary"
 	@echo "  make test         - Run test suite and the window manager scenarios"
 	@echo "  make wm-scenarios - Run only the window manager scenario checks"
+	@echo "  make wm-live      - Tile real windows with a development build (unlocked screen)"
+	@echo "  make release-check - Prove the release program holds no control socket code"
 	@echo "  make benchmark    - Performance gate against benchmarks/baseline.json"
+	@echo "  make benchmark-windows - The gate plus the timing of real windows (unlocked screen)"
 	@echo "  make benchmark-baseline - Record new limits (METRICS=a,b for some only)"
 	@echo "  make profile-app  - CPU, wakeups, memory and disk of the running app"
 	@echo "  make profile-trace - Time Profiler trace of the running app (needs Xcode)"
@@ -340,6 +343,17 @@ test: python-policy
 wm-scenarios:
 	@$(WM_SCENARIOS)
 
+# Live checks tile real windows with a development build. They need an unlocked screen and a
+# terminal that may control this Mac, so they are run by hand and not by a hook; see
+# docs/TESTING.md. CHECKS="name name" runs only those.
+wm-live:
+	@bash scripts/wm-live/run.sh $(CHECKS)
+
+# The shipped program must hold no development-only window manager code; see the script header.
+release-check:
+	@$(RELEASE_BUILD)
+	@bash scripts/check-release-binary.sh "$(RELEASE_BINARY)"
+
 audit-swift-dependencies:
 	@bash scripts/audit-swift-dependencies.sh
 
@@ -360,12 +374,24 @@ benchmark:
 	@test -s "$(BENCHMARK_RESULTS)" || { echo "$(RED)The performance gate measured nothing; is the test skipped?$(NC)" >&2; exit 1; }
 	@echo "$(GREEN)Performance within baseline$(NC)"
 
+# The gate plus the time real windows take to reach their frames. It opens helper windows, so
+# it needs an unlocked screen and a terminal that may control this Mac; the push gate must pass
+# without either, so it leaves these metrics out.
+benchmark-windows:
+	@$(RELEASE_BUILD)
+	@rm -f "$(BENCHMARK_RESULTS)"
+	@SWEETMX_BENCHMARK_WINDOWS=1 $(BENCHMARK_RUN)
+	@test -s "$(BENCHMARK_RESULTS)" || { echo "$(RED)The performance gate measured nothing; is the test skipped?$(NC)" >&2; exit 1; }
+	@echo "$(GREEN)Performance within baseline, real windows included$(NC)"
+
 # Rewrites the committed limits from this machine. Run only after an intended change, review the
 # diff of benchmarks/baseline.json, and commit it with the change that moved the numbers.
 # METRICS=name,name rewrites only those entries, so a new metric leaves the other limits alone.
+# WINDOWS=1 also times real windows, as `make benchmark-windows` does; their metrics can only be
+# recorded that way.
 benchmark-baseline:
 	@$(RELEASE_BUILD)
-	@SWEETMX_BENCHMARK_RECORD="$(or $(METRICS),1)" $(BENCHMARK_RUN)
+	@SWEETMX_BENCHMARK_WINDOWS="$(WINDOWS)" SWEETMX_BENCHMARK_RECORD="$(or $(METRICS),1)" $(BENCHMARK_RUN)
 
 # Read-only resource reading of the running app: CPU, wakeups, memory, disk I/O and disk space.
 profile-app:
@@ -479,6 +505,8 @@ bundle: build $(ICON_BINARY)
 	@# After the last copy and before signing, so no step can add a program unseen. A refused
 	@# bundle is dropped: it must never look finished.
 	@( $(BUNDLE_GUARD) ) || { rm -rf "$(APP_BUNDLE)"; exit 1; }
+	@# The one program in the bundle must be a release build: no control socket.
+	@bash scripts/check-release-binary.sh "$(APP_BUNDLE)/Contents/MacOS/$(APP_NAME)" || { rm -rf "$(APP_BUNDLE)"; exit 1; }
 	@# Seal the whole bundle: the linker signs only the binary, and macOS privacy grants
 	@# (paste permission, Screen Recording) never match a bundle whose resources are unsealed.
 	@# The setup script resolves the identity so a duplicate or a failed keychain query stops

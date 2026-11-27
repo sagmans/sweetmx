@@ -44,6 +44,6 @@ for sha in $tips; do
 		wt=$(pwd -P)
 		export MISE_IGNORED_CONFIG_PATHS="${MISE_IGNORED_CONFIG_PATHS:+$MISE_IGNORED_CONFIG_PATHS:}$wt"
 		make format-check lint lint-scripts cask-check audit-swift-dependencies swift-sast duplication &&
-		swift build && make test benchmark
+		swift build && make test release-check benchmark
 	' || exit 1
 done

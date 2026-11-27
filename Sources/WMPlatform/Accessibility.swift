@@ -1,0 +1,197 @@
+import ApplicationServices
+import WMCore
+
+// The only file that speaks to the Accessibility API. Every call here is a message to another
+// process, which can be slow, hung or gone, so each one returns a typed failure and none of them
+// may run on the main actor. The engine in WindowEngine.swift decides what a failure means.
+
+/// The window server's number for the window behind an Accessibility element.
+///
+/// A private call, used by every window manager on macOS: the public API gives no stable name for
+/// a window, and titles and positions change. It is declared here and nowhere else, so a system
+/// that drops it breaks one function, which then reports the window as not manageable.
+@_silgen_name("_AXUIElementGetWindow")
+private func copyWindowNumber(_ element: AXUIElement, _ number: UnsafeMutablePointer<CGWindowID>) -> AXError
+
+/// Why a message to an app got no usable answer. The cases are the decisions the engine makes,
+/// not the forty codes of the API.
+enum AccessibilityFailure: Error, Equatable {
+    /// The app did not answer in time: it is busy, stopped or hung. Try again later.
+    case stalled
+    /// The window or the app is gone.
+    case gone
+    /// SweetMX may not control this Mac (any more).
+    case denied
+    /// The element has no such attribute or refuses the value. It is not a window to manage.
+    case unsupported(Int32)
+
+    init(_ error: AXError) {
+        switch error {
+        case .cannotComplete: self = .stalled
+        case .invalidUIElement: self = .gone
+        case .apiDisabled: self = .denied
+        default: self = .unsupported(error.rawValue)
+        }
+    }
+}
+
+/// One app as the Accessibility API sees it.
+struct AccessibleApplication {
+    /// How long one message may wait for an answer. A window takes well under 10 ms to move on
+    /// the reference Mac, the slowest app measured took 35 ms, so a quarter of a second means the
+    /// app is not answering, and a stopped app costs the engine no more than this per message.
+    static let messageTimeout: Float = 0.25
+
+    let processID: pid_t
+    let element: AXUIElement
+
+    init(processID: pid_t) {
+        self.processID = processID
+        element = AXUIElementCreateApplication(processID)
+        // The limit covers every element of the app, its windows included.
+        AXUIElementSetMessagingTimeout(element, Self.messageTimeout)
+    }
+
+    /// False while the user has hidden the app; its windows are then not on the screen.
+    func isHidden() throws(AccessibilityFailure) -> Bool {
+        try Accessibility.value(element, kAXHiddenAttribute) ?? false
+    }
+
+    /// Every window of the app on the current desktop, front to back. A window that has no window
+    /// server number is left out: nothing can name it.
+    func windows() throws(AccessibilityFailure) -> [AccessibleWindow] {
+        let elements: [AXUIElement] = try Accessibility.value(element, kAXWindowsAttribute) ?? []
+        return elements.compactMap(AccessibleWindow.init(element:))
+    }
+
+    /// The window that has the keyboard inside this app.
+    func focusedWindow() throws(AccessibilityFailure) -> WindowID? {
+        guard let window: AXUIElement = try Accessibility.value(element, kAXFocusedWindowAttribute) else { return nil }
+        return AccessibleWindow(element: window)?.id
+    }
+
+    /// The app that has the keyboard, asked of the system and not of AppKit, so the answer needs
+    /// no main actor.
+    static func focusedProcess() -> pid_t? {
+        let system = AXUIElementCreateSystemWide()
+        AXUIElementSetMessagingTimeout(system, messageTimeout)
+        guard let application: AXUIElement = try? Accessibility.value(system, kAXFocusedApplicationAttribute) else { return nil }
+        var processID: pid_t = 0
+        return AXUIElementGetPid(application, &processID) == .success ? processID : nil
+    }
+}
+
+/// One real window.
+struct AccessibleWindow {
+    /// Sizes and positions are whole points; a difference below this is rounding, not a refusal.
+    static let frameTolerance = 1.0
+
+    let id: WindowID
+    let element: AXUIElement
+
+    init?(element: AXUIElement) {
+        var number: CGWindowID = 0
+        guard copyWindowNumber(element, &number) == .success, number != 0 else { return nil }
+        id = WindowID(number)
+        self.element = element
+    }
+
+    /// True for a window that tiling may move and size: a plain document window that is on the
+    /// screen and can change size. Everything else floats: dialogs, sheets, panels, fixed-size
+    /// windows, minimized and full-screen windows.
+    func isTileable() throws(AccessibilityFailure) -> Bool {
+        let role: String? = try Accessibility.value(element, kAXRoleAttribute)
+        let subrole: String? = try Accessibility.value(element, kAXSubroleAttribute)
+        guard role == kAXWindowRole, subrole == kAXStandardWindowSubrole else { return false }
+        for state in [kAXMinimizedAttribute, kAXModalAttribute, Accessibility.fullScreenAttribute] {
+            if try Accessibility.value(element, state) ?? false {
+                return false
+            }
+        }
+        var resizable: DarwinBoolean = false
+        let error = AXUIElementIsAttributeSettable(element, kAXSizeAttribute as CFString, &resizable)
+        guard error == .success else { throw AccessibilityFailure(error) }
+        return resizable.boolValue
+    }
+
+    func frame() throws(AccessibilityFailure) -> Rect {
+        guard let origin: CGPoint = try Accessibility.structure(element, kAXPositionAttribute, .cgPoint),
+              let size: CGSize = try Accessibility.structure(element, kAXSizeAttribute, .cgSize)
+        else { throw .unsupported(AXError.attributeUnsupported.rawValue) }
+        return Rect(x: origin.x, y: origin.y, width: size.width, height: size.height)
+    }
+
+    /// Gives the window a frame and returns the frame it took.
+    ///
+    /// Size, position, size: a window refuses a size that does not fit its present display, so the
+    /// first size makes the move possible and the second one takes effect at the new place. The
+    /// answer is read back because an app may keep a larger size than it was given.
+    func setFrame(_ frame: Rect) throws(AccessibilityFailure) -> Rect {
+        let size = CGSize(width: frame.width, height: frame.height)
+        try Accessibility.set(element, kAXSizeAttribute, size, .cgSize)
+        try move(to: Point(x: frame.x, y: frame.y))
+        try Accessibility.set(element, kAXSizeAttribute, size, .cgSize)
+        return try self.frame()
+    }
+
+    func move(to point: Point) throws(AccessibilityFailure) {
+        try Accessibility.set(element, kAXPositionAttribute, CGPoint(x: point.x, y: point.y), .cgPoint)
+    }
+
+    /// Brings the window to the front of its app and gives it the keyboard inside the app. The
+    /// caller brings the app itself forward.
+    func raise() throws(AccessibilityFailure) {
+        let error = AXUIElementPerformAction(element, kAXRaiseAction as CFString)
+        guard error == .success else { throw AccessibilityFailure(error) }
+        let main = AXUIElementSetAttributeValue(element, kAXMainAttribute as CFString, kCFBooleanTrue)
+        guard main == .success else { throw AccessibilityFailure(main) }
+    }
+}
+
+/// A place on the screen in the coordinates of the Accessibility API: origin at the top left of
+/// the main display, `y` growing downward.
+public struct Point: Equatable, Sendable {
+    public let x: Double
+    public let y: Double
+
+    public init(x: Double, y: Double) {
+        self.x = x
+        self.y = y
+    }
+}
+
+/// Typed reads and writes of attributes, so no caller casts an untyped answer by hand.
+enum Accessibility {
+    /// Not in the public headers, but every app that can go full screen reports it.
+    static let fullScreenAttribute = "AXFullScreen"
+
+    /// Nil when the element has no such attribute or holds another type: an app reports what it
+    /// likes, so a wrong type is "no answer" and never a trap.
+    static func value<Value>(_ element: AXUIElement, _ attribute: String) throws(AccessibilityFailure) -> Value? {
+        var value: CFTypeRef?
+        let error = AXUIElementCopyAttributeValue(element, attribute as CFString, &value)
+        switch error {
+        case .success: return value as? Value
+        case .noValue, .attributeUnsupported: return nil
+        default: throw AccessibilityFailure(error)
+        }
+    }
+
+    /// Reads a point or a size, which the API wraps in a value of its own.
+    static func structure<Value>(_ element: AXUIElement, _ attribute: String, _ type: AXValueType) throws(AccessibilityFailure) -> Value? {
+        guard let wrapped: AnyObject = try value(element, attribute), CFGetTypeID(wrapped) == AXValueGetTypeID() else { return nil }
+        // The type check above is what makes this cast safe; `as?` cannot test a CoreFoundation type.
+        let boxed = unsafeDowncast(wrapped, to: AXValue.self)
+        guard AXValueGetType(boxed) == type else { return nil }
+        return withUnsafeTemporaryAllocation(of: Value.self, capacity: 1) { buffer in
+            guard let address = buffer.baseAddress, AXValueGetValue(boxed, type, address) else { return nil }
+            return address.pointee
+        }
+    }
+
+    static func set(_ element: AXUIElement, _ attribute: String, _ value: some Any, _ type: AXValueType) throws(AccessibilityFailure) {
+        guard let boxed = withUnsafePointer(to: value, { AXValueCreate(type, $0) }) else { throw .unsupported(AXError.illegalArgument.rawValue) }
+        let error = AXUIElementSetAttributeValue(element, attribute as CFString, boxed)
+        guard error == .success else { throw AccessibilityFailure(error) }
+    }
+}

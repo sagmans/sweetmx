@@ -42,7 +42,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var clipboardManager: ClipboardManager?
     private var statusItem: NSStatusItem?
     private let loginItemMenu = LoginItemMenu()
-    private let windowManagerMenu = WindowManagerMenu()
+    private let windowManager = WindowManagerController()
+    private lazy var windowManagerMenu = WindowManagerMenu(controller: windowManager)
     private let pasteRelaunch = PasteRelaunchMenu()
     private let statusBadge = StatusBadgeView()
 
@@ -119,10 +120,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         installStatusMenu()
         hotkeyManager?.start()
         refreshShortcutMenu()
+
+        // Last, and after the menu exists: tiling is the one service that can fail for a reason
+        // the user must see there, and it must never delay app search or the clipboard history.
+        #if DEBUG
+            windowManager.exerciseLauncher = { [weak launcher] in
+                launcher?.show(mode: .applications)
+                launcher?.hide()
+            }
+            windowManager.startControlSocket()
+        #endif
+        windowManager.startIfChosen()
     }
 
     func applicationWillTerminate(_: Notification) {
         logger.info("SweetMX terminating")
+        // Before the stores flush: windows are what the user sees first if quitting is cut short.
+        windowManager.stopForExit()
         hotkeyManager?.stop()
         clipboardManager?.flushPendingPersistence()
         launcher?.flushPendingPersistence()
@@ -153,6 +167,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Its own group: it is a third function beside app search and the clipboard history, not
         // a setting of either.
         menu.addItem(windowManagerMenu.item)
+        menu.addItem(windowManagerMenu.permissionItem)
         menu.addItem(.separator())
         menu.addItem(loginItemMenu.item)
         addStatusAction(to: menu, title: MenuTitle.quit, action: #selector(quitFromMenu))

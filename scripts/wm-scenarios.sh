@@ -20,6 +20,14 @@ readonly CONTROL=wmctl
 # The model version is semantic; the exact value lives only in WMCore.
 readonly VERSION_LINE="^${SIMULATOR} [0-9]+\.[0-9]+\.[0-9]+\$"
 readonly USAGE_LINE="usage: ${SIMULATOR} .*"
+# The control client prints the reason first and then one usage line for each
+# request it knows.
+readonly CONTROL_USAGE_LINES="${CONTROL}: no request|usage: ${CONTROL} .*| +${CONTROL} .*"
+# The client reads the socket path from this variable. The scenarios set it,
+# so they never reach a development build that happens to run.
+readonly CONTROL_PATH_VARIABLE=SWEETMX_WM_SOCKET
+# Longer than a socket address can hold on any system.
+readonly LONG_PATH_LENGTH=200
 # sysexits.h values the tools use: a bad command line, and a service that is
 # not there yet.
 readonly EXIT_OK=0
@@ -181,7 +189,14 @@ scenario_files "$INVALID_DIR" "$EXIT_DATA" stderr
 # replayed. A debug build takes about 11 s for this many steps.
 scenario "$SIMULATOR --fuzz $FUZZ_STEPS keeps every rule" "$FUZZ_SECONDS" "$EXIT_OK" "$FUZZ_LINE" "$EMPTY" "$SIMULATOR" --fuzz "$FUZZ_STEPS"
 
-scenario "$CONTROL says it has no commands yet" "$RUN_SECONDS" "$EXIT_UNAVAILABLE" "$EMPTY" "${CONTROL}: no commands yet.*" "$CONTROL" query
+# The control client alone: no development build listens on these paths, so
+# each run must fail and say why. A client that exits 0 with nothing to talk
+# to would let a live check pass without running.
+export "$CONTROL_PATH_VARIABLE=$scratch/no-build.sock"
+scenario "$CONTROL rejects no request" "$RUN_SECONDS" "$EXIT_USAGE" "$EMPTY" "$CONTROL_USAGE_LINES" "$CONTROL"
+scenario "$CONTROL says that no build is listening" "$RUN_SECONDS" "$EXIT_UNAVAILABLE" "$EMPTY" "${CONTROL}: no development build of SweetMX is listening at .*" "$CONTROL" query
+export "$CONTROL_PATH_VARIABLE=$scratch/$(printf '%*s' "$LONG_PATH_LENGTH" '' | tr ' ' x)"
+scenario "$CONTROL rejects a socket path that is too long" "$RUN_SECONDS" "$EXIT_USAGE" "$EMPTY" "${CONTROL}: the socket path is too long: .*" "$CONTROL" query
 
 if [[ "$failures" -gt 0 ]]; then
 	printf '❌ wm-scenarios: %s scenario check(s) failed\n' "$failures" >&2

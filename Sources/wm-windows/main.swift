@@ -1,0 +1,166 @@
+import AppKit
+
+// Development tool: opens plain test windows in a process of its own, so the live checks and the
+// timing gate of the window manager never move a window that holds someone's work. It is never
+// copied into `SweetMX.app` (`make bundle` refuses a bundle that holds it).
+//
+// The process is an accessory by default: it has no Dock icon, it never takes the focus, and other
+// window managers leave its windows alone. `--regular` makes it an app like any other, for the
+// checks that need the window manager to find it by itself.
+
+/// The whole command line in one place, so the usage text and the parser cannot drift apart.
+private struct Invocation {
+    static let toolName = "wm-windows"
+    static let usage = "usage: \(toolName) [--count <1-\(Limit.windows)>] [--fixed <0-\(Limit.windows)>] [--min-width <points>] "
+        + "[--save-dialog <seconds>] [--lifetime <seconds>] [--regular]"
+
+    enum Limit {
+        /// More windows than any check opens; it only stops a typing mistake from filling the screen.
+        static let windows = 40
+        static let minimumWidth = 100.0 ... 4000.0
+        static let lifetime = 1.0 ... 3600.0
+        static let dialogDelay = 0.0 ... 60.0
+    }
+
+    /// Resizable windows, the kind a window manager tiles.
+    var count = 3
+    /// Windows that cannot change size, which a window manager must leave floating.
+    var fixed = 0
+    /// The first resizable window accepts no width below this, so a check can see the layout
+    /// give way to a window's own limit.
+    var minimumWidth: Double?
+    /// A Save dialog of the system opens after this long, as a window of its own. A window
+    /// manager must leave it floating and keep the layout as it is.
+    var saveDialogDelay: Double?
+    /// The process ends by itself after this long, so a check that fails half way cannot leave
+    /// windows on the screen for good.
+    var lifetime = 300.0
+    var regular = false
+
+    /// Anything but a known form is nil and fails with the usage text.
+    static func parse(_ arguments: [String]) -> Invocation? {
+        var invocation = Invocation()
+        var rest = arguments[...]
+        while let flag = rest.popFirst() {
+            if flag == "--regular" {
+                invocation.regular = true
+                continue
+            }
+            guard let value = rest.popFirst() else { return nil }
+            switch flag {
+            case "--count":
+                guard let count = Int(value), (1 ... Limit.windows).contains(count) else { return nil }
+                invocation.count = count
+            case "--fixed":
+                guard let fixed = Int(value), (0 ... Limit.windows).contains(fixed) else { return nil }
+                invocation.fixed = fixed
+            case "--min-width":
+                guard let width = Double(value), Limit.minimumWidth.contains(width) else { return nil }
+                invocation.minimumWidth = width
+            case "--save-dialog":
+                guard let seconds = Double(value), Limit.dialogDelay.contains(seconds) else { return nil }
+                invocation.saveDialogDelay = seconds
+            case "--lifetime":
+                guard let seconds = Double(value), Limit.lifetime.contains(seconds) else { return nil }
+                invocation.lifetime = seconds
+            default:
+                return nil
+            }
+        }
+        return invocation
+    }
+}
+
+/// Opens the windows and tells the caller when they are on the screen.
+@MainActor
+private final class WindowHost: NSObject, NSApplicationDelegate {
+    private enum Design {
+        static let size = NSSize(width: 420, height: 300)
+        /// Smaller than `size`, so a tiled frame of that size shows that the window did not move.
+        static let fixedSize = NSSize(width: 300, height: 200)
+        static let origin = NSPoint(x: 160, y: 220)
+        /// Each window opens a little further along, so all title bars can be seen before tiling.
+        static let cascade: CGFloat = 28
+        static let labelSize: CGFloat = 96
+        static let titlePrefix = "wm-window-"
+        static let fixedTitlePrefix = "wm-fixed-"
+        /// One line on standard output when every window is on the screen, with the process ID
+        /// that a check passes on as its scope.
+        static let readyPrefix = "ready "
+        /// A different color for each window, so a screenshot shows which window is where.
+        static let colors: [NSColor] = [.systemBlue, .systemGreen, .systemOrange, .systemPurple, .systemTeal, .systemPink, .systemIndigo, .systemBrown]
+    }
+
+    private let invocation: Invocation
+    private var windows: [NSWindow] = []
+    private lazy var savePanel = NSSavePanel()
+
+    init(invocation: Invocation) {
+        self.invocation = invocation
+    }
+
+    func applicationDidFinishLaunching(_: Notification) {
+        for index in 0 ..< invocation.count {
+            // The window with a smallest width opens at that width: a window below its own
+            // limit grows at the first resize, and no check could then get its first frame back.
+            let limited = index == 0 ? invocation.minimumWidth : nil
+            let size = NSSize(width: max(Design.size.width, limited ?? 0), height: Design.size.height)
+            let window = open(index: index, title: Design.titlePrefix, size: size, style: [.titled, .closable, .resizable, .miniaturizable])
+            if let width = limited {
+                window.contentMinSize = NSSize(width: width, height: Design.fixedSize.height)
+            }
+        }
+        for index in 0 ..< invocation.fixed {
+            _ = open(index: invocation.count + index, title: Design.fixedTitlePrefix, size: Design.fixedSize, style: [.titled, .closable])
+        }
+        FileHandle.standardOutput.write(Data("\(Design.readyPrefix)\(ProcessInfo.processInfo.processIdentifier)\n".utf8))
+        Timer.scheduledTimer(withTimeInterval: invocation.lifetime, repeats: false) { _ in exit(EXIT_SUCCESS) }
+        if let delay = invocation.saveDialogDelay {
+            Timer.scheduledTimer(withTimeInterval: delay, repeats: false) { [weak self] _ in
+                MainActor.assumeIsolated { self?.openSaveDialog() }
+            }
+        }
+    }
+
+    private func openSaveDialog() {
+        // Kept, or the dialog closes when this method returns.
+        savePanel.begin { _ in }
+        savePanel.orderFrontRegardless()
+    }
+
+    private func open(index: Int, title: String, size: NSSize, style: NSWindow.StyleMask) -> NSWindow {
+        let offset = CGFloat(index) * Design.cascade
+        let origin = NSPoint(x: Design.origin.x + offset, y: Design.origin.y + offset)
+        let window = NSWindow(contentRect: NSRect(origin: origin, size: size), styleMask: style, backing: .buffered, defer: false)
+        window.title = "\(title)\(index + 1)"
+        // The host keeps each window in `windows`; AppKit must not free one a second time on close.
+        window.isReleasedWhenClosed = false
+        window.backgroundColor = Design.colors[index % Design.colors.count]
+        let label = NSTextField(labelWithString: "\(index + 1)")
+        label.font = .boldSystemFont(ofSize: Design.labelSize)
+        label.textColor = .white
+        label.translatesAutoresizingMaskIntoConstraints = false
+        if let content = window.contentView {
+            content.addSubview(label)
+            NSLayoutConstraint.activate([
+                label.centerXAnchor.constraint(equalTo: content.centerXAnchor),
+                label.centerYAnchor.constraint(equalTo: content.centerYAnchor),
+            ])
+        }
+        // Not `makeKeyAndOrderFront`: a check must never take the keyboard from the person at the Mac.
+        window.orderFrontRegardless()
+        windows.append(window)
+        return window
+    }
+}
+
+guard let invocation = Invocation.parse(Array(CommandLine.arguments.dropFirst())) else {
+    FileHandle.standardError.write(Data("\(Invocation.usage)\n".utf8))
+    exit(EX_USAGE)
+}
+
+let application = NSApplication.shared
+private let host = WindowHost(invocation: invocation)
+application.delegate = host
+application.setActivationPolicy(invocation.regular ? .regular : .accessory)
+application.run()

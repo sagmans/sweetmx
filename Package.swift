@@ -1,6 +1,8 @@
 // swift-tools-version: 6.2
 import PackageDescription
 
+/// Every target uses the Swift 6 language mode: the tools version above makes it the default, so
+/// no target names it.
 let package = Package(
     name: "SweetMX",
     platforms: [
@@ -15,9 +17,9 @@ let package = Package(
     targets: [
         .executableTarget(
             name: "SweetMX",
+            dependencies: ["WMCore", "WMPlatform", "WMControl"],
             path: "Sources/SweetMX",
             swiftSettings: [
-                .swiftLanguageMode(.v6),
                 .defaultIsolation(MainActor.self),
             ]
         ),
@@ -25,10 +27,7 @@ let package = Package(
         // `wm-sim` can check every layout rule with no real window and no permission.
         .target(
             name: "WMCore",
-            path: "Sources/WMCore",
-            swiftSettings: [
-                .swiftLanguageMode(.v6),
-            ]
+            path: "Sources/WMCore"
         ),
         // Real windows, keys and touches. Apart from WMCore so the model never links AppKit, and
         // without default main-actor isolation: Accessibility calls must run off the main actor,
@@ -36,29 +35,34 @@ let package = Package(
         .target(
             name: "WMPlatform",
             dependencies: ["WMCore"],
-            path: "Sources/WMPlatform",
-            swiftSettings: [
-                .swiftLanguageMode(.v6),
-            ]
+            path: "Sources/WMPlatform"
+        ),
+        // The two ends of the control socket share this: where it is and how a request looks.
+        // Every line of it is for debug builds, so in the release app it is an empty module.
+        .target(
+            name: "WMControl",
+            path: "Sources/WMControl"
         ),
         // Development tools, not products: `make bundle` copies only the SweetMX executable and
         // refuses a bundle that holds anything else, so neither tool can ship.
         .executableTarget(
             name: "wm-sim",
             dependencies: ["WMCore"],
-            path: "Sources/wm-sim",
-            swiftSettings: [
-                .swiftLanguageMode(.v6),
-            ]
+            path: "Sources/wm-sim"
         ),
         // No WMCore dependency on purpose: the control client speaks to the app over a socket and
         // must not be able to run the model, or reach a window, by itself.
         .executableTarget(
             name: "wmctl",
-            path: "Sources/wmctl",
-            swiftSettings: [
-                .swiftLanguageMode(.v6),
-            ]
+            dependencies: ["WMControl"],
+            path: "Sources/wmctl"
+        ),
+        // Opens plain test windows in a process of its own, so the live checks and the timing gate
+        // never move a window that holds someone's work. AppKit only: it knows nothing of the
+        // window manager, which must treat its windows as it treats any other app's.
+        .executableTarget(
+            name: "wm-windows",
+            path: "Sources/wm-windows"
         ),
         .testTarget(
             name: "SweetMXTests",
@@ -67,22 +71,17 @@ let package = Package(
                 .product(name: "SnapshotTesting", package: "swift-snapshot-testing"),
             ],
             path: "Tests/SweetMXTests",
-            exclude: ["__Snapshots__"],
-            swiftSettings: [
-                .swiftLanguageMode(.v6),
-                // XCTestCase initializers are nonisolated, so default main-actor isolation cannot
-                // apply here; test classes opt in with an explicit @MainActor instead.
-            ]
+            // No default main-actor isolation here: XCTestCase initializers are nonisolated, so
+            // test classes opt in with an explicit @MainActor instead.
+            exclude: ["__Snapshots__"]
         ),
         // The performance gate. Its own target so `swift test` (debug) keeps the functional suite
         // fast, and `make benchmark` can build this one with optimizations, as the shipped app is.
         .testTarget(
             name: "SweetMXBenchmarks",
-            dependencies: ["SweetMX", "WMCore"],
-            path: "Tests/SweetMXBenchmarks",
-            swiftSettings: [
-                .swiftLanguageMode(.v6),
-            ]
+            // `wm-windows` is here so the timing of real windows always finds the helper it starts.
+            dependencies: ["SweetMX", "WMCore", "WMPlatform", "wm-windows"],
+            path: "Tests/SweetMXBenchmarks"
         ),
     ]
 )
