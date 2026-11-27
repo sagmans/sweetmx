@@ -23,19 +23,32 @@ enum CrashRescue {
     /// Made before any fault: a signal handler must not make a string. Never changed after it
     /// is made, which the compiler cannot see for a Core Foundation type.
     private nonisolated(unsafe) static let positionAttribute = kAXPositionAttribute as CFString
-    private static let entries = Mutex<[Entry]>([])
+    /// Two lists with two owners: the windows the run of tiling hides now, and the windows an
+    /// earlier run could not move back (`StrandedWindows`). Each owner sends its whole list.
+    private static let entries = Mutex<(hidden: [Entry], stranded: [Entry])>(([], []))
 
-    /// The windows to put back, and where. The engine sends the whole list after each change.
+    /// The windows the run of tiling hides now, and where each one came from.
     static func remember(_ windows: [(window: AccessibleWindow, origin: Point)]) {
-        let list = windows.compactMap { window, origin -> Entry? in
-            var point = CGPoint(x: origin.x, y: origin.y)
-            return AXValueCreate(.cgPoint, &point).map { Entry(element: window.element, origin: $0) }
-        }
-        entries.withLock { $0 = list }
+        let list = windows.compactMap(Self.entry)
+        entries.withLock { $0.hidden = list }
     }
 
+    static func rememberStranded(_ windows: [(window: AccessibleWindow, origin: Point)]) {
+        let list = windows.compactMap(Self.entry)
+        entries.withLock { $0.stranded = list }
+    }
+
+    private static func entry(_ window: AccessibleWindow, _ origin: Point) -> Entry? {
+        var point = CGPoint(x: origin.x, y: origin.y)
+        return AXValueCreate(.cgPoint, &point).map { Entry(element: window.element, origin: $0) }
+    }
+
+    /// Before the first window moves. The handlers stay for the life of the process: with no
+    /// window on a list they only pass the fault on. Both values the handler reads are made
+    /// here, because a handler must not be the first to touch them.
     static func install() {
         _ = positionAttribute
+        entries.withLock { _ in }
         for signal in signals {
             Darwin.signal(signal) { signal in
                 // The default first: the fault happens again when this returns and then ends the
@@ -47,16 +60,9 @@ enum CrashRescue {
         }
     }
 
-    static func uninstall() {
-        for signal in signals {
-            Darwin.signal(signal, SIG_DFL)
-        }
-        entries.withLock { $0 = [] }
-    }
-
     private static func returnWindows() {
         entries.withLockIfAvailable { entries in
-            for entry in entries {
+            for entry in entries.stranded + entries.hidden {
                 AXUIElementSetAttributeValue(entry.element, positionAttribute, entry.origin)
             }
         }
