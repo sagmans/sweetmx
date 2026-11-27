@@ -1,0 +1,174 @@
+> create
+grid 0,0 workspaces 1 zoom 0
+tree @1*
+frame 1 0 0 1920 1080
+hidden -
+effects 2
+  frame 1 0 0 1920 1080
+  focus 1
+
+> create
+grid 0,0 workspaces 1 zoom 0
+tree @h(1 2*)
+frame 1 0 0 960 1080
+frame 2 960 0 960 1080
+hidden -
+effects 3
+  frame 1 0 0 960 1080
+  frame 2 960 0 960 1080
+  focus 2
+
+> create
+grid 0,0 workspaces 1 zoom 0
+tree @h(1 2 3*)
+frame 1 0 0 640 1080
+frame 2 640 0 640 1080
+frame 3 1280 0 640 1080
+hidden -
+effects 4
+  frame 1 0 0 640 1080
+  frame 2 640 0 640 1080
+  frame 3 1280 0 640 1080
+  focus 3
+
+> min 2 880 300
+grid 0,0 workspaces 1 zoom 0
+tree @h(1 2 3*)
+frame 1 0 0 520 1080
+frame 2 520 0 880 1080
+frame 3 1400 0 520 1080
+hidden -
+effects 3
+  frame 1 0 0 520 1080
+  frame 2 520 0 880 1080
+  frame 3 1400 0 520 1080
+
+> min 2 1 1
+grid 0,0 workspaces 1 zoom 0
+tree @h(1 2 3*)
+frame 1 0 0 640 1080
+frame 2 640 0 640 1080
+frame 3 1280 0 640 1080
+hidden -
+effects 3
+  frame 1 0 0 640 1080
+  frame 2 640 0 640 1080
+  frame 3 1280 0 640 1080
+
+> min 2 880 300
+grid 0,0 workspaces 1 zoom 0
+tree @h(1 2 3*)
+frame 1 0 0 520 1080
+frame 2 520 0 880 1080
+frame 3 1400 0 520 1080
+hidden -
+effects 3
+  frame 1 0 0 520 1080
+  frame 2 520 0 880 1080
+  frame 3 1400 0 520 1080
+
+> focus left
+grid 0,0 workspaces 1 zoom 0
+tree @h(1 2* 3)
+frame 1 0 0 520 1080
+frame 2 520 0 880 1080
+frame 3 1400 0 520 1080
+hidden -
+effects 1
+  focus 2
+
+> resize left -0.3
+grid 0,0 workspaces 1 zoom 0
+tree @h(1 2* 3)
+frame 1 0 0 669 1080
+frame 2 669 0 880 1080
+frame 3 1549 0 371 1080
+hidden -
+effects 3
+  frame 1 0 0 669 1080
+  frame 2 669 0 880 1080
+  frame 3 1549 0 371 1080
+
+> focus left
+grid 0,0 workspaces 1 zoom 0
+tree @h(1* 2 3)
+frame 1 0 0 669 1080
+frame 2 669 0 880 1080
+frame 3 1549 0 371 1080
+hidden -
+effects 1
+  focus 1
+
+> split vertical
+grid 0,0 workspaces 1 zoom 0
+tree @h(v(1*) 2 3)
+frame 1 0 0 669 1080
+frame 2 669 0 880 1080
+frame 3 1549 0 371 1080
+hidden -
+effects 0
+
+> focus right
+grid 0,0 workspaces 1 zoom 0
+tree @h(v(1) 2* 3)
+frame 1 0 0 669 1080
+frame 2 669 0 880 1080
+frame 3 1549 0 371 1080
+hidden -
+effects 1
+  focus 2
+
+> move left
+grid 0,0 workspaces 1 zoom 0
+tree @h(v(1 2*) 3)
+frame 1 0 0 1234 540
+frame 2 0 540 1234 540
+frame 3 1234 0 686 1080
+hidden -
+effects 3
+  frame 1 0 0 1234 540
+  frame 2 0 540 1234 540
+  frame 3 1234 0 686 1080
+
+> min 1 1300 0
+grid 0,0 workspaces 1 zoom 0
+tree @h(v(1 2*) 3)
+frame 1 0 0 1300 540
+frame 2 0 540 1300 540
+frame 3 1300 0 620 1080
+hidden -
+effects 3
+  frame 1 0 0 1300 540
+  frame 2 0 540 1300 540
+  frame 3 1300 0 620 1080
+
+> min 3 900 0
+grid 0,0 workspaces 1 zoom 0
+tree @h(v(1 2*) 3)
+frame 1 0 0 1135 540
+frame 2 0 540 1135 540
+frame 3 1135 0 785 1080
+hidden -
+effects 3
+  frame 1 0 0 1135 540
+  frame 2 0 540 1135 540
+  frame 3 1135 0 785 1080
+
+> min 9 500 500
+grid 0,0 workspaces 1 zoom 0
+tree @h(v(1 2*) 3)
+frame 1 0 0 1135 540
+frame 2 0 540 1135 540
+frame 3 1135 0 785 1080
+hidden -
+effects 0
+
+> destroy 3
+grid 0,0 workspaces 1 zoom 0
+tree @v(1 2*)
+frame 1 0 0 1920 540
+frame 2 0 540 1920 540
+hidden -
+effects 2
+  frame 1 0 0 1920 540
+  frame 2 0 540 1920 540

@@ -159,6 +159,38 @@ public struct Rect: Equatable, Sendable {
     }
 }
 
+/// A width and a height in points. Its own type, like `Rect`, so `WMCore` needs no graphics
+/// framework.
+public struct Size: Equatable, Sendable {
+    public let width: Double
+    public let height: Double
+
+    public init(width: Double, height: Double) {
+        self.width = width
+        self.height = height
+    }
+
+    /// The smallest size the layout gives a window while the screen has room for it: enough for a
+    /// title bar with its buttons and a strip of content. Without it a window deep in a tree gets
+    /// a frame with no area, which no real window accepts.
+    public static let smallestWindow = Size(width: 100, height: 60)
+
+    /// The part of the size that lies along a split axis.
+    func extent(along axis: Axis) -> Double {
+        axis == .horizontal ? width : height
+    }
+
+    /// This size, raised to `floor` on each side. A side that is not a usable number takes the
+    /// floor: sizes come from real windows, so one bad reading must not reach the layout.
+    func raised(to floor: Size) -> Size {
+        Size(width: Size.usable(width, floor: floor.width), height: Size.usable(height, floor: floor.height))
+    }
+
+    private static func usable(_ value: Double, floor: Double) -> Double {
+        value.isFinite ? min(max(value, floor), Rect.largestCoordinate) : floor
+    }
+}
+
 /// Space left free around and between tiled windows, in points.
 public struct Gaps: Equatable, Sendable {
     /// Between two windows that share an edge.
@@ -266,6 +298,10 @@ public struct WMState: Equatable, Sendable {
     public internal(set) var screen: Rect
     public internal(set) var gaps: Gaps
     public internal(set) var nodeIDs: NodeIDSource
+    /// The smallest size each window is known to accept, for the windows that refused a smaller
+    /// frame. A window with no entry has `Size.smallestWindow`. Kept beside the grid and not in a
+    /// node, because a size limit belongs to the real window and stays with it on every workspace.
+    public internal(set) var minimumSizes: [WindowID: Size]
 
     /// The starting state: one empty workspace. `screen` must be usable (see
     /// `Rect.isUsable`); the layout gives no frame on a screen that is not.
@@ -274,6 +310,12 @@ public struct WMState: Equatable, Sendable {
         self.screen = screen
         self.gaps = gaps
         nodeIDs = NodeIDSource()
+        minimumSizes = [:]
+    }
+
+    /// The smallest size the layout gives `window` while there is room.
+    public func minimumSize(of window: WindowID) -> Size {
+        minimumSizes[window] ?? .smallestWindow
     }
 }
 
@@ -305,6 +347,9 @@ public enum WindowEvent: Equatable, Sendable {
     /// The system gave the focus to a window without being asked, for example after a click.
     case focused(WindowID)
     case displayChanged(Rect)
+    /// A real window took a larger frame than the layout gave it: it accepts nothing below this
+    /// size. The layout then gives it that much and lets its neighbors take the difference.
+    case minimumSize(WindowID, Size)
 }
 
 public enum Input: Equatable, Sendable {

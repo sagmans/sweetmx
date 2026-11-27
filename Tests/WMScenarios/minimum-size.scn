@@ -1,0 +1,29 @@
+# A window that accepts nothing below a size. Passes when it gets that size,
+# its neighbors share what is left, and a screen with no room for every
+# smallest size is shared by those sizes, with no frame left without area.
+create
+create
+create
+# Window 2 refuses to be narrower than 880 points: the other two take 520 each.
+min 2 880 300
+# A limit below the smallest size that any window gets is no limit: the row is
+# equal again.
+min 2 1 1
+min 2 880 300
+# A resize cannot take window 2 below its limit. Windows 1 and 3 share the
+# rest by the sizes the resize gave them.
+focus left
+resize left -0.3
+# Windows 1 and 2 are stacked. Their column needs the larger width of the two.
+focus left
+split vertical
+focus right
+move left
+min 1 1300 0
+# No room: 1300 and 900 points do not fit in 1920. The row is shared by the
+# smallest sizes.
+min 3 900 0
+# A limit for a window the model does not hold changes nothing.
+min 9 500 500
+# Window 3 leaves, and the column fills the screen.
+destroy 3

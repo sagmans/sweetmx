@@ -17,6 +17,9 @@ public enum StateRule: String, CaseIterable, Sendable {
     case overlap
     /// Visible frames stay on the screen and, with no gaps, cover all of it.
     case coverage
+    /// A size limit names a window the model holds and is a real size, and while the view has
+    /// room every visible window has at least its smallest size.
+    case smallestSize = "smallest-size"
 }
 
 /// One broken rule, with enough detail to find the node or window.
@@ -40,7 +43,30 @@ public extension WMState {
             found += workspace.brokenReferences().map { Violation(rule: .references, detail: "\(coord): \($0)") }
             found += (workspace.root?.brokenSplits() ?? []).map { Violation(rule: .splitShape, detail: "\(coord): \($0)") }
         }
-        return found + WMState.frameViolations((presentation ?? Presentation(of: self)).frames, screen: screen, gaps: gaps)
+        let frames = (presentation ?? Presentation(of: self)).frames
+        return found + WMState.frameViolations(frames, screen: screen, gaps: gaps) + sizeViolations(frames)
+    }
+
+    private func sizeViolations(_ frames: [WindowFrame]) -> [Violation] {
+        let held = Set(grid.cells.values.flatMap(\.windows))
+        var found: [Violation] = []
+        for (window, size) in minimumSizes {
+            if !held.contains(window) {
+                found.append(Violation(rule: .smallestSize, detail: "a size limit names window \(window.rawValue), which the model does not hold"))
+            }
+            if size.raised(to: .smallestWindow) != size {
+                found.append(Violation(rule: .smallestSize, detail: "window \(window.rawValue) has a size limit that is not a real size"))
+            }
+        }
+        guard viewHasRoom(grid.currentWorkspace, screenRect: screen, gaps: gaps, minimumSizes: minimumSizes) else { return found }
+        for placed in frames {
+            let smallest = minimumSize(of: placed.window)
+            // Each edge is rounded to a whole point by itself, so a frame can lose up to one.
+            if placed.frame.width < smallest.width - WMState.snapTolerance || placed.frame.height < smallest.height - WMState.snapTolerance {
+                found.append(Violation(rule: .smallestSize, detail: "window \(placed.window.rawValue) is below its smallest size with room on the screen"))
+            }
+        }
+        return found
     }
 
     private func duplicateNames() -> [Violation] {
@@ -65,6 +91,8 @@ extension WMState {
     /// How far the weights of a split may be from their scale, as a part of it. Each edit leaves a
     /// rounding error of a few bits; this is far above that and far below any real drift.
     static let weightTolerance = 1e-9
+    /// What rounding both edges of a frame to whole points can take from its size.
+    static let snapTolerance = 1.0
 
     /// The rules about frames, on their own so they can be checked against any list of frames:
     /// the layout can only break them through a fault, and a checker that was never shown a broken
@@ -160,7 +188,7 @@ private enum BrokenExample {
         Node(id: NodeID(node), content: .window(WindowID(window)))
     }
 
-    private static func state(_ workspace: Workspace, extra: [Coord: Workspace] = [:]) -> WMState {
+    private static func state(_ workspace: Workspace, extra: [Coord: Workspace] = [:], screen: Rect = screen) -> WMState {
         var state = WMState(screen: screen)
         state.grid = Grid(cells: extra.merging([.origin: workspace]) { _, current in current })
         return state
@@ -190,5 +218,24 @@ private enum BrokenExample {
         (.coverage, WMState.frameViolations([WindowFrame(window: WindowID(1), frame: half)], screen: screen, gaps: .none)),
         (.coverage, WMState.frameViolations([WindowFrame(window: WindowID(1), frame: aside)], screen: screen, gaps: someGaps)),
         (.coverage, WMState.frameViolations([WindowFrame(window: WindowID(1), frame: notANumber)], screen: screen, gaps: someGaps)),
+        // A limit for a window that is gone, a limit below the smallest size, and a frame below
+        // its window's limit on a screen with room for it.
+        (.smallestSize, limited(state(Workspace(root: leaf(1, node: 1), viewRoot: NodeID(1), focus: NodeID(1))), window: 2, wide).violations()),
+        (.smallestSize, limited(state(Workspace(root: leaf(1, node: 1), viewRoot: NodeID(1), focus: NodeID(1))), window: 1, Size(width: 1, height: 1)).violations()),
+        (.smallestSize, limited(state(row([leaf(1, node: 1), leaf(2, node: 2)]), screen: roomy), window: 1, wide)
+            .violations(presentation: Presentation(frames: [WindowFrame(window: WindowID(1), frame: narrow), WindowFrame(window: WindowID(2), frame: beside)]))),
     ]
+
+    /// A screen with room for `wide` and one window of the smallest size beside it.
+    private static let roomy = Rect(x: 0, y: 0, width: 1000, height: 100)
+    private static let wide = Size(width: 600, height: 60)
+    /// Half of `roomy`: less than `wide`, so a window with that limit is too small in it.
+    private static let narrow = Rect(x: 0, y: 0, width: 500, height: 100)
+    private static let beside = Rect(x: 500, y: 0, width: 500, height: 100)
+
+    private static func limited(_ state: WMState, window: UInt32, _ size: Size) -> WMState {
+        var state = state
+        state.minimumSizes[WindowID(window)] = size
+        return state
+    }
 }

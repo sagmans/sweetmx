@@ -52,6 +52,7 @@ enum ScenarioParser {
         "destroy": { try .input(.event(.destroyed($0.window()))) },
         "focused": { try .input(.event(.focused($0.window()))) },
         "screen": { try .input(.event(.displayChanged(Rect(x: $0.number(), y: $0.number(), width: $0.number(), height: $0.number())))) },
+        "min": { try .input(.event(.minimumSize($0.window(), Size(width: $0.number(), height: $0.number())))) },
     ]
 
     /// Every input word and how its arguments are read: the events above and the command words

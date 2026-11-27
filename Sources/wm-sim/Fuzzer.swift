@@ -119,12 +119,24 @@ struct Fuzzer {
         Gaps(inner: 5000, outer: 0),
         Gaps(inner: 1.7e308, outer: 5),
     ]
+    /// Limits a real window can report, and readings that are no size at all. Some fit beside
+    /// other windows, some are wider than every screen above, so both ways to divide a split run.
+    private static let sizeLimits = [
+        Size.smallestWindow,
+        Size(width: 880, height: 300),
+        Size(width: 300, height: 700),
+        Size(width: 5000, height: 5000),
+        Size(width: 0, height: 0),
+        Size(width: -50, height: 200),
+        Size(width: .nan, height: 400),
+        Size(width: .infinity, height: 1e308),
+    ]
     private static let resizeAmounts: [Double] = [0.05, -0.05, 0.3, -0.3, 5, -5, 0, 1e308, .nan, .infinity, -.infinity]
 
     /// Each kind of input and how often it comes up. Windows open more often than they close, so
     /// trees grow deep enough for zoom and move to matter.
     private enum Kind: CaseIterable {
-        case created, destroyed, focused, displayChanged, focus, move, split, resize, zoomIn, zoomOut, gridMove, gotoWorkspace, sendToWorkspace
+        case created, destroyed, focused, displayChanged, minimumSize, focus, move, split, resize, zoomIn, zoomOut, gridMove, gotoWorkspace, sendToWorkspace
 
         var weight: Int {
             switch self {
@@ -133,7 +145,7 @@ struct Fuzzer {
             case .focus: 10
             case .destroyed, .zoomIn: 8
             case .zoomOut: 7
-            case .focused, .split, .resize, .gridMove: 6
+            case .focused, .split, .resize, .gridMove, .minimumSize: 6
             case .sendToWorkspace: 4
             case .gotoWorkspace: 3
             case .displayChanged: 2
@@ -209,6 +221,7 @@ struct Fuzzer {
         case .created, .destroyed: return .event(.destroyed(closeWindow()))
         case .focused: return .event(.focused(someWindow()))
         case .displayChanged: return .event(.displayChanged(pick(Fuzzer.screens, or: Fuzzer.screens[0])))
+        case .minimumSize: return .event(.minimumSize(someWindow(), pick(Fuzzer.sizeLimits, or: .smallestWindow)))
         case .focus: return .command(.focus(direction()))
         case .move: return .command(.move(direction()))
         case .split: return .command(.split(pick(Axis.allCases, or: .horizontal)))

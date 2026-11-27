@@ -247,6 +247,7 @@ screen after each line. The run fails when the output is not equal to the
 | `zoom-split.scn`       | A split asked for on a zoomed window sets where the next opens.   |
 | `weight-drift.scn`     | After 600 rounds of resize and send, the windows keep their area. |
 | `resize-floor.scn`     | A window at its smallest size stays there and can still grow.     |
+| `minimum-size.scn`     | A window gets the size it accepts. Its neighbors share the rest.  |
 
 The first seven are the proof that the window manager plan asks for. The run
 fails when one of them is missing.
@@ -259,6 +260,7 @@ One line is one input. A line that starts with `#` is a comment.
 | `destroy <window>`                   | A window closes.                                             |
 | `focused <window>`                   | The system gave the focus to a window.                       |
 | `screen <x> <y> <width> <height>`    | The display changed. The start is `0 0 1920 1080`.           |
+| `min <window> <width> <height>`      | A real window accepts no frame below that size.              |
 | `focus <direction>`                  | Focus the window in that direction.                          |
 | `move <direction>`                   | Move the focused window one step. A swap keeps its size.     |
 | `split horizontal` or `vertical`     | The next window opens beside the focused one on that axis.   |
@@ -302,9 +304,12 @@ swift run wm-sim my-case.scn > my-case.expected
 Read the expected file line by line before you commit it. The file is the
 proof, so a wrong line in it makes a wrong layout pass.
 
-The model sets no smallest window size. A window deep in a tree can get a frame
-with no area, as in `deep-zoom.expected`. The platform layer will handle the
-size that a real window accepts.
+The model gives each window a smallest size, `Size.smallestWindow` (100 x 60
+points). A real window that refuses a smaller frame reports its own limit with
+`min`. While the screen has room, each window gets at least its smallest size
+and its neighbors share the rest. With no room, the windows share the screen by
+their smallest sizes, as in `deep-zoom.expected`. A real window can then be
+larger than its frame and overlap a neighbor.
 
 #### Property run
 
@@ -317,6 +322,8 @@ size that a real window accepts.
 - The current cell exists, and no other workspace is empty.
 - Visible frames never overlap.
 - Visible frames stay on the screen. With no gaps, they cover all of it.
+- A size limit names a window in the tree. While the view has room, each
+  visible window has at least its smallest size.
 
 It also applies the effects of each step to a copy of the screen. The copy must
 equal what the state shows, so no input can forget to move or hide a window.

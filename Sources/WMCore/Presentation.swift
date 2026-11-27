@@ -14,10 +14,17 @@ public struct Presentation: Equatable, Sendable {
 
     public init(of state: WMState) {
         let current = state.grid.currentWorkspace
-        frames = layout(current, screenRect: state.screen, gaps: state.gaps)
+        frames = layout(current, screenRect: state.screen, gaps: state.gaps, minimumSizes: state.minimumSizes)
         let visible = Set(frames.map(\.window))
         hidden = state.grid.cells.values.flatMap(\.windows).filter { !visible.contains($0) }.sorted()
         focus = current.focusedWindow
+    }
+
+    /// A presentation made by hand, for the state check's examples of a broken layout.
+    init(frames: [WindowFrame], hidden: [WindowID] = [], focus: WindowID? = nil) {
+        self.frames = frames
+        self.hidden = hidden
+        self.focus = focus
     }
 
     /// The effects that turn `self` on the screen into `newer`: hides first, so a window never

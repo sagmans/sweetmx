@@ -50,6 +50,8 @@ extension WMState {
         case let .destroyed(window):
             guard let coord = coord(of: window) else { return }
             edit(coord) { workspace, _ in _ = workspace.remove(window) }
+            // The limit belonged to the real window, and its number can name another one later.
+            minimumSizes[window] = nil
         case let .focused(window):
             // The view follows the focus: a window that an app brings forward must be on screen.
             guard let coord = coord(of: window) else { return }
@@ -58,6 +60,12 @@ extension WMState {
         case let .displayChanged(rect):
             guard rect.isUsable else { return }
             screen = rect
+        case let .minimumSize(window, size):
+            // Only for a window the model holds, so the map cannot grow from reports about
+            // strangers. The newest report replaces the older one: an app can change its limit.
+            guard coord(of: window) != nil else { return }
+            let limit = size.raised(to: .smallestWindow)
+            minimumSizes[window] = limit == .smallestWindow ? nil : limit
         }
     }
 
