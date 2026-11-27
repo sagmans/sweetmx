@@ -393,8 +393,9 @@ runs them. Run them before a push that changes how windows are found, moved
 or given back. With a locked screen they fail at once and say so.
 
 Each check opens its own windows with `wm-windows`, limits the build to those
-processes with `wmctl scope`, gives the build a home folder of its own, and
-ends each process by its ID. No check moves a window that it did not open.
+processes with `wmctl scope`, gives the build a home folder of its own, starts
+it with tiling off whatever setting is saved, and ends each process by its ID.
+No check moves a window that it did not open.
 
 | Check              | Passes when                                                                                                                                  |
 | ------------------ | -------------------------------------------------------------------------------------------------------------------------------------------- |

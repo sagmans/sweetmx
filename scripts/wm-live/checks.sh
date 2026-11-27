@@ -5,8 +5,9 @@
 #
 # Every check works on windows it opened itself. The development build is told
 # to manage only those processes (`wmctl scope`), runs with a home folder of its
-# own, and is stopped by process ID, so a check never moves a window, reads a
-# setting or ends a process that belongs to the person at the Mac.
+# own and with tiling off at its start, and is stopped by process ID, so a
+# check never moves a window or ends a process that belongs to the person at
+# the Mac.
 
 # A real frame may differ from the model's by this many points and still match.
 readonly FRAME_TOLERANCE=2
@@ -17,6 +18,9 @@ readonly POLL_SECONDS=0.05
 # cannot leave them on the screen.
 readonly WINDOW_LIFETIME=300
 readonly SIMULATED_HOME=home
+# The name of the setting that the menu switch saves (`preferenceKey` in
+# WindowManagerController.swift).
+readonly TILING_SETTING=WindowManager.tiling
 readonly SOCKET_FOLDER=sock
 readonly SOCKET_FOLDER_MODE=700
 
@@ -73,11 +77,16 @@ is_running() {
 
 # start_app: a development build of SweetMX with its own home folder and its
 # own socket. Sets `app_pid`.
+#
+# The home folder does not keep the system from reading the settings that a
+# build saved in the real home. A build that the person left with tiling on
+# would tile every window at its start, before `scope` limits it, so the
+# command line says off: an argument wins over a saved setting.
 start_app() {
 	mkdir -p "$scratch/$SIMULATED_HOME"
 	[[ -d "$scratch/$SOCKET_FOLDER" ]] || mkdir -m "$SOCKET_FOLDER_MODE" "$scratch/$SOCKET_FOLDER"
 	export SWEETMX_WM_SOCKET="$scratch/$SOCKET_FOLDER/control.sock"
-	CFFIXED_USER_HOME="$scratch/$SIMULATED_HOME" "$bin_dir/SweetMX" >>"$scratch/app.log" 2>&1 &
+	CFFIXED_USER_HOME="$scratch/$SIMULATED_HOME" "$bin_dir/SweetMX" "-$TILING_SETTING" NO >>"$scratch/app.log" 2>&1 &
 	app_pid=$!
 	started_pids+=("$app_pid")
 	wait_for "$START_SECONDS" ctl query || fail "the development build did not answer on $SWEETMX_WM_SOCKET"
