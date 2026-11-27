@@ -147,7 +147,8 @@ final class TilingRun: @unchecked Sendable {
     /// Hidden windows go first: they are the ones a user cannot get back by hand. The wait that
     /// keeps a slow app from costing time on every step is not used: this is the last chance,
     /// each message has its own time limit, and an app is left out only after it failed to
-    /// answer in this pass. Returns the windows that may still be at the corner.
+    /// answer in this pass. Returns every window that was not given back, hidden or in view:
+    /// its first frame is kept, so it can go back when its app answers again.
     func end() -> [StrandedWindows.Entry] {
         isOn = false
         for watched in applications.values {
@@ -171,16 +172,21 @@ final class TilingRun: @unchecked Sendable {
             }
         }
         let all = tracked.sorted { $0.key < $1.key }.map(\.value)
-        var stranded: [StrandedWindows.Entry] = []
+        var stranded: [WindowID: StrandedWindows.Entry] = [:]
+        func strand(_ tracked: Tracked) {
+            stranded[tracked.window.id] = StrandedWindows.Entry(window: tracked.window, processID: tracked.processID, original: tracked.original)
+        }
         for tracked in all where tracked.placement == .hidden {
             if !send(tracked, { () throws(AccessibilityFailure) in try tracked.window.move(to: tracked.originalOrigin) }) {
-                stranded.append(StrandedWindows.Entry(window: tracked.window, processID: tracked.processID, original: tracked.original))
+                strand(tracked)
             }
         }
         for tracked in all {
-            _ = send(tracked) { () throws(AccessibilityFailure) in _ = try tracked.window.setFrame(tracked.original) }
+            if !send(tracked, { () throws(AccessibilityFailure) in _ = try tracked.window.setFrame(tracked.original) }) {
+                strand(tracked)
+            }
         }
-        return stranded
+        return stranded.sorted { $0.key < $1.key }.map(\.value)
     }
 
     /// Runs `work` on the queue later, and only while this run is on.
@@ -354,9 +360,9 @@ final class TilingRun: @unchecked Sendable {
         // Left to right, then top to bottom: tiling keeps the order the windows already had.
         for (window, processID, frame) in found.sorted(by: { ($0.frame.x, $0.frame.y, $0.window.id) < ($1.frame.x, $1.frame.y, $1.window.id) }) {
             let first = firstFrame(of: window.id, now: frame)
-            // A window that is at the corner now stays on record as hidden until a move brings it in.
-            tracked[window.id] = Tracked(window: window, processID: processID, original: first,
-                                         placement: first == frame ? .tiled(settled: nil) : .hidden)
+            // A window that may be at the corner stays on record as hidden until a move brings it in.
+            tracked[window.id] = Tracked(window: window, processID: processID, original: first.frame,
+                                         placement: first.isInPlace ? .tiled(settled: nil) : .hidden)
             _ = attempt(processID) { () throws(AccessibilityFailure) in try applications[processID]?.observer?.watch(window) }
             inputs.append(.event(.created(window.id)))
         }
@@ -367,17 +373,17 @@ final class TilingRun: @unchecked Sendable {
     /// The frame to give a new window back at the end. It is the frame the window has now,
     /// with two exceptions, both for a window that tiling left at the corner earlier: a window
     /// an earlier run could not move back keeps the frame that run recorded, and any other
-    /// window found at the corner (SweetMX was killed) gets a place on the screen. A result
-    /// that differs from `frame` means the window is not where it belongs now.
-    private func firstFrame(of id: WindowID, now frame: Rect) -> Rect {
+    /// window found at the corner (SweetMX was killed) gets a place on the screen.
+    /// `isInPlace` is false in both cases: the window is not where it belongs now.
+    private func firstFrame(of id: WindowID, now frame: Rect) -> (frame: Rect, isInPlace: Bool) {
         if let recorded = StrandedWindows.adopt(id) {
-            return recorded
+            return (recorded, false)
         }
         let corner = configuration.display.hidingPoint
         let tolerance = AccessibleWindow.frameTolerance
-        guard abs(frame.x - corner.x) <= tolerance, abs(frame.y - corner.y) <= tolerance else { return frame }
+        guard abs(frame.x - corner.x) <= tolerance, abs(frame.y - corner.y) <= tolerance else { return (frame, true) }
         let area = configuration.display.tilingArea
-        return Rect(x: area.x, y: area.y, width: frame.width, height: frame.height)
+        return (Rect(x: area.x, y: area.y, width: frame.width, height: frame.height), false)
     }
 
     /// A window that is still there but not one to tile now leaves the model and stays known.
@@ -485,7 +491,8 @@ final class TilingRun: @unchecked Sendable {
 
     private func hide(_ id: WindowID) {
         let corner = configuration.display.hidingPoint
-        // Before the message: an app that does not answer in time may still make the move.
+        // Before the message, because its result may never be known: an app that does not
+        // answer in time can still make the move later.
         tracked[id]?.placement = .hidden
         _ = attempt(on: id) { window throws(AccessibilityFailure) in try window.move(to: corner) }
     }

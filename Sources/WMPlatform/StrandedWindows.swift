@@ -3,8 +3,9 @@ import Dispatch
 import Synchronization
 import WMCore
 
-/// Windows that tiling hid and could not move back when it stopped: their app did not answer,
-/// or macOS refused the message. Each one sits at the corner of a display with one point showing.
+/// Windows that tiling could not give back when it stopped: their app did not answer, or macOS
+/// refused the message. One that tiling had hidden sits at the corner of a display with one point
+/// showing; one that was in view keeps its tiled frame.
 ///
 /// The list belongs to the process, not to a run of tiling: the app may answer after the run and
 /// its engine are gone. The windows are tried again for a while, again when tiling starts, and a
@@ -75,11 +76,18 @@ enum StrandedWindows {
         var silent: Set<pid_t> = []
         for (id, entry) in entries.sorted(by: { $0.key < $1.key }) where !silent.contains(entry.processID) {
             do {
-                // The move first and alone: it is what brings the window into view. The size
-                // is a courtesy, and a window that refuses it is still back.
+                // The move first and alone: it is what brings the window into view.
                 try entry.window.move(to: entry.origin)
+                do {
+                    _ = try entry.window.setFrame(entry.original)
+                } catch .stalled {
+                    // Still owed its first size; the app gets no further message in this pass.
+                    silent.insert(entry.processID)
+                    continue
+                } catch {
+                    // A window that refuses its first size is still back in view: that is enough.
+                }
                 settled.append(id)
-                _ = try? entry.window.setFrame(entry.original)
             } catch .gone {
                 settled.append(id)
             } catch .stalled {
