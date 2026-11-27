@@ -36,8 +36,10 @@ final class WindowManagerMenu: NSObject {
     }
 
     @objc private func toggleEnabled() {
-        // A click is the user's own act, so the system may ask for the permission now.
-        controller.setEnabled(controller.status != .on, askForPermission: true)
+        // A click is the user's own act, so the system may ask for the permission now. A click
+        // while the permission is missing turns tiling off: the user must be able to take the
+        // choice back without giving the permission first.
+        controller.setEnabled(controller.status == .off, askForPermission: true)
     }
 
     @objc private func openSettings() {
@@ -46,7 +48,12 @@ final class WindowManagerMenu: NSObject {
     }
 
     private func show(_ status: WindowManagerController.Status) {
-        item.state = status == .on ? .on : .off
+        // The dash says "chosen, not running", which the line below explains.
+        item.state = switch status {
+        case .on: .on
+        case .needsPermission: .mixed
+        case .off: .off
+        }
         permissionItem.isHidden = status != .needsPermission
     }
 }
