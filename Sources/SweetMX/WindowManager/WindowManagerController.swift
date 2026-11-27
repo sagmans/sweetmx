@@ -87,10 +87,11 @@ final class WindowManagerController {
         }
     }
 
-    /// Gives every window back before the process ends. It waits, for a bounded time.
+    /// Gives every window back before the process ends. It waits, for a bounded time, also
+    /// for a stop that was asked for a moment ago and whose windows are still on their way.
     func stopForExit() {
-        guard let engine else { return }
-        if !engine.stopAndWait(timeout: Timing.restoreLimit) {
+        let restored = engine?.stopAndWait(timeout: Timing.restoreLimit) ?? WindowEngine.waitForStops(timeout: Timing.restoreLimit)
+        if !restored {
             logger.error("Windows not restored in time: operation=stop-for-exit")
         }
         tearDown()
