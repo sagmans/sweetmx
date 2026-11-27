@@ -221,6 +221,7 @@ make wm-scenarios
 | Each file in `Tests/WMScenarios/invalid/`   | It prints the one expected error, exits 65.   |
 | `wm-sim --fuzz 100000`                      | Every rule holds after each random input.     |
 | `wmctl` with no request                     | It prints the usage text and exits 64.        |
+| `wmctl` with a request it does not know     | It prints the usage text and exits 64.        |
 | `wmctl query` with no build listening       | It says no build listens and exits 69.        |
 | `wmctl` with a socket path that is too long | It refuses the path and exits 64.             |
 
@@ -419,7 +420,9 @@ the real permission. To check the real path by hand: turn **Window Manager**
 on, remove SweetMX from the list in Privacy & Security settings, and wait five
 seconds. Tiling must stop, the menu must show
 **Window Manager Needs Permission…**, and app search must still open. macOS
-then refuses each move, so a window stays where it was.
+then refuses each move, so a window stays where it was: a window that was
+hidden at the corner of the screen stays there until the app moves it or
+SweetMX gets the permission again.
 
 ### Window Manager switch (manual check)
 
@@ -430,6 +433,10 @@ the apps in the Dock tile. Quit and start SweetMX again: the checkmark is still
 there and the windows tile again. Choose it again to turn it off: each window
 returns to the frame it had. App search and the clipboard history must work the
 same in both states.
+
+Without the permission the item shows a dash, not a checkmark, and the line
+below it names the cause. Choose the item in that state: the dash goes away
+and macOS does not ask again.
 
 ### Paste permission (manual check)
 
