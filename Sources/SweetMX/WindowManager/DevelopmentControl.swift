@@ -31,8 +31,6 @@
         private enum Timing {
             /// A crash is asked for over the socket, so the reply must leave before it happens.
             static let crashDelay: DispatchTimeInterval = .milliseconds(200)
-            static let millisecondsPerSecond = 1e3
-            static let attosecondsPerMillisecond = 1e15
         }
 
         /// What `wmctl query` prints.
@@ -141,8 +139,7 @@
         }
 
         private func timeLauncher() -> ControlSocket.Reply {
-            let elapsed = ContinuousClock().measure(exerciseLauncher).components
-            let milliseconds = Double(elapsed.seconds) * Timing.millisecondsPerSecond + Double(elapsed.attoseconds) / Timing.attosecondsPerMillisecond
+            let milliseconds = ContinuousClock().measure(exerciseLauncher) / .milliseconds(1)
             return .ok("\(milliseconds)\n")
         }
 

@@ -47,7 +47,6 @@
             static let backlog: Int32 = 4
         }
 
-        private let path: String
         private let descriptor: Int32
         private let source: DispatchSourceRead
         private let queue = DispatchQueue(label: "com.sagmans.sweetmx.control-socket")
@@ -56,7 +55,6 @@
         /// Starts to listen. `handler` gets each request and returns its reply.
         init(handler: @escaping Handler) throws(Failure) {
             guard let path = ControlWire.socketPath() else { throw .noPath }
-            self.path = path
             try Self.prepareFolder(for: path)
             try Self.removeStaleSocket(at: path)
             guard let descriptor = ControlWire.makeSocket() else { throw .system(operation: "socket", code: errno) }
@@ -69,10 +67,8 @@
             self.descriptor = descriptor
             source = DispatchSource.makeReadSource(fileDescriptor: descriptor, queue: queue)
             source.setEventHandler { [weak self] in self?.accept(handler) }
-            source.setCancelHandler {
-                close(descriptor)
-                unlink(path)
-            }
+            // Nothing closes the socket: it lives as long as the process, and the next start
+            // removes the file this one leaves.
             source.resume()
             logger.info("Control socket listening: path=\(path, privacy: .public)")
         }
