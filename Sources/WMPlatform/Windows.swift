@@ -1,5 +1,4 @@
 import ApplicationServices
-import Synchronization
 import WMCore
 
 // How the engine learns that windows changed, and the two questions it asks outside the
@@ -109,60 +108,5 @@ enum WindowServer {
     /// now would pull it out of their hand.
     static var isDragging: Bool {
         CGEventSource.buttonState(.combinedSessionState, button: .left)
-    }
-}
-
-/// Puts hidden windows back when SweetMX dies of a fault. A hidden window sits at a corner of a
-/// display with one point showing; if the process that put it there is gone, the user has no way
-/// to find it.
-///
-/// Best effort by nature: a faulting process can promise nothing, so the work has a time limit and
-/// never waits for a lock. A clean exit, SIGTERM and the off switch restore windows the normal
-/// way; SIGKILL cannot be caught at all.
-public enum CrashRescue {
-    private struct Entry: @unchecked Sendable {
-        let element: AXUIElement
-        let origin: CGPoint
-    }
-
-    /// The faults that end a Swift process: a failed check, a bad access, `abort`.
-    private static let signals = [SIGTRAP, SIGILL, SIGABRT, SIGSEGV, SIGBUS, SIGFPE]
-    /// If putting the windows back hangs, the alarm ends the process anyway.
-    private static let timeLimitSeconds: UInt32 = 2
-    private static let entries = Mutex<[Entry]>([])
-
-    /// The windows to put back, and where. The engine sends the whole list after each change.
-    static func remember(_ windows: [(window: AccessibleWindow, origin: Point)]) {
-        let list = windows.map { Entry(element: $0.window.element, origin: CGPoint(x: $0.origin.x, y: $0.origin.y)) }
-        entries.withLock { $0 = list }
-    }
-
-    public static func install() {
-        for signal in signals {
-            Darwin.signal(signal) { signal in
-                // The default first: the fault happens again when this returns and then ends the
-                // process with a normal crash report, and a fault in here cannot loop.
-                Darwin.signal(signal, SIG_DFL)
-                alarm(CrashRescue.timeLimitSeconds)
-                CrashRescue.returnWindows()
-            }
-        }
-    }
-
-    public static func uninstall() {
-        for signal in signals {
-            Darwin.signal(signal, SIG_DFL)
-        }
-        entries.withLock { $0 = [] }
-    }
-
-    private static func returnWindows() {
-        entries.withLockIfAvailable { entries in
-            for entry in entries {
-                var origin = entry.origin
-                guard let value = AXValueCreate(.cgPoint, &origin) else { continue }
-                AXUIElementSetAttributeValue(entry.element, kAXPositionAttribute as CFString, value)
-            }
-        }
     }
 }

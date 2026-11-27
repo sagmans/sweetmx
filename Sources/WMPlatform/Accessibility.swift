@@ -8,8 +8,8 @@ import WMCore
 /// The window server's number for the window behind an Accessibility element.
 ///
 /// A private call, used by every window manager on macOS: the public API gives no stable name for
-/// a window, and titles and positions change. It is declared here and nowhere else, so a system
-/// that drops it breaks one function, which then reports the window as not manageable.
+/// a window, and titles and positions change. The app declares it here and nowhere else, so a
+/// system that drops it breaks one function, which then reports the window as not manageable.
 @_silgen_name("_AXUIElementGetWindow")
 private func copyWindowNumber(_ element: AXUIElement, _ number: UnsafeMutablePointer<CGWindowID>) -> AXError
 
@@ -48,7 +48,7 @@ struct AccessibleApplication {
     init(processID: pid_t) {
         self.processID = processID
         element = AXUIElementCreateApplication(processID)
-        // The limit covers every element of the app, its windows included.
+        // For messages to the app element only; a window element has its own limit.
         AXUIElementSetMessagingTimeout(element, Self.messageTimeout)
     }
 
@@ -94,6 +94,8 @@ struct AccessibleWindow {
         guard copyWindowNumber(element, &number) == .success, number != 0 else { return nil }
         id = WindowID(number)
         self.element = element
+        // A limit set on one element holds for that element only, so each window gets its own.
+        AXUIElementSetMessagingTimeout(element, AccessibleApplication.messageTimeout)
     }
 
     /// True for a window that tiling may move and size: a plain document window that is on the
@@ -164,6 +166,13 @@ public struct Point: Equatable, Sendable {
 enum Accessibility {
     /// Not in the public headers, but every app that can go full screen reports it.
     static let fullScreenAttribute = "AXFullScreen"
+
+    /// Sets the time limit for every element that has none of its own, in this process. The
+    /// default is several seconds, and one element reached without a limit would let a hung
+    /// app hold the engine that long.
+    static func limitMessageTime() {
+        AXUIElementSetMessagingTimeout(AXUIElementCreateSystemWide(), AccessibleApplication.messageTimeout)
+    }
 
     /// Nil when the element has no such attribute or holds another type: an app reports what it
     /// likes, so a wrong type is "no answer" and never a trap.
