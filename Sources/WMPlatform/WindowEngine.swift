@@ -190,8 +190,9 @@ public final class WindowEngine: @unchecked Sendable {
         trustTimer?.cancel()
         trustTimer = nil
         let stranded = run.end()
-        CrashRescue.remember([])
+        // In this order, so no window is off both lists of the crash rescue for a moment.
         StrandedWindows.add(stranded, retryOn: queue)
+        CrashRescue.remember([])
         logger.info("Window tiling stopped: operation=stop windows=\(run.windowCount, privacy: .public) leftHidden=\(stranded.count, privacy: .public)")
     }
 

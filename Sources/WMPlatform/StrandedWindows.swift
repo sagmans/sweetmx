@@ -10,6 +10,10 @@ import WMCore
 /// its engine are gone. The windows are tried again for a while, again when tiling starts, and a
 /// run that finds one of them takes the recorded frame as the window's first frame. Without the
 /// record the next run would take the corner for the place the window came from.
+///
+/// Every call comes from the engine's queue. The lock only lets the compiler see that the list
+/// is safe to hold in a static; `retry` relies on the queue, not on the lock, to keep a window
+/// from being added between its read and its write.
 enum StrandedWindows {
     struct Entry: @unchecked Sendable {
         let window: AccessibleWindow
@@ -71,8 +75,11 @@ enum StrandedWindows {
         var silent: Set<pid_t> = []
         for (id, entry) in entries.sorted(by: { $0.key < $1.key }) where !silent.contains(entry.processID) {
             do {
-                _ = try entry.window.setFrame(entry.original)
+                // The move first and alone: it is what brings the window into view. The size
+                // is a courtesy, and a window that refuses it is still back.
+                try entry.window.move(to: entry.origin)
                 settled.append(id)
+                _ = try? entry.window.setFrame(entry.original)
             } catch .gone {
                 settled.append(id)
             } catch .stalled {
