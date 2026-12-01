@@ -49,6 +49,9 @@ final class TilingRun: @unchecked Sendable {
         let processID: pid_t
         /// The frame before tiling first moved the window.
         let original: Rect
+        /// The size the window last took. Used to skip redundant resizes on move-only updates and
+        /// to place the right edge of a window hidden off a left display edge.
+        var lastSize: Size
         var placement: Placement
         /// True after the window kept a larger size than it was given, once. The size counts as
         /// its limit only when it does so again after `Timing.settleDelay`.
@@ -362,6 +365,7 @@ final class TilingRun: @unchecked Sendable {
             let first = firstFrame(of: window.id, now: frame)
             // A window that may be at the corner stays on record as hidden until a move brings it in.
             tracked[window.id] = Tracked(window: window, processID: processID, original: first.frame,
+                                         lastSize: Size(width: frame.width, height: frame.height),
                                          placement: first.isInPlace ? .tiled(settled: nil) : .hidden)
             _ = attempt(processID) { () throws(AccessibilityFailure) in try applications[processID]?.observer?.watch(window) }
             inputs.append(.event(.created(window.id)))
@@ -379,9 +383,7 @@ final class TilingRun: @unchecked Sendable {
         if let recorded = StrandedWindows.adopt(id) {
             return (recorded, false)
         }
-        let corner = configuration.display.hidingPoint
-        let tolerance = AccessibleWindow.frameTolerance
-        guard abs(frame.x - corner.x) <= tolerance, abs(frame.y - corner.y) <= tolerance else { return (frame, true) }
+        guard configuration.display.hidingCorner.holds(frame, tolerance: AccessibleWindow.frameTolerance) else { return (frame, true) }
         let area = configuration.display.tilingArea
         return (Rect(x: area.x, y: area.y, width: frame.width, height: frame.height), false)
     }
@@ -459,9 +461,26 @@ final class TilingRun: @unchecked Sendable {
     /// A window whose app did not answer keeps its record: one that is still at the corner must
     /// stay known as hidden, or nothing would bring it back at the end.
     private func place(_ id: WindowID, at frame: Rect) -> Size? {
-        guard let actual = attempt(on: id, { window throws(AccessibilityFailure) in try window.setFrame(frame) }) else { return nil }
+        let sizeMatches = hasMatchingSize(id, for: frame)
+        guard let actual = attempt(on: id, { window throws(AccessibilityFailure) in try window.setFrame(frame, sizeMatches: sizeMatches) }) else {
+            return nil
+        }
+        tracked[id]?.lastSize = Size(width: actual.width, height: actual.height)
         tracked[id]?.placement = .tiled(settled: actual)
         return limit(of: id, given: frame, took: actual)
+    }
+
+    /// True when the window has a known size from a prior placement or hide that already matches
+    /// `frame`, so moving without resizing first is likely to land in one IPC round trip.
+    private func hasMatchingSize(_ id: WindowID, for frame: Rect) -> Bool {
+        guard let known = tracked[id] else { return false }
+        switch known.placement {
+        case .tiled(settled: .some), .hidden:
+            let tolerance = AccessibleWindow.frameTolerance
+            return abs(known.lastSize.width - frame.width) <= tolerance && abs(known.lastSize.height - frame.height) <= tolerance
+        case .tiled(settled: nil), .floating:
+            return false
+        }
     }
 
     /// What a placement says about the smallest size of a window; nil when it says nothing new.
@@ -490,7 +509,8 @@ final class TilingRun: @unchecked Sendable {
     }
 
     private func hide(_ id: WindowID) {
-        let corner = configuration.display.hidingPoint
+        let width = tracked[id]?.lastSize.width ?? 0
+        let corner = configuration.display.hidingCorner.origin(forWindowWidth: width)
         // Before the message, because its result may never be known: an app that does not
         // answer in time can still make the move later.
         tracked[id]?.placement = .hidden
@@ -546,6 +566,7 @@ final class TilingRun: @unchecked Sendable {
             guard case let .tiled(settled) = tracked[id]?.placement,
                   let actual = attempt(on: id, { window throws(AccessibilityFailure) in try window.frame() })
             else { return false }
+            tracked[id]?.lastSize = Size(width: actual.width, height: actual.height)
             return actual != settled
         }
         replace(moved)

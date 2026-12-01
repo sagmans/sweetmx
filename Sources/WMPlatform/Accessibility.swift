@@ -125,15 +125,42 @@ struct AccessibleWindow {
 
     /// Gives the window a frame and returns the frame it took.
     ///
-    /// Size, position, size: a window refuses a size that does not fit its present display, so the
-    /// first size makes the move possible and the second one takes effect at the new place. The
-    /// answer is read back because an app may keep a larger size than it was given.
-    func setFrame(_ frame: Rect) throws(AccessibilityFailure) -> Rect {
+    /// When `sizeMatches` is true (such as un-hiding a window back to its previous tiled size),
+    /// moving first avoids unnecessary resize IPC and backing-store churn; reading the real frame
+    /// back catches any app that resized itself while away and falls back to resizing. Otherwise
+    /// size, position, and a second size only when the first did not land (for cross-display moves
+    /// where the previous display clamped the first size). The answer is always read back because
+    /// an app may keep a larger size than it was given.
+    func setFrame(_ frame: Rect, sizeMatches: Bool = false) throws(AccessibilityFailure) -> Rect {
         let size = CGSize(width: frame.width, height: frame.height)
+        let origin = Point(x: frame.x, y: frame.y)
+        if sizeMatches {
+            try move(to: origin)
+            let actual = try self.frame()
+            if Self.matchesOrigin(actual, origin), Self.matchesSize(actual, frame) {
+                return actual
+            }
+            if Self.matchesOrigin(actual, origin) {
+                try Accessibility.set(element, kAXSizeAttribute, size, .cgSize)
+                return try self.frame()
+            }
+        }
         try Accessibility.set(element, kAXSizeAttribute, size, .cgSize)
-        try move(to: Point(x: frame.x, y: frame.y))
+        try move(to: origin)
+        let actual = try self.frame()
+        if Self.matchesSize(actual, frame) {
+            return actual
+        }
         try Accessibility.set(element, kAXSizeAttribute, size, .cgSize)
         return try self.frame()
+    }
+
+    private static func matchesOrigin(_ actual: Rect, _ target: Point) -> Bool {
+        abs(actual.x - target.x) <= frameTolerance && abs(actual.y - target.y) <= frameTolerance
+    }
+
+    private static func matchesSize(_ actual: Rect, _ target: Rect) -> Bool {
+        abs(actual.width - target.width) <= frameTolerance && abs(actual.height - target.height) <= frameTolerance
     }
 
     func move(to point: Point) throws(AccessibilityFailure) {
