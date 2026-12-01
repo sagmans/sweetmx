@@ -111,7 +111,8 @@ private func postKey(code: CGKeyCode, flags: CGEventFlags) -> UInt64 {
 }
 
 private func typeText(_ text: String) {
-    guard let source = CGEventSource(stateID: .hidSystemState) else {
+    // Private event state + empty flags keep physical Caps Lock or held modifiers from altering text.
+    guard let source = CGEventSource(stateID: .privateState) else {
         fail("cannot create event source for typing")
     }
     for unit in text.utf16 {
@@ -119,6 +120,8 @@ private func typeText(_ text: String) {
         guard let down = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: true),
               let up = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: false)
         else { fail("cannot create synthetic character event") }
+        down.flags = []
+        up.flags = []
         down.keyboardSetUnicodeString(stringLength: 1, unicodeString: &character)
         up.keyboardSetUnicodeString(stringLength: 1, unicodeString: &character)
         down.post(tap: .cghidEventTap)

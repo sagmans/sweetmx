@@ -1,8 +1,10 @@
 // The words of the window manager, as text. A command is written the way a person would say it
-// ("zoom in", "move left"). Scenario files, the control tool and, later, the config file all read
-// commands, so the words live here once and none of them can drift from the others.
+// ("zoom in", "move left"). Scenario files, the control tool, and the config file all read and
+// format commands through this file so the vocabulary lives in one place and can never drift.
 //
 // Text comes from outside the model, so every word is checked and a bad one is named in the error.
+
+import Foundation
 
 /// A bad word. The message says what was wanted, so the error names the fix; the caller adds
 /// where the text came from.
@@ -15,34 +17,91 @@ public struct TextSyntaxError: Error, Equatable, Sendable {
 }
 
 public enum CommandText {
+    static let numberFormat = "%.6g"
+
     public static let directions: [String: Direction] = ["left": .left, "right": .right, "up": .up, "down": .down]
     private static let axes: [String: Axis] = ["horizontal": .horizontal, "vertical": .vertical]
     private static let zooms: [String: Command] = ["in": .zoomIn, "out": .zoomOut]
 
     /// Every command word and how its arguments are read. A table, so the format is in one place
     /// and a new command is one row.
-    public static let readers: [String: @Sendable (inout Words) throws -> Command] = [
-        "focus": { try .focus($0.oneOf(directions, "a direction")) },
-        "move": { try .move($0.oneOf(directions, "a direction")) },
-        "split": { try .split($0.oneOf(axes, "an axis")) },
-        "resize": { try .resize($0.oneOf(directions, "a direction"), amount: $0.number()) },
-        "zoom": { try $0.oneOf(zooms, "in or out") },
-        "grid": { try .gridMove($0.oneOf(directions, "a direction")) },
-        "goto": { try .gotoWorkspace(Coord(x: $0.integer(), y: $0.integer())) },
-        "send": { try .sendToWorkspace(Coord(x: $0.integer(), y: $0.integer())) },
+    public static let readers: [String: @Sendable (inout Words) throws(TextSyntaxError) -> Command] = [
+        "focus": { words throws(TextSyntaxError) in try .focus(words.oneOf(directions, "a direction")) },
+        "move": { words throws(TextSyntaxError) in try .move(words.oneOf(directions, "a direction")) },
+        "split": { words throws(TextSyntaxError) in try .split(words.oneOf(axes, "an axis")) },
+        "resize": { words throws(TextSyntaxError) in try .resize(words.oneOf(directions, "a direction"), amount: words.number()) },
+        "zoom": { words throws(TextSyntaxError) in try words.oneOf(zooms, "in or out") },
+        "grid": { words throws(TextSyntaxError) in try .gridMove(words.oneOf(directions, "a direction")) },
+        "goto": { words throws(TextSyntaxError) in try .gotoWorkspace(Coord(x: words.integer(), y: words.integer())) },
+        "send": { words throws(TextSyntaxError) in try .sendToWorkspace(Coord(x: words.integer(), y: words.integer())) },
     ]
 
-    /// Reads one whole command, such as `resize left 0.1`. Words after the command are an error:
-    /// a caller must never run something other than what the text says.
-    public static func command(_ text: String) throws -> Command {
+    /// Reads one whole command, such as `resize left 0.1`. When `workspaces` is supplied, `goto`
+    /// and `send` accept either a named workspace (`goto W`) or bounded `x y` coordinates.
+    public static func command(_ text: String, workspaces: WorkspaceMap? = nil) throws(TextSyntaxError) -> Command {
         var words = Words(text.split(omittingEmptySubsequences: true, whereSeparator: \.isWhitespace)[...])
+        return try parse(&words, workspaces: workspaces)
+    }
+
+    /// Reads one whole command from an already-tokenized `Words` stream.
+    static func parse(_ words: inout Words, workspaces: WorkspaceMap? = nil) throws(TextSyntaxError) -> Command {
         let keyword = try String(words.next("a command"))
+        if let workspaces, keyword == "goto" || keyword == "send" {
+            let target = try parseWorkspaceTarget(&words, workspaces: workspaces)
+            return keyword == "goto" ? .gotoWorkspace(target) : .sendToWorkspace(target)
+        }
         guard let read = readers[keyword] else {
             throw TextSyntaxError(message: "unknown command '\(keyword)'")
         }
         let command = try read(&words)
         try words.end()
         return command
+    }
+
+    /// Canonical text form of a model command, matching the grammar accepted by `command(_:)`.
+    public static func format(_ command: Command) -> String {
+        switch command {
+        case let .focus(direction): "focus \(format(direction))"
+        case let .move(direction): "move \(format(direction))"
+        case let .split(axis): "split \(axis == .horizontal ? "horizontal" : "vertical")"
+        case let .resize(direction, amount): "resize \(format(direction)) \(String(format: numberFormat, amount))"
+        case .zoomIn: "zoom in"
+        case .zoomOut: "zoom out"
+        case let .gridMove(direction): "grid \(format(direction))"
+        case let .gotoWorkspace(coord): "goto \(coord.x) \(coord.y)"
+        case let .sendToWorkspace(coord): "send \(coord.x) \(coord.y)"
+        }
+    }
+
+    /// Accepts either `<workspace-name>` (one word) or `<x> <y>` (two bounded integers).
+    private static func parseWorkspaceTarget(_ words: inout Words, workspaces: WorkspaceMap) throws(TextSyntaxError) -> Coord {
+        let count = words.rest.count
+        if count == 0 {
+            throw TextSyntaxError(message: "expected a workspace name or x y coordinates")
+        }
+        if count == 1 {
+            let name = try String(words.next("a workspace name"))
+            guard let coord = workspaces.coord(for: name) else {
+                throw TextSyntaxError(message: "unknown workspace '\(name)'")
+            }
+            return coord
+        }
+        let x = try words.integer()
+        let y = try words.integer()
+        try words.end()
+        guard WorkspaceMap.Limit.coordinateRange.contains(x), WorkspaceMap.Limit.coordinateRange.contains(y) else {
+            throw TextSyntaxError(message: "workspace coordinate (\(x), \(y)) is out of range")
+        }
+        return Coord(x: x, y: y)
+    }
+
+    private static func format(_ direction: Direction) -> String {
+        switch direction {
+        case .left: "left"
+        case .right: "right"
+        case .up: "up"
+        case .down: "down"
+        }
     }
 }
 
@@ -63,20 +122,20 @@ public struct Words {
         remaining
     }
 
-    public mutating func next(_ wanted: String) throws -> Substring {
+    public mutating func next(_ wanted: String) throws(TextSyntaxError) -> Substring {
         guard let word = remaining.popFirst() else {
             throw TextSyntaxError(message: "expected \(wanted)")
         }
         return word
     }
 
-    public func end() throws {
+    public func end() throws(TextSyntaxError) {
         if let extra = remaining.first {
             throw TextSyntaxError(message: "unexpected '\(extra)'")
         }
     }
 
-    public mutating func oneOf<Value>(_ choices: [String: Value], _ wanted: String) throws -> Value {
+    public mutating func oneOf<Value>(_ choices: [String: Value], _ wanted: String) throws(TextSyntaxError) -> Value {
         let word = try next(wanted)
         guard let value = choices[String(word)] else {
             throw TextSyntaxError(message: "expected \(wanted), not '\(word)'")
@@ -84,7 +143,7 @@ public struct Words {
         return value
     }
 
-    public mutating func integer() throws -> Int {
+    public mutating func integer() throws(TextSyntaxError) -> Int {
         let word = try next("a whole number")
         guard let value = Int(word) else {
             throw TextSyntaxError(message: "expected a whole number, not '\(word)'")
@@ -94,7 +153,7 @@ public struct Words {
 
     /// Finite only: "nan" and "inf" parse as numbers, and a scenario that uses one by accident
     /// would give frames that mean nothing. The property run covers those values on purpose.
-    public mutating func number() throws -> Double {
+    public mutating func number() throws(TextSyntaxError) -> Double {
         let word = try next("a number")
         guard let value = Double(word), value.isFinite else {
             throw TextSyntaxError(message: "expected a number, not '\(word)'")
@@ -102,7 +161,7 @@ public struct Words {
         return value
     }
 
-    public mutating func window() throws -> WindowID {
+    public mutating func window() throws(TextSyntaxError) -> WindowID {
         let word = try next("a window number")
         guard let value = UInt32(word) else {
             throw TextSyntaxError(message: "expected a window number, not '\(word)'")

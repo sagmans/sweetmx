@@ -36,25 +36,31 @@ private enum Invocation {
     /// Anything but a known form is nil and fails with the usage text: a scenario check must never
     /// pass because the tool ignored an argument it did not understand.
     static func parse(_ arguments: [String]) -> Invocation? {
+        switch arguments.first {
+        case versionFlag where arguments.count == 1:
+            .version
+        case checkDefaultsFlag where arguments.count == 1:
+            .checkDefaults
+        case checkConfigFlag where arguments.count == 2 && !arguments[1].isEmpty:
+            .checkConfig(path: arguments[1])
+        case fuzzFlag:
+            parseFuzz(arguments, stepCount: Fuzzer.stepCount).map { .fuzz(steps: $0.steps, seed: $0.seed) }
+        case fuzzConfigFlag:
+            parseFuzz(arguments, stepCount: ConfigCheck.stepCount).map { .fuzzConfig(steps: $0.steps, seed: $0.seed) }
+        case let path? where arguments.count == 1 && !path.hasPrefix(flagPrefix) && !path.isEmpty:
+            .scenario(path: path)
+        default:
+            nil
+        }
+    }
+
+    private static func parseFuzz(_ arguments: [String], stepCount: (String) -> Int?) -> (steps: Int, seed: UInt64)? {
         switch arguments.count {
-        case 1 where arguments[0] == versionFlag:
-            return .version
-        case 1 where arguments[0] == checkDefaultsFlag:
-            return .checkDefaults
-        case 1 where !arguments[0].hasPrefix(flagPrefix) && !arguments[0].isEmpty:
-            return .scenario(path: arguments[0])
-        case 2 where arguments[0] == checkConfigFlag && !arguments[1].isEmpty:
-            return .checkConfig(path: arguments[1])
-        case 2 where arguments[0] == fuzzFlag:
-            return Fuzzer.stepCount(arguments[1]).map { .fuzz(steps: $0, seed: Fuzzer.defaultSeed) }
-        case 2 where arguments[0] == fuzzConfigFlag:
-            return ConfigCheck.stepCount(arguments[1]).map { .fuzzConfig(steps: $0, seed: Fuzzer.defaultSeed) }
-        case 4 where arguments[0] == fuzzFlag && arguments[2] == seedFlag:
-            guard let steps = Fuzzer.stepCount(arguments[1]), let seed = UInt64(arguments[3]) else { return nil }
-            return .fuzz(steps: steps, seed: seed)
-        case 4 where arguments[0] == fuzzConfigFlag && arguments[2] == seedFlag:
-            guard let steps = ConfigCheck.stepCount(arguments[1]), let seed = UInt64(arguments[3]) else { return nil }
-            return .fuzzConfig(steps: steps, seed: seed)
+        case 2:
+            return stepCount(arguments[1]).map { ($0, Fuzzer.defaultSeed) }
+        case 4 where arguments[2] == seedFlag:
+            guard let steps = stepCount(arguments[1]), let seed = UInt64(arguments[3]) else { return nil }
+            return (steps, seed)
         default:
             return nil
         }

@@ -8,22 +8,19 @@ import Foundation
 
 /// A validated bijection between workspace names and 2D grid coordinates.
 ///
-/// Both directions are unique so a binding can target a workspace by name (`goto W`) and the menu
-/// can label the current grid cell unambiguously (`W (0,1)`).
+/// Initializers are internal so every `WorkspaceMap` held outside `WMCore` comes from either
+/// `defaults` or `WMConfig.parse`, guaranteeing unique names and unique coordinates.
 public struct WorkspaceMap: Equatable, Sendable {
     public struct Entry: Equatable, Sendable {
         public let name: String
         public let coord: Coord
-
-        public init(name: String, coord: Coord) {
-            self.name = name
-            self.coord = coord
-        }
     }
 
     public enum Limit {
         public static let nameLength = 32
         public static let maxCoordinate = 10000
+        /// Closed range guard avoids `abs(Int.min)` arithmetic overflow traps on untrusted input.
+        public static let coordinateRange = -maxCoordinate ... maxCoordinate
         public static let maxWorkspaces = 256
     }
 
@@ -54,7 +51,7 @@ public struct WorkspaceMap: Equatable, Sendable {
     private let coordsByName: [String: Coord]
     private let namesByCoord: [Coord: String]
 
-    public init(entries: [Entry]) {
+    init(entries: [Entry]) {
         self.entries = entries
         coordsByName = Dictionary(entries.map { ($0.name, $0.coord) }, uniquingKeysWith: { first, _ in first })
         namesByCoord = Dictionary(entries.map { ($0.coord, $0.name) }, uniquingKeysWith: { first, _ in first })
@@ -72,12 +69,7 @@ public struct WorkspaceMap: Equatable, Sendable {
     /// so `goto <name>` is always a single unambiguous token.
     public static func isValidName(_ name: String) -> Bool {
         guard !name.isEmpty, name.utf8.count <= Limit.nameLength else { return false }
-        return name.unicodeScalars.allSatisfy { scalar in
-            switch scalar.value {
-            case 0x30 ... 0x39, 0x41 ... 0x5A, 0x61 ... 0x7A, 0x2D, 0x5F: true
-            default: false
-            }
-        }
+        return name.unicodeScalars.allSatisfy(ASCIIScalar.isIdentifier)
     }
 }
 
@@ -92,85 +84,29 @@ public enum BindingAction: Equatable, Sendable {
     private enum Keyword {
         static let reload = "reload"
         static let config = "config"
-        static let goto = "goto"
-        static let send = "send"
-        static let resizeFormat = "%.6g"
     }
 
-    /// Canonical text form of the action, matching `CommandText` for model commands.
+    /// Canonical text form of the action, delegating model commands to `CommandText`.
     public var canonicalText: String {
         switch self {
-        case .reloadConfig:
-            "\(Keyword.reload) \(Keyword.config)"
-        case let .command(command):
-            Self.format(command)
+        case .reloadConfig: "\(Keyword.reload) \(Keyword.config)"
+        case let .command(command): CommandText.format(command)
         }
     }
 
     /// Parses one action string from a config file, resolving named workspaces via `workspaces`.
-    public static func parse(_ text: String, workspaces: WorkspaceMap) throws -> BindingAction {
+    public static func parse(_ text: String, workspaces: WorkspaceMap) throws(TextSyntaxError) -> BindingAction {
         var words = Words(text.split(omittingEmptySubsequences: true, whereSeparator: \.isWhitespace)[...])
-        let keyword = try String(words.next("a command"))
-        switch keyword {
-        case Keyword.reload:
+        if words.peek == Keyword.reload {
+            _ = try words.next("a command")
             let target = try String(words.next("'\(Keyword.config)'"))
             guard target == Keyword.config else {
                 throw TextSyntaxError(message: "expected '\(Keyword.config)', not '\(target)'")
             }
             try words.end()
             return .reloadConfig
-        case Keyword.goto:
-            return try .command(.gotoWorkspace(parseWorkspaceTarget(&words, workspaces: workspaces)))
-        case Keyword.send:
-            return try .command(.sendToWorkspace(parseWorkspaceTarget(&words, workspaces: workspaces)))
-        default:
-            return try .command(CommandText.command(text))
         }
-    }
-
-    /// Accepts either `<workspace-name>` (one word) or `<x> <y>` (two integers).
-    private static func parseWorkspaceTarget(_ words: inout Words, workspaces: WorkspaceMap) throws -> Coord {
-        let count = words.rest.count
-        if count == 0 {
-            throw TextSyntaxError(message: "expected a workspace name or x y coordinates")
-        }
-        if count == 1 {
-            let name = try String(words.next("a workspace name"))
-            guard let coord = workspaces.coord(for: name) else {
-                throw TextSyntaxError(message: "unknown workspace '\(name)'")
-            }
-            return coord
-        }
-        let x = try words.integer()
-        let y = try words.integer()
-        try words.end()
-        guard abs(x) <= WorkspaceMap.Limit.maxCoordinate, abs(y) <= WorkspaceMap.Limit.maxCoordinate else {
-            throw TextSyntaxError(message: "workspace coordinate (\(x), \(y)) is out of range")
-        }
-        return Coord(x: x, y: y)
-    }
-
-    private static func format(_ command: Command) -> String {
-        switch command {
-        case let .focus(direction): "focus \(format(direction))"
-        case let .move(direction): "move \(format(direction))"
-        case let .split(axis): "split \(axis == .horizontal ? "horizontal" : "vertical")"
-        case let .resize(direction, amount): "resize \(format(direction)) \(String(format: Keyword.resizeFormat, amount))"
-        case .zoomIn: "zoom in"
-        case .zoomOut: "zoom out"
-        case let .gridMove(direction): "grid \(format(direction))"
-        case let .gotoWorkspace(coord): "goto \(coord.x) \(coord.y)"
-        case let .sendToWorkspace(coord): "send \(coord.x) \(coord.y)"
-        }
-    }
-
-    private static func format(_ direction: Direction) -> String {
-        switch direction {
-        case .left: "left"
-        case .right: "right"
-        case .up: "up"
-        case .down: "down"
-        }
+        return try .command(CommandText.parse(&words, workspaces: workspaces))
     }
 }
 
@@ -178,35 +114,34 @@ public enum BindingAction: Equatable, Sendable {
 public struct Binding: Equatable, Sendable {
     public let chord: KeyChord
     public let action: BindingAction
-
-    public init(chord: KeyChord, action: BindingAction) {
-        self.chord = chord
-        self.action = action
-    }
 }
 
 /// Validated 1-to-1 mapping from normalized key combinations to window manager actions.
+///
+/// Initializers and builders are internal so callers outside `WMCore` only obtain validated tables.
 public struct BindingTable: Equatable, Sendable {
     public enum Limit {
         public static let maxBindings = 512
     }
 
-    public struct RawEntry: Equatable, Sendable {
-        public let key: String
-        public let action: String
-        public let line: Int
+    struct RawEntry: Sendable {
+        let key: String
+        let action: String
+        /// Nil for built-in defaults so a conflict never fabricates a bogus file line number.
+        let line: Int?
+    }
 
-        public init(key: String, action: String, line: Int) {
-            self.key = key
-            self.action = action
-            self.line = line
-        }
+    /// Distinguishes shortcut conflicts from workspace-resolution failures so `WMConfig` never
+    /// misattributes a reserved launcher shortcut collision to a custom `[workspaces]` section.
+    enum BuildFailure: Error, Sendable {
+        case config(ConfigError)
+        case missingWorkspace(ConfigError)
     }
 
     public static let empty = BindingTable(entries: [])
 
     /// Built-in default bindings matching the window manager plan and safe Turkish-QWERTY defaults.
-    public static let defaultDefinitions: [(key: String, action: String)] = {
+    static let defaultDefinitions: [(key: String, action: String)] = {
         var list: [(String, String)] = [
             // Move across the workspace grid
             ("ctrl+opt+h", "grid left"),
@@ -251,7 +186,7 @@ public struct BindingTable: Equatable, Sendable {
     public let entries: [Binding]
     private let actionsByChord: [KeyChord: BindingAction]
 
-    public init(entries: [Binding]) {
+    init(entries: [Binding]) {
         self.entries = entries
         actionsByChord = Dictionary(entries.map { ($0.chord, $0.action) }, uniquingKeysWith: { first, _ in first })
     }
@@ -270,16 +205,19 @@ public struct BindingTable: Equatable, Sendable {
 
     /// Validates raw binding entries against the fixed key table, active workspaces, duplicate
     /// chords, and SweetMX's reserved launcher shortcuts.
-    public static func build(
+    static func build(
         from rawEntries: [RawEntry],
         workspaces: WorkspaceMap,
         reserved: [ReservedShortcut] = ReservedShortcut.defaults
-    ) throws(ConfigError) -> BindingTable {
+    ) throws(BuildFailure) -> BindingTable {
         guard rawEntries.count <= Limit.maxBindings else {
-            throw ConfigError(line: rawEntries[Limit.maxBindings].line, message: "config exceeds maximum of \(Limit.maxBindings) bindings")
+            throw .config(ConfigError(
+                line: rawEntries[Limit.maxBindings].line,
+                message: "config exceeds maximum of \(Limit.maxBindings) bindings"
+            ))
         }
         let reservedByChord = Dictionary(reserved.map { ($0.chord, $0.owner) }, uniquingKeysWith: { first, _ in first })
-        var seenLines: [KeyChord: Int] = [:]
+        var seenLines: [KeyChord: Int?] = [:]
         var bindings: [Binding] = []
         bindings.reserveCapacity(rawEntries.count)
 
@@ -287,27 +225,25 @@ public struct BindingTable: Equatable, Sendable {
             let chord: KeyChord
             do {
                 chord = try KeyChord.parse(raw.key)
-            } catch let error as TextSyntaxError {
-                throw ConfigError(line: raw.line, message: error.message)
             } catch {
-                throw ConfigError(line: raw.line, message: String(describing: error))
+                throw .config(ConfigError(line: raw.line, message: error.message))
             }
             if let owner = reservedByChord[chord] {
-                throw ConfigError(line: raw.line, message: "key binding '\(chord.displayName)' conflicts with \(owner)")
+                throw .config(ConfigError(line: raw.line, message: "key binding '\(chord.displayName)' conflicts with \(owner)"))
             }
             if let firstLine = seenLines[chord] {
-                throw ConfigError(
-                    line: raw.line,
-                    message: "duplicate key binding '\(chord.displayName)' (first bound on line \(firstLine))"
-                )
+                let firstDetail = firstLine.map { " (first bound on line \($0))" } ?? ""
+                throw .config(ConfigError(line: raw.line, message: "duplicate key binding '\(chord.displayName)'\(firstDetail)"))
             }
             let action: BindingAction
             do {
                 action = try BindingAction.parse(raw.action, workspaces: workspaces)
-            } catch let error as TextSyntaxError {
-                throw ConfigError(line: raw.line, message: error.message)
             } catch {
-                throw ConfigError(line: raw.line, message: String(describing: error))
+                let configError = ConfigError(line: raw.line, message: error.message)
+                if error.message.hasPrefix("unknown workspace '") {
+                    throw .missingWorkspace(configError)
+                }
+                throw .config(configError)
             }
             seenLines[chord] = raw.line
             bindings.append(Binding(chord: chord, action: action))
@@ -316,14 +252,12 @@ public struct BindingTable: Equatable, Sendable {
     }
 
     /// Builds and validates the built-in default binding table through the same parser and conflict
-    /// rules used for user configs.
-    public static func buildDefaults(
+    /// rules used for user configs, with `line: nil` so defaults never invent file line numbers.
+    static func buildDefaults(
         workspaces: WorkspaceMap = .defaults,
         reserved: [ReservedShortcut] = ReservedShortcut.defaults
-    ) throws(ConfigError) -> BindingTable {
-        let raw = defaultDefinitions.enumerated().map { index, pair in
-            RawEntry(key: pair.key, action: pair.action, line: index + 1)
-        }
+    ) throws(BuildFailure) -> BindingTable {
+        let raw = defaultDefinitions.map { RawEntry(key: $0.key, action: $0.action, line: nil) }
         return try build(from: raw, workspaces: workspaces, reserved: reserved)
     }
 }

@@ -40,6 +40,7 @@ readonly SCENARIO_DIR=Tests/WMScenarios
 readonly INVALID_DIR="$SCENARIO_DIR/invalid"
 readonly CONFIG_DIR="$SCENARIO_DIR/config"
 readonly INVALID_CONFIG_DIR="$CONFIG_DIR/invalid"
+readonly CONFIG_DEFAULTS_EXPECTED="$CONFIG_DIR/defaults.golden"
 readonly EXAMPLE_CONFIG=Resources/window-manager.example.toml
 readonly SCENARIO_SUFFIX=.scn
 readonly CONFIG_SUFFIX=.toml
@@ -47,8 +48,8 @@ readonly EXPECTED_SUFFIX=.expected
 # The scenarios that the window manager plan names as proof of the model. The
 # run fails when one is missing, so deleting a file cannot make it pass.
 readonly REQUIRED_SCENARIOS=(three-way-split zoom-in zoom-create deep-zoom grid-walk destroy-zoomed zoom-out-at-root)
-# Config error cases required by the window manager plan (P3).
-readonly REQUIRED_INVALID_CONFIGS=(unknown-command duplicate-key duplicate-key-alias conflict-app-search conflict-clipboard unknown-key raw-keycode)
+# Config error cases required by the window manager plan (P3) and parser hardening.
+readonly REQUIRED_INVALID_CONFIGS=(unknown-command duplicate-key duplicate-key-alias conflict-app-search conflict-clipboard unknown-key raw-keycode int-min-coord trailing-text control-escape)
 # Random inputs in the property runs, and the lines clean runs print.
 readonly FUZZ_STEPS=100000
 readonly FUZZ_LINE="^fuzz ok: steps=${FUZZ_STEPS} seed=[0-9]+ rules=[1-9][0-9]* .*\$"
@@ -153,48 +154,27 @@ fail() {
 	printf '❌ wm-scenarios: %s\n' "$1" >&2
 }
 
-# scenario_files <folder> <exit> <stream>: runs every scenario file in a
-# folder. <stream> is the one that must equal the expected file (stdout for a
-# good file, stderr for a refused one); the other must be empty.
-scenario_files() {
-	local folder=$1 expected=$2 stream=$3 file base found=0
-	for file in "$folder"/*"$SCENARIO_SUFFIX"; do
+# check_folder <folder> <suffix> <exit> <stream> [extra_sim_args...]: runs every
+# file matching <suffix> in a folder through `wm-sim`, comparing <stream>
+# (stdout for valid files, stderr for refused ones) with its .expected file.
+check_folder() {
+	local folder=$1 suffix=$2 expected=$3 stream=$4 file base found=0
+	shift 4
+	for file in "$folder"/*"$suffix"; do
 		[[ -f "$file" ]] || continue
 		found=$((found + 1))
-		base=${file%"$SCENARIO_SUFFIX"}
+		base=${file%"$suffix"}
 		if [[ ! -f "$base$EXPECTED_SUFFIX" ]]; then
 			fail "$file has no ${base##*/}$EXPECTED_SUFFIX"
 		else
-			scenario_exact "$file" "$expected" "$stream" "$base$EXPECTED_SUFFIX" "$SIMULATOR" "$file"
+			scenario_exact "$file" "$expected" "$stream" "$base$EXPECTED_SUFFIX" "$SIMULATOR" "$@" "$file"
 		fi
 	done
 	# A folder with no scenario would pass by running nothing.
-	[[ "$found" -gt 0 ]] || fail "no scenario file in $folder"
+	[[ "$found" -gt 0 ]] || fail "no $suffix file in $folder"
 	for file in "$folder"/*"$EXPECTED_SUFFIX"; do
 		[[ -f "$file" ]] || continue
-		[[ -f "${file%"$EXPECTED_SUFFIX"}$SCENARIO_SUFFIX" ]] || fail "$file has no scenario file"
-	done
-}
-
-# config_files <folder> <exit> <stream>: runs every TOML config scenario file
-# in a folder through `wm-sim --check-config`.
-config_files() {
-	local folder=$1 expected=$2 stream=$3 file base found=0
-	for file in "$folder"/*"$CONFIG_SUFFIX"; do
-		[[ -f "$file" ]] || continue
-		found=$((found + 1))
-		base=${file%"$CONFIG_SUFFIX"}
-		if [[ ! -f "$base$EXPECTED_SUFFIX" ]]; then
-			fail "$file has no ${base##*/}$EXPECTED_SUFFIX"
-		else
-			scenario_exact "$file" "$expected" "$stream" "$base$EXPECTED_SUFFIX" "$SIMULATOR" --check-config "$file"
-		fi
-	done
-	[[ "$found" -gt 0 ]] || fail "no config file in $folder"
-	for file in "$folder"/*"$EXPECTED_SUFFIX"; do
-		[[ -f "$file" ]] || continue
-		[[ "${file##*/}" == "defaults$EXPECTED_SUFFIX" ]] && continue
-		[[ -f "${file%"$EXPECTED_SUFFIX"}$CONFIG_SUFFIX" ]] || fail "$file has no config file"
+		[[ -f "${file%"$EXPECTED_SUFFIX"}$suffix" ]] || fail "$file has no matching $suffix file"
 	done
 }
 
@@ -213,18 +193,18 @@ scenario "$SIMULATOR rejects a config fuzz run of no steps" "$RUN_SECONDS" "$EXI
 for name in "${REQUIRED_SCENARIOS[@]}"; do
 	[[ -f "$SCENARIO_DIR/$name$SCENARIO_SUFFIX" ]] || fail "required scenario $name is missing"
 done
-scenario_files "$SCENARIO_DIR" "$EXIT_OK" stdout
-scenario_files "$INVALID_DIR" "$EXIT_DATA" stderr
+check_folder "$SCENARIO_DIR" "$SCENARIO_SUFFIX" "$EXIT_OK" stdout
+check_folder "$INVALID_DIR" "$SCENARIO_SUFFIX" "$EXIT_DATA" stderr
 
 # Config validation scenarios: built-in defaults, shipped example config, valid
 # custom configs, required error cases, and seeded parser fuzzing.
 for name in "${REQUIRED_INVALID_CONFIGS[@]}"; do
 	[[ -f "$INVALID_CONFIG_DIR/$name$CONFIG_SUFFIX" ]] || fail "required invalid config $name is missing"
 done
-scenario_exact "$SIMULATOR --check-defaults matches defaults.expected" "$EXIT_OK" stdout "$CONFIG_DIR/defaults$EXPECTED_SUFFIX" "$SIMULATOR" --check-defaults
-scenario_exact "$EXAMPLE_CONFIG matches defaults.expected" "$EXIT_OK" stdout "$CONFIG_DIR/defaults$EXPECTED_SUFFIX" "$SIMULATOR" --check-config "$EXAMPLE_CONFIG"
-config_files "$CONFIG_DIR" "$EXIT_OK" stdout
-config_files "$INVALID_CONFIG_DIR" "$EXIT_DATA" stderr
+scenario_exact "$SIMULATOR --check-defaults matches defaults.golden" "$EXIT_OK" stdout "$CONFIG_DEFAULTS_EXPECTED" "$SIMULATOR" --check-defaults
+scenario_exact "$EXAMPLE_CONFIG matches defaults.golden" "$EXIT_OK" stdout "$CONFIG_DEFAULTS_EXPECTED" "$SIMULATOR" --check-config "$EXAMPLE_CONFIG"
+check_folder "$CONFIG_DIR" "$CONFIG_SUFFIX" "$EXIT_OK" stdout --check-config
+check_folder "$INVALID_CONFIG_DIR" "$CONFIG_SUFFIX" "$EXIT_DATA" stderr --check-config
 scenario "$SIMULATOR --fuzz-config $CONFIG_FUZZ_STEPS keeps every config rule" "$RUN_SECONDS" "$EXIT_OK" "$CONFIG_FUZZ_LINE" "$EMPTY" "$SIMULATOR" --fuzz-config "$CONFIG_FUZZ_STEPS"
 
 # Random inputs with the rules of a sound state checked after each one. The

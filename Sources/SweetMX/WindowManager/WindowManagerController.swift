@@ -60,9 +60,8 @@ final class WindowManagerController {
     var onConfigErrorChange: ((String?) -> Void)?
     /// Supplies SweetMX's active launcher shortcuts so colliding bindings are rejected with the owner name.
     var reservedShortcuts: () -> [ReservedShortcut] = { ReservedShortcut.defaults }
-    /// Called immediately when a bound window manager hotkey fires, with the `CLOCK_UPTIME_RAW`
-    /// timestamp in nanoseconds captured before any window movement begins.
-    var onHotkeyDispatched: ((KeyChord, BindingAction, UInt64) -> Void)?
+    /// Called immediately when a bound window manager hotkey fires, before any window movement begins.
+    var onHotkeyDispatched: ((KeyChord, BindingAction) -> Void)?
 
     private let preferences: UserDefaults
     private let fileManager: FileManager
@@ -114,27 +113,12 @@ final class WindowManagerController {
         guard let engine else {
             return .failed("the window manager is off")
         }
-        let loaded: WMConfig
-        switch loadConfigFromDisk() {
-        case let .applied(config):
-            loaded = config
-        case let .failed(message):
-            reportConfigError(message, operation: "reload")
-            return .failed(message)
-        }
-        do {
-            try keyRegistry.apply(loaded.bindings)
-        } catch {
-            reportConfigError(error.description, operation: "reload")
-            return .failed(error.description)
-        }
-        if loaded.gaps != activeConfig?.gaps {
+        let previousGaps = activeConfig?.gaps ?? .none
+        let outcome = applyConfigFromDisk(operation: "reload")
+        if case let .applied(loaded) = outcome, loaded.gaps != previousGaps {
             engine.setGaps(loaded.gaps)
         }
-        activeConfig = loaded
-        lastConfigError = nil
-        logger.info("Window manager config reloaded: bindings=\(loaded.bindings.count, privacy: .public)")
-        return .applied(loaded)
+        return outcome
     }
 
     /// Starts tiling at launch when the user chose it earlier. It never asks for the permission:
@@ -182,14 +166,17 @@ final class WindowManagerController {
         }
         engineCount += 1
         let number = engineCount
-        let initialGaps = applyInitialConfig()
+        let initialGaps: Gaps = if case let .applied(loaded) = applyConfigFromDisk(operation: "start") {
+            loaded.gaps
+        } else {
+            .none
+        }
         let engine = WindowEngine { [weak self] cause in
             Task { @MainActor in self?.engineStopped(cause, number: number) }
         }
         self.engine = engine
         keyRegistry.onAction = { [weak self] chord, action in
-            let dispatchedAt = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
-            self?.handleHotkey(chord: chord, action: action, dispatchedAt: dispatchedAt)
+            self?.handleHotkey(chord: chord, action: action)
         }
         engine.start(configuration(display: display, gaps: initialGaps), applications: NSWorkspace.shared.runningApplications.map(Self.application))
         observeApplications(engine)
@@ -238,48 +225,45 @@ final class WindowManagerController {
         )
     }
 
-    private func applyInitialConfig() -> Gaps {
-        switch loadConfigFromDisk() {
-        case let .applied(loaded):
-            do {
-                try keyRegistry.apply(loaded.bindings)
-                activeConfig = loaded
-                lastConfigError = nil
-                return loaded.gaps
-            } catch {
-                reportConfigError(error.description, operation: "start")
-                return .none
-            }
-        case let .failed(message):
-            reportConfigError(message, operation: "start")
-            return .none
+    private func applyConfigFromDisk(operation: String) -> ConfigReloadOutcome {
+        let loaded: WMConfig
+        do {
+            loaded = try loadConfigFromDisk()
+        } catch {
+            let message = error.formatted(file: Self.configFileName)
+            reportConfigError(message, operation: operation)
+            return .failed(message)
         }
+        do {
+            try keyRegistry.apply(loaded.bindings)
+        } catch {
+            reportConfigError(error.description, operation: operation)
+            return .failed(error.description)
+        }
+        activeConfig = loaded
+        lastConfigError = nil
+        logger.info("Window manager config applied: operation=\(operation, privacy: .public) bindings=\(loaded.bindings.count, privacy: .public)")
+        return .applied(loaded)
     }
 
-    private func handleHotkey(chord: KeyChord, action: BindingAction, dispatchedAt: UInt64) {
-        onHotkeyDispatched?(chord, action, dispatchedAt)
+    private func handleHotkey(chord: KeyChord, action: BindingAction) {
+        onHotkeyDispatched?(chord, action)
         switch action {
         case let .command(command):
-            engine?.perform(command) { _ in }
+            engine?.perform(command)
         case .reloadConfig:
             // Defer disk read and Carbon re-registration off the active Carbon event callback.
             DispatchQueue.main.async { [weak self] in _ = self?.reloadConfig() }
         }
     }
 
-    private func loadConfigFromDisk() -> ConfigReloadOutcome {
+    private func loadConfigFromDisk() throws(ConfigError) -> WMConfig {
         let reserved = reservedShortcuts()
         let url = configURL()
-        do {
-            switch try WMConfig.readFile(atPath: url.path, requireSafeOwnership: true) {
-            case .missing:
-                return try .applied(WMConfig.defaults(reserved: reserved))
-            case let .contents(text):
-                return try .applied(WMConfig.parse(text, reserved: reserved))
-            }
-        } catch {
-            return .failed("\(Self.configFileName):\(error.formatted)")
+        if let text = try ConfigFile.read(atPath: url.path) {
+            return try WMConfig.parse(text, reserved: reserved)
         }
+        return try WMConfig.defaults(reserved: reserved)
     }
 
     private func configURL() -> URL {

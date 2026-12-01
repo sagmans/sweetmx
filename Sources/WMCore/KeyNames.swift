@@ -9,13 +9,74 @@
 
 import Foundation
 
-/// ASCII bounds used for locale-independent folding so Turkish `I` never folds to dotless `ı`.
-private enum ASCII {
+/// Shared ASCII scalar helpers used across `WMCore` so parsing and formatting stay independent of
+/// system locale (including Turkish `I`/`ı`) and diagnostic text never carries raw control bytes.
+enum ASCIIScalar {
+    static let tab: Unicode.Scalar = "\t"
+    static let lineFeed: Unicode.Scalar = "\n"
+    static let carriageReturn: Unicode.Scalar = "\r"
+    static let space: Unicode.Scalar = " "
+    static let digitZero: UInt32 = 0x30
+    static let digitNine: UInt32 = 0x39
     static let upperA: UInt32 = 0x41
+    static let upperF: UInt32 = 0x46
     static let upperZ: UInt32 = 0x5A
     static let lowerA: UInt32 = 0x61
+    static let lowerF: UInt32 = 0x66
     static let lowerZ: UInt32 = 0x7A
+    static let hyphen: UInt32 = 0x2D
+    static let underscore: UInt32 = 0x5F
+    static let controlBound: UInt32 = 0x20
+    static let deleteCode: UInt32 = 0x7F
     static let caseOffset: UInt32 = 0x20
+
+    /// Decimal ASCII digit `0`–`9`.
+    static func isDigit(_ scalar: Unicode.Scalar) -> Bool {
+        scalar.value >= digitZero && scalar.value <= digitNine
+    }
+
+    /// Hexadecimal ASCII digit `0`–`9`, `A`–`F`, `a`–`f`.
+    static func isHexDigit(_ scalar: Unicode.Scalar) -> Bool {
+        isDigit(scalar)
+            || (scalar.value >= upperA && scalar.value <= upperF)
+            || (scalar.value >= lowerA && scalar.value <= lowerF)
+    }
+
+    /// Identifier character `[A-Za-z0-9_-]` shared by TOML bare keys and workspace names.
+    static func isIdentifier(_ scalar: Unicode.Scalar) -> Bool {
+        isDigit(scalar)
+            || (scalar.value >= upperA && scalar.value <= upperZ)
+            || (scalar.value >= lowerA && scalar.value <= lowerZ)
+            || scalar.value == hyphen
+            || scalar.value == underscore
+    }
+
+    /// True for C0 controls (other than horizontal tab) and DEL.
+    static func isDisallowedControl(_ scalar: Unicode.Scalar) -> Bool {
+        scalar != tab && (scalar.value < controlBound || scalar.value == deleteCode)
+    }
+
+    /// Replaces control scalars (`< 0x20` or `0x7F`) with visible escape text so untrusted config
+    /// tokens cannot inject ANSI escapes or forge multiline stderr diagnostics.
+    static func sanitizeForDiagnostic(_ text: String) -> String {
+        guard text.unicodeScalars.contains(where: { $0.value < controlBound || $0.value == deleteCode }) else {
+            return text
+        }
+        var output = ""
+        output.reserveCapacity(text.count)
+        for scalar in text.unicodeScalars {
+            switch scalar {
+            case lineFeed: output += "\\n"
+            case carriageReturn: output += "\\r"
+            case tab: output += "\\t"
+            case let code where code.value < controlBound || code.value == deleteCode:
+                output += String(format: "\\x%02X", code.value)
+            default:
+                output.unicodeScalars.append(scalar)
+            }
+        }
+        return output
+    }
 }
 
 /// ASCII-only case folding so key and modifier names parse the same under every locale
@@ -25,8 +86,8 @@ extension String {
         var result = UnicodeScalarView()
         result.reserveCapacity(unicodeScalars.count)
         for scalar in unicodeScalars {
-            if scalar.value >= ASCII.upperA, scalar.value <= ASCII.upperZ,
-               let lowered = UnicodeScalar(scalar.value + ASCII.caseOffset)
+            if scalar.value >= ASCIIScalar.upperA, scalar.value <= ASCIIScalar.upperZ,
+               let lowered = UnicodeScalar(scalar.value + ASCIIScalar.caseOffset)
             {
                 result.append(lowered)
             } else {
@@ -38,8 +99,8 @@ extension String {
 
     var asciiCapitalizedFirst: String {
         guard let first = unicodeScalars.first,
-              first.value >= ASCII.lowerA, first.value <= ASCII.lowerZ,
-              let upper = UnicodeScalar(first.value - ASCII.caseOffset)
+              first.value >= ASCIIScalar.lowerA, first.value <= ASCIIScalar.lowerZ,
+              let upper = UnicodeScalar(first.value - ASCIIScalar.caseOffset)
         else { return self }
         var result = UnicodeScalarView()
         result.reserveCapacity(unicodeScalars.count)
@@ -76,12 +137,20 @@ public struct KeyModifiers: OptionSet, Hashable, Sendable {
         "shift": .shift,
     ]
 
-    /// Canonical display order for human-readable shortcut names and config keys.
+    /// Canonical word order for diagnostics and config output (`Ctrl+Opt+Cmd+Shift`).
     private static let orderedNames: [(flag: KeyModifiers, display: String)] = [
         (.control, "Ctrl"),
         (.option, "Opt"),
         (.command, "Cmd"),
         (.shift, "Shift"),
+    ]
+
+    /// Standard macOS menu glyph order (`⌃⌥⇧⌘`) for launcher menus and help text.
+    private static let orderedSymbols: [(flag: KeyModifiers, symbol: String)] = [
+        (.control, "⌃"),
+        (.option, "⌥"),
+        (.shift, "⇧"),
+        (.command, "⌘"),
     ]
 
     public init(rawValue: UInt32) {
@@ -91,6 +160,11 @@ public struct KeyModifiers: OptionSet, Hashable, Sendable {
     /// Human-readable tokens in canonical order, e.g. `["Ctrl", "Opt"]`.
     var displayParts: [String] {
         Self.orderedNames.compactMap { contains($0.flag) ? $0.display : nil }
+    }
+
+    /// Compact macOS menu symbols in Apple HIG order, e.g. `"⌃⌥"`.
+    var symbolPrefix: String {
+        Self.orderedSymbols.compactMap { contains($0.flag) ? $0.symbol : nil }.joined()
     }
 }
 
@@ -223,11 +297,16 @@ public struct KeyChord: Hashable, Sendable {
         (modifiers.displayParts + [key.displayName]).joined(separator: "+")
     }
 
+    /// Compact macOS menu symbol label, e.g. `"⌘Space"`, `"⌥⌘V"`, `"⌃⌥F1"`.
+    public var symbolLabel: String {
+        "\(modifiers.symbolPrefix)\(key.displayName)"
+    }
+
     /// Parses a key combination such as `"ctrl+opt+shift+h"` or `"Cmd+Space"`.
     ///
     /// Rejects empty tokens, unknown modifiers, duplicate modifiers, unknown key names, raw numeric
     /// key codes, and non-function keys without at least one of `cmd`, `opt`, or `ctrl`.
-    public static func parse(_ raw: String) throws -> KeyChord {
+    public static func parse(_ raw: String) throws(TextSyntaxError) -> KeyChord {
         let trimmed = raw.trimmingCharacters(in: .whitespaces)
         guard !trimmed.isEmpty else {
             throw TextSyntaxError(message: "empty key combination")
@@ -252,7 +331,7 @@ public struct KeyChord: Hashable, Sendable {
         return chord
     }
 
-    private static func parseModifiers(_ tokens: ArraySlice<String>, in raw: String) throws -> KeyModifiers {
+    private static func parseModifiers(_ tokens: ArraySlice<String>, in raw: String) throws(TextSyntaxError) -> KeyModifiers {
         var modifiers: KeyModifiers = []
         for token in tokens {
             guard !token.isEmpty else {

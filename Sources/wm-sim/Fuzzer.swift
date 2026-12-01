@@ -133,26 +133,44 @@ struct Fuzzer {
     ]
     private static let resizeAmounts: [Double] = [0.05, -0.05, 0.3, -0.3, 5, -5, 0, 1e308, .nan, .infinity, -.infinity]
 
-    /// Each kind of input and how often it comes up. Windows open more often than they close, so
-    /// trees grow deep enough for zoom and move to matter.
-    private enum Kind: CaseIterable {
-        case created, destroyed, focused, displayChanged, minimumSize, focus, move, split, resize, zoomIn, zoomOut, gridMove, gotoWorkspace, sendToWorkspace
+    private enum EventKind: CaseIterable {
+        case created, destroyed, focused, displayChanged, minimumSize, gapsChanged
 
         var weight: Int {
             switch self {
             case .created: 14
-            case .move: 12
-            case .focus: 10
-            case .destroyed, .zoomIn: 8
-            case .zoomOut: 7
-            case .focused, .split, .resize, .gridMove, .minimumSize: 6
-            case .sendToWorkspace: 4
-            case .gotoWorkspace: 3
-            case .displayChanged: 2
+            case .destroyed: 8
+            case .focused, .minimumSize: 6
+            case .displayChanged, .gapsChanged: 2
             }
         }
+    }
 
-        static let deck = allCases.flatMap { Array(repeating: $0, count: $0.weight) }
+    private enum CommandKind: CaseIterable {
+        case focus, move, split, resize, zoomIn, zoomOut, gridMove, gotoWorkspace, sendToWorkspace
+
+        var weight: Int {
+            switch self {
+            case .move: 12
+            case .focus: 10
+            case .zoomIn: 8
+            case .zoomOut: 7
+            case .split, .resize, .gridMove: 6
+            case .sendToWorkspace: 4
+            case .gotoWorkspace: 3
+            }
+        }
+    }
+
+    /// Each kind of input and how often it comes up. Windows open more often than they close, so
+    /// trees grow deep enough for zoom and move to matter.
+    private enum Kind {
+        case event(EventKind)
+        case command(CommandKind)
+
+        static let deck: [Kind] =
+            EventKind.allCases.flatMap { Array(repeating: .event($0), count: $0.weight) }
+                + CommandKind.allCases.flatMap { Array(repeating: .command($0), count: $0.weight) }
     }
 
     private var random: SeededGenerator
@@ -215,22 +233,34 @@ struct Fuzzer {
     }
 
     private mutating func nextInput() -> Input {
-        let kind = pick(Kind.deck, or: .created)
+        switch pick(Kind.deck, or: .event(.created)) {
+        case let .event(kind): .event(nextEvent(kind))
+        case let .command(kind): .command(nextCommand(kind))
+        }
+    }
+
+    private mutating func nextEvent(_ kind: EventKind) -> WindowEvent {
         switch kind {
-        case .created where live.count < Fuzzer.windowCeiling: return .event(.created(openWindow()))
-        case .created, .destroyed: return .event(.destroyed(closeWindow()))
-        case .focused: return .event(.focused(someWindow()))
-        case .displayChanged: return .event(.displayChanged(pick(Fuzzer.screens, or: Fuzzer.screens[0])))
-        case .minimumSize: return .event(.minimumSize(someWindow(), pick(Fuzzer.sizeLimits, or: .smallestWindow)))
-        case .focus: return .command(.focus(direction()))
-        case .move: return .command(.move(direction()))
-        case .split: return .command(.split(pick(Axis.allCases, or: .horizontal)))
-        case .resize: return .command(.resize(direction(), amount: pick(Fuzzer.resizeAmounts, or: 0)))
-        case .zoomIn: return .command(.zoomIn)
-        case .zoomOut: return .command(.zoomOut)
-        case .gridMove: return .command(.gridMove(direction()))
-        case .gotoWorkspace: return .command(.gotoWorkspace(cell()))
-        case .sendToWorkspace: return .command(.sendToWorkspace(cell()))
+        case .created where live.count < Fuzzer.windowCeiling: .created(openWindow())
+        case .created, .destroyed: .destroyed(closeWindow())
+        case .focused: .focused(someWindow())
+        case .displayChanged: .displayChanged(pick(Fuzzer.screens, or: Fuzzer.screens[0]))
+        case .minimumSize: .minimumSize(someWindow(), pick(Fuzzer.sizeLimits, or: .smallestWindow))
+        case .gapsChanged: .gapsChanged(pick(Fuzzer.gapSettings, or: .none))
+        }
+    }
+
+    private mutating func nextCommand(_ kind: CommandKind) -> Command {
+        switch kind {
+        case .focus: .focus(direction())
+        case .move: .move(direction())
+        case .split: .split(pick(Axis.allCases, or: .horizontal))
+        case .resize: .resize(direction(), amount: pick(Fuzzer.resizeAmounts, or: 0))
+        case .zoomIn: .zoomIn
+        case .zoomOut: .zoomOut
+        case .gridMove: .gridMove(direction())
+        case .gotoWorkspace: .gotoWorkspace(cell())
+        case .sendToWorkspace: .sendToWorkspace(cell())
         }
     }
 

@@ -19,8 +19,11 @@ readonly POLL_SECONDS=0.05
 readonly WINDOW_LIFETIME=300
 readonly SIMULATED_HOME=home
 # The name of the setting that the menu switch saves (`preferenceKey` in
-# WindowManagerController.swift).
+# WindowManagerController.swift), plus launcher shortcut overrides so live
+# checks stay independent of the user's saved UserDefaults.
 readonly TILING_SETTING=WindowManager.tiling
+readonly APP_SHORTCUT_SETTING=GlobalShortcut.application
+readonly CLIPBOARD_SHORTCUT_SETTING=GlobalShortcut.clipboard
 readonly SOCKET_FOLDER=sock
 readonly SOCKET_FOLDER_MODE=700
 
@@ -34,6 +37,9 @@ readonly evidence=${WM_LIVE_EVIDENCE:-$DEFAULT_EVIDENCE}
 app_pid=''
 # Every process a check started, so the exit trap ends them all, by ID.
 started_pids=()
+# Scratch processes with unsaved documents (such as TextEdit) that must be
+# killed directly so SIGTERM does not open a Save Changes sheet on failure.
+force_kill_pids=()
 
 # fail <message>: one check failed; `check` names it.
 fail() {
@@ -75,34 +81,46 @@ is_running() {
 	kill -0 "$1" 2>/dev/null
 }
 
-# start_app: a development build of SweetMX with its own home folder and its
-# own socket. Sets `app_pid`.
+# start_app: a development build of SweetMX with its own clean home folder and
+# its own socket. Sets `app_pid`.
 #
 # The home folder does not keep the system from reading the settings that a
-# build saved in the real home. A build that the person left with tiling on
-# would tile every window at its start, before `scope` limits it, so the
-# command line says off: an argument wins over a saved setting.
+# build saved in the real home. Command-line arguments win over saved settings,
+# so tiling starts off and launcher shortcuts pin to the default presets.
 start_app() {
+	rm -f -- "$scratch/$SIMULATED_HOME/$WM_CONFIG_RELPATH"
 	mkdir -p "$scratch/$SIMULATED_HOME"
 	[[ -d "$scratch/$SOCKET_FOLDER" ]] || mkdir -m "$SOCKET_FOLDER_MODE" "$scratch/$SOCKET_FOLDER"
 	export SWEETMX_WM_SOCKET="$scratch/$SOCKET_FOLDER/control.sock"
-	CFFIXED_USER_HOME="$scratch/$SIMULATED_HOME" "$bin_dir/SweetMX" "-$TILING_SETTING" NO >>"$scratch/app.log" 2>&1 &
+	CFFIXED_USER_HOME="$scratch/$SIMULATED_HOME" "$bin_dir/SweetMX" \
+		"-$TILING_SETTING" NO \
+		"-$APP_SHORTCUT_SETTING" commandSpace \
+		"-$CLIPBOARD_SHORTCUT_SETTING" optionSpace \
+		>>"$scratch/app.log" 2>&1 &
 	app_pid=$!
 	started_pids+=("$app_pid")
 	wait_for "$START_SECONDS" ctl query || fail "the development build did not answer on $SWEETMX_WM_SOCKET"
 }
 
-# end_started: ends every process a check started, by ID. A stopped process
-# takes no signal but KILL, so each one runs again first.
+# end_started: ends every process a check started, by ID, and removes any
+# per-check config file so later checks always start from clean defaults.
 end_started() {
 	stop_app
 	local pid
+	for pid in "${force_kill_pids[@]:-}"; do
+		[[ -n "$pid" ]] || continue
+		kill -KILL "$pid" 2>/dev/null || true
+	done
+	force_kill_pids=()
 	for pid in "${started_pids[@]:-}"; do
 		[[ -n "$pid" ]] || continue
 		kill -CONT "$pid" 2>/dev/null || true
 		kill "$pid" 2>/dev/null || true
 	done
 	started_pids=()
+	if [[ -n "$scratch" ]]; then
+		rm -f -- "$scratch/$SIMULATED_HOME/$WM_CONFIG_RELPATH"
+	fi
 }
 
 # stop_app: gives every window back, then ends the build.
@@ -222,12 +240,30 @@ readonly TEXTEDIT=TextEdit
 readonly OTHER_MANAGER=AeroSpace
 readonly EVIDENCE_NAME=p2-tile-three.png
 
+# start_textedit <expected_windows> <file...>: starts a fresh TextEdit copy
+# with the given files and waits for its windows. Sets `textedit_pid`.
+textedit_pid=''
+start_textedit() {
+	local expected=$1 before after
+	shift
+	before=$(pgrep -x "$TEXTEDIT" || true)
+	# A new copy with no saved state: the windows of a copy that already runs stay as they are.
+	open -n -F -a "$TEXTEDIT" "$@"
+	wait_for "$START_SECONDS" eval "[[ -n \$(comm -13 <(printf '%s\n' $before | sort) <(pgrep -x $TEXTEDIT | sort)) ]]" ||
+		fail "$TEXTEDIT did not start" || return 1
+	after=$(pgrep -x "$TEXTEDIT" | sort)
+	textedit_pid=$(comm -13 <(printf '%s\n' "$before" | sort) <(printf '%s\n' "$after") | head -1)
+	started_pids+=("$textedit_pid")
+	wait_for "$START_SECONDS" eval "[[ \$(probe frames $textedit_pid | jq length) -eq $expected ]]" ||
+		fail "$TEXTEDIT did not open $expected window(s)" || return 1
+}
+
 # Three windows of a real app tile, and the real frames are the model's.
 # TextEdit is an app like any other, so another window manager would take its
 # windows too. The check tells that one to leave these three windows alone,
 # and only when it is allowed to: nothing else of that manager changes.
 check_tile_three() {
-	local before after pid file files=() window other_manager=''
+	local pid file files=() window other_manager=''
 	# A manager that is switched off answers no command and moves no window.
 	if pgrep -x "$OTHER_MANAGER" >/dev/null && aerospace list-windows --all >/dev/null 2>&1; then
 		[[ "${WM_LIVE_USE_OTHER_MANAGER:-}" == 1 ]] ||
@@ -238,15 +274,8 @@ check_tile_three() {
 		printf 'SweetMX live check: %s\n' "$file" >"$scratch/$file.txt"
 		files+=("$scratch/$file.txt")
 	done
-	before=$(pgrep -x "$TEXTEDIT" || true)
-	# A new copy with no saved state: the windows of a copy that already runs stay as they are.
-	open -n -F -a "$TEXTEDIT" "${files[@]}"
-	wait_for "$START_SECONDS" eval "[[ -n \$(comm -13 <(printf '%s\n' $before | sort) <(pgrep -x $TEXTEDIT | sort)) ]]" ||
-		fail "$TEXTEDIT did not start" || return 1
-	after=$(pgrep -x "$TEXTEDIT" | sort)
-	pid=$(comm -13 <(printf '%s\n' "$before" | sort) <(printf '%s\n' "$after") | head -1)
-	started_pids+=("$pid")
-	wait_for "$START_SECONDS" eval "[[ \$(probe frames $pid | jq length) -eq 3 ]]" || fail "$TEXTEDIT did not open three windows" || return 1
+	start_textedit 3 "${files[@]}" || return 1
+	pid=$textedit_pid
 	if [[ -n "$other_manager" ]]; then
 		for window in $(probe frames "$pid" | jq '.[].id'); do
 			aerospace layout floating --window-id "$window" >/dev/null || fail "$OTHER_MANAGER did not let go of window $window" || return 1
@@ -442,6 +471,7 @@ check_timing() {
 
 # P3 hotkey live verification constants (ANSI virtual key codes from Events.h).
 readonly WM_CONFIG_RELPATH='Library/Application Support/SweetMX/window-manager.toml'
+readonly DEFAULT_BINDING_COUNT=69
 readonly HOTKEY_LATENCY_LIMIT_MS=5.0
 readonly HOTKEY_TIMING_SAMPLES=25
 readonly VK_H=4
@@ -467,6 +497,13 @@ hotkey_seq() {
 	jq -r '.lastHotkey.sequence // 0' "$scratch/query.json"
 }
 
+# require_default_bindings: verifies all built-in WM bindings registered cleanly
+# before posting any synthetic WM key event.
+require_default_bindings() {
+	jq -e --argjson expected "$DEFAULT_BINDING_COUNT" '.bindingsCount == $expected and .configError == null' "$scratch/query.json" >/dev/null ||
+		fail "expected $DEFAULT_BINDING_COUNT active bindings with no error, saw count=$(jq -r '.bindingsCount' "$scratch/query.json") error=$(jq -r '.configError // "none"' "$scratch/query.json")"
+}
+
 # send_hotkey <code> <mods> <expected_chord>: posts a synthetic key event and
 # waits until SweetMX dispatches it and refreshes query.json.
 send_hotkey() {
@@ -483,9 +520,7 @@ send_hotkey() {
 # P3 Live 1: synthetic key events for default bindings produce expected state.
 check_hotkeys_defaults() {
 	start_windows --count 3 || return 1
-	start_app && tile "$window_pid" || return 1
-	jq -e '.bindingsCount == 69' "$scratch/query.json" >/dev/null ||
-		fail "expected 69 default bindings, saw $(jq -r '.bindingsCount' "$scratch/query.json")" || return 1
+	start_app && tile "$window_pid" && require_default_bindings || return 1
 
 	# Focus left / right, move window, split, zoom in / out, grid moves, workspace jumps & send.
 	send_hotkey "$VK_LEFT" 'ctrl,opt' 'Ctrl+Opt+Left' || return 1
@@ -523,7 +558,7 @@ check_hotkeys_defaults() {
 check_hotkeys_reload() {
 	local config_path="$scratch/$SIMULATED_HOME/$WM_CONFIG_RELPATH"
 	start_windows --count 2 || return 1
-	start_app && tile "$window_pid" || return 1
+	start_app && tile "$window_pid" && require_default_bindings || return 1
 
 	mkdir -p "$(dirname "$config_path")"
 	cat >"$config_path" <<'EOF'
@@ -535,7 +570,7 @@ EOF
 	send_hotkey "$VK_R" 'ctrl,opt' 'Ctrl+Opt+R' || return 1
 	wait_for "$REACTION_SECONDS" eval "query && jq -e '.configError | test(\":3: unknown command\")' '$scratch/query.json' >/dev/null" ||
 		fail "broken reload did not report line 3 error: $(jq -r '.configError // "none"' "$scratch/query.json")" || return 1
-	jq -e '.bindingsCount == 69' "$scratch/query.json" >/dev/null ||
+	jq -e --argjson expected "$DEFAULT_BINDING_COUNT" '.bindingsCount == $expected' "$scratch/query.json" >/dev/null ||
 		fail 'broken reload changed the active bindings count' || return 1
 	# Old binding still works after the failed reload.
 	send_hotkey "$VK_EQUAL" 'ctrl,opt' 'Ctrl+Opt+=' || return 1
@@ -560,31 +595,21 @@ EOF
 
 # P3 Live 3: 200 unbound characters typed into TextEdit all arrive untouched.
 check_hotkeys_unbound_text() {
-	local before after pid payload actual
+	local pid payload actual
 	payload=$(perl -e 'print "abcdefghij" x 20')
 	: >"$scratch/unbound.txt"
-	start_app || return 1
 	# Scope to SweetMX's own PID so tiling never touches existing desktop windows while all hotkeys run.
-	ctl scope "$app_pid" >/dev/null || return 1
-	ctl on >"$scratch/query.json" || return 1
+	start_app && tile "$app_pid" && require_default_bindings || return 1
 
-	before=$(pgrep -x "$TEXTEDIT" || true)
-	open -n -F -a "$TEXTEDIT" "$scratch/unbound.txt"
-	wait_for "$START_SECONDS" eval "[[ -n \$(comm -13 <(printf '%s\n' $before | sort) <(pgrep -x $TEXTEDIT | sort)) ]]" ||
-		fail "$TEXTEDIT did not start" || return 1
-	after=$(pgrep -x "$TEXTEDIT" | sort)
-	pid=$(comm -13 <(printf '%s\n' "$before" | sort) <(printf '%s\n' "$after") | head -1)
-	started_pids+=("$pid")
-	wait_for "$START_SECONDS" eval "[[ \$(probe frames $pid | jq length) -eq 1 ]]" ||
-		fail "$TEXTEDIT did not open a window" || return 1
+	start_textedit 1 "$scratch/unbound.txt" || return 1
+	pid=$textedit_pid
+	force_kill_pids+=("$pid")
 	probe activate "$pid" || return 1
 	sleep "$REST_SECONDS"
 	probe type "$payload" || return 1
 	wait_for "$START_SECONDS" eval "[[ \$(probe ax-text $pid | wc -c) -ge $UNBOUND_TEXT_LENGTH ]]" ||
 		fail "fewer than $UNBOUND_TEXT_LENGTH characters arrived in $TEXTEDIT" || return 1
 	actual=$(probe ax-text "$pid") || return 1
-	# Unsaved edits would trigger a Save dialog on SIGTERM; kill this scratch TextEdit copy directly.
-	kill -KILL "$pid" 2>/dev/null || true
 	[[ "$actual" == "$payload" ]] || fail "typed text mismatch (got ${#actual} chars)" || return 1
 }
 
@@ -592,7 +617,7 @@ check_hotkeys_unbound_text() {
 check_hotkeys_switch_off() {
 	local key_log="$scratch/received-keys.log"
 	start_windows --count 1 --record-keys "$key_log" || return 1
-	start_app && tile "$window_pid" || return 1
+	start_app && tile "$window_pid" && require_default_bindings || return 1
 	probe activate "$window_pid" || return 1
 	sleep "$REST_SECONDS"
 
@@ -614,9 +639,11 @@ check_hotkeys_switch_off() {
 
 # P3 Live 5: Cmd+Space and Opt+Space still open App Search and Clipboard History with WM on.
 check_hotkeys_launcher() {
-	start_app || return 1
-	ctl scope "$app_pid" >/dev/null || return 1
-	ctl on >"$scratch/query.json" || return 1
+	start_app && tile "$app_pid" && require_default_bindings || return 1
+	# Verify this test build actually owns Cmd+Space and Opt+Space before posting synthetic keys.
+	jq -e '.launcherShortcuts.application == "Cmd+Space" and .launcherShortcuts.clipboard == "Opt+Space"' "$scratch/query.json" >/dev/null ||
+		fail "development build does not own Cmd+Space/Opt+Space (another launcher or SweetMX copy holds them): $(jq -c '.launcherShortcuts' "$scratch/query.json")" || return 1
+
 	probe key "$VK_SPACE" 'cmd' >/dev/null || return 1
 	wait_for "$REACTION_SECONDS" probe has-panel "$app_pid" ||
 		fail 'Cmd+Space did not open App Search with the window manager on' || return 1
@@ -635,10 +662,8 @@ check_hotkeys_launcher() {
 # P3 Timing: key press to command dispatch median must be under 5 ms (no window moves).
 check_hotkeys_timing() {
 	local samples=() i code chord posted dispatched delta_ms median
-	start_app || return 1
 	# Scope to SweetMX's own PID so zero real windows are tiled or moved during timing.
-	ctl scope "$app_pid" >/dev/null || return 1
-	ctl on >"$scratch/query.json" || return 1
+	start_app && tile "$app_pid" && require_default_bindings || return 1
 
 	for i in $(seq "$HOTKEY_TIMING_SAMPLES"); do
 		if ((i % 2 == 0)); then

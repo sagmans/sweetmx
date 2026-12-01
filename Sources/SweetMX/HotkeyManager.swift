@@ -36,7 +36,7 @@ enum HotkeyPreset: String, CaseIterable {
     case controlOptionF2
 
     /// Shared `WMCore.KeyChord` representation so launcher shortcuts and window manager bindings
-    /// enforce the exact same conflict rule.
+    /// enforce the exact same conflict rule and menu symbol formatting.
     var keyChord: KeyChord {
         switch self {
         case .commandSpace: KeyChord(key: KeyNames.space, modifiers: .command)
@@ -53,31 +53,16 @@ enum HotkeyPreset: String, CaseIterable {
         case .controlOptionF2: KeyChord(key: KeyNames.f2, modifiers: [.control, .option])
         }
     }
-
-    var label: String {
-        switch self {
-        case .commandSpace: "⌘Space"
-        case .commandOptionV: "⌥⌘V"
-        case .optionSpace: "⌥Space"
-        case .controlSpace: "⌃Space"
-        case .commandShiftSpace: "⇧⌘Space"
-        case .optionShiftSpace: "⌥⇧Space"
-        case .controlOptionSpace: "⌃⌥Space"
-        case .controlShiftSpace: "⌃⇧Space"
-        case .commandF1: "⌘F1"
-        case .commandF2: "⌘F2"
-        case .controlOptionF1: "⌃⌥F1"
-        case .controlOptionF2: "⌃⌥F2"
-        }
-    }
-
-    var chord: (label: String, key: UInt32, modifiers: UInt32) {
-        let normalized = keyChord
-        return (label, normalized.key.carbonKeyCode, normalized.modifiers.rawValue)
-    }
 }
 
 final class HotkeyManager {
+    /// Typed result of choosing a launcher shortcut so conflict ownership is evaluated once.
+    enum ChooseResult: Equatable {
+        case chosen
+        case conflict(String)
+        case unavailable
+    }
+
     private struct Registration {
         let id: UInt32
         let preset: HotkeyPreset
@@ -127,16 +112,19 @@ final class HotkeyManager {
         guard installHandler() else { return }
         for mode in HotkeyMode.allCases {
             let preferred = preferredPreset(for: mode)
-            if !register(preferred, for: mode), active[mode] == nil, preferred != mode.fallbackPreset {
+            if register(preferred, for: mode) != .chosen, active[mode] == nil, preferred != mode.fallbackPreset {
                 _ = register(mode.fallbackPreset, for: mode)
             }
         }
     }
 
-    func choose(_ preset: HotkeyPreset, for mode: HotkeyMode) -> Bool {
-        guard installHandler(), register(preset, for: mode) else { return false }
-        preferences.set(preset.rawValue, forKey: preferenceKey(for: mode))
-        return true
+    func choose(_ preset: HotkeyPreset, for mode: HotkeyMode) -> ChooseResult {
+        guard installHandler() else { return .unavailable }
+        let result = register(preset, for: mode)
+        if result == .chosen {
+            preferences.set(preset.rawValue, forKey: preferenceKey(for: mode))
+        }
+        return result
     }
 
     func stop() {
@@ -150,34 +138,41 @@ final class HotkeyManager {
         }
     }
 
-    private func register(_ preset: HotkeyPreset, for mode: HotkeyMode) -> Bool {
+    private func register(_ preset: HotkeyPreset, for mode: HotkeyMode) -> ChooseResult {
         let previous = active[mode]
         if previous?.preset == preset {
-            return true
+            return .chosen
         }
-        guard !active.values.contains(where: { $0.preset == preset }) else { return false }
-        if let conflict = externalConflict?(preset.keyChord) {
-            logger.notice("Global shortcut conflicts with \(conflict, privacy: .public) for \(mode.rawValue, privacy: .public)")
-            return false
+        guard !active.values.contains(where: { $0.preset == preset }) else { return .unavailable }
+        let chord = preset.keyChord
+        if let owner = externalConflict?(chord) {
+            logger.notice("Global shortcut conflicts with \(owner, privacy: .public) for \(mode.rawValue, privacy: .public)")
+            return .conflict(owner)
         }
 
         // Register the replacement first so a conflict leaves the working chord in place.
-        let chord = preset.chord
         let id = nextID
         nextID &+= 1
         var reference: EventHotKeyRef?
-        let status = RegisterEventHotKey(chord.key, chord.modifiers, EventHotKeyID(signature: Self.signature, id: id), GetApplicationEventTarget(), OptionBits(kEventHotKeyExclusive), &reference)
+        let status = RegisterEventHotKey(
+            chord.key.carbonKeyCode,
+            chord.modifiers.rawValue,
+            EventHotKeyID(signature: Self.signature, id: id),
+            GetApplicationEventTarget(),
+            OptionBits(kEventHotKeyExclusive),
+            &reference
+        )
         guard status == noErr, let reference else {
             logger.notice("Global shortcut unavailable for \(mode.rawValue, privacy: .public): \(status, privacy: .public)")
-            return false
+            return .unavailable
         }
         if let previous, UnregisterEventHotKey(previous.reference) != noErr {
             UnregisterEventHotKey(reference)
             logger.error("Could not replace global shortcut for \(mode.rawValue, privacy: .public)")
-            return false
+            return .unavailable
         }
         active[mode] = Registration(id: id, preset: preset, reference: reference)
-        return true
+        return .chosen
     }
 
     private func preferenceKey(for mode: HotkeyMode) -> String {

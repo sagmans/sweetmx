@@ -14,6 +14,9 @@ enum ConfigCheck {
         static let maxTokens = 8
     }
 
+    private static let knownKeys = Set(KeyNames.all)
+    private static let reservedChords = Set(ReservedShortcut.defaults.map(\.chord))
+
     static func stepCount(_ text: String) -> Int? {
         Int(text).flatMap { (1 ... FuzzLimit.maximumSteps).contains($0) ? $0 : nil }
     }
@@ -21,22 +24,7 @@ enum ConfigCheck {
     /// Validates one TOML config file against SweetMX's default reserved shortcuts and prints its
     /// normalized summary line by line.
     static func checkFile(path: String) throws(SimulatorFailure) -> String {
-        let text: String
-        do {
-            switch try WMConfig.readFile(atPath: path, requireSafeOwnership: false) {
-            case .missing:
-                throw SimulatorFailure(message: "\(path): cannot read the file", status: EX_NOINPUT)
-            case let .contents(loaded):
-                text = loaded
-            }
-        } catch let failure as SimulatorFailure {
-            throw failure
-        } catch let error as ConfigError {
-            let status: Int32 = error.message.hasPrefix("cannot read") ? EX_NOINPUT : EX_DATAERR
-            throw SimulatorFailure(message: "\(path):\(error.formatted)", status: status)
-        } catch {
-            throw SimulatorFailure(message: "\(path): cannot read the file", status: EX_NOINPUT)
-        }
+        let text = try ScenarioFile.readUTF8(path: path, limit: WMConfig.Limit.fileBytes)
         return try formatParsed(text, label: path)
     }
 
@@ -47,7 +35,7 @@ enum ConfigCheck {
             let config = try WMConfig.defaults(reserved: ReservedShortcut.defaults)
             return config.summaryLines().joined(separator: "\n") + "\n"
         } catch {
-            throw SimulatorFailure(message: "defaults:\(error.formatted)", status: EX_SOFTWARE)
+            throw SimulatorFailure(message: error.formatted(file: "defaults"), status: EX_SOFTWARE)
         }
     }
 
@@ -60,17 +48,20 @@ enum ConfigCheck {
 
         for step in 1 ... steps {
             let sample = makeSample(&generator)
+            let config: WMConfig
             do {
-                let config = try WMConfig.parse(sample, reserved: ReservedShortcut.defaults)
-                accepted += 1
-                if let problem = verifyInvariants(config) {
-                    throw SimulatorFailure(
-                        message: "config fuzz failed at step \(step) of \(steps), seed \(seed): \(problem)",
-                        status: EX_SOFTWARE
-                    )
-                }
+                config = try WMConfig.parse(sample, reserved: ReservedShortcut.defaults)
             } catch {
                 rejected += 1
+                continue
+            }
+            accepted += 1
+            // Checked outside the parse `do/catch` so an invariant failure always aborts the run.
+            if let problem = verifyInvariants(config) {
+                throw SimulatorFailure(
+                    message: "config fuzz failed at step \(step) of \(steps), seed \(seed): \(problem)",
+                    status: EX_SOFTWARE
+                )
             }
         }
         return "config fuzz ok: steps=\(steps) seed=\(seed) accepted=\(accepted) rejected=\(rejected)\n"
@@ -81,7 +72,7 @@ enum ConfigCheck {
             let config = try WMConfig.parse(text, reserved: ReservedShortcut.defaults)
             return config.summaryLines().joined(separator: "\n") + "\n"
         } catch {
-            throw SimulatorFailure(message: "\(label):\(error.formatted)", status: EX_DATAERR)
+            throw SimulatorFailure(message: error.formatted(file: label), status: EX_DATAERR)
         }
     }
 
@@ -91,8 +82,6 @@ enum ConfigCheck {
               config.gaps.inner <= WMConfig.Limit.maxGap, config.gaps.outer <= WMConfig.Limit.maxGap
         else { return "gaps out of bounds" }
 
-        let knownKeys = Set(KeyNames.all)
-        let reservedChords = Set(ReservedShortcut.defaults.map(\.chord))
         var seenChords: Set<KeyChord> = []
         for binding in config.bindings.entries {
             guard knownKeys.contains(binding.chord.key) else { return "binding key not in fixed allowlist" }
@@ -125,9 +114,10 @@ enum ConfigCheck {
     private static let valueSamples = [
         "\"focus left\"", "\"grid right\"", "\"zoom in\"", "\"zoom out\"", "\"split horizontal\"", "\"split vertical\"",
         "\"move up\"", "\"resize left 0.1\"", "\"goto 1\"", "\"goto W\"", "\"goto 0 0\"", "\"send 1\"", "\"reload config\"",
-        "\"fly away\"", "\"goto MISSING\"", "'focus right'", "[0, 1]", "[1, 2, 3]", "[-99999, 0]", "[]",
+        "\"goto -9223372036854775808 0\"", "\"fly away\"", "\"goto MISSING\"", "'focus right'",
+        "[0, 1]", "[1, 2, 3]", "[-99999, 0]", "[-9223372036854775808, 0]", "[]",
         "0", "8", "-1", "1001", "01", "1_000", "1__0", "0.5", "inf", "nan", "true", "false",
-        "\"unterminated", "\"bad\\qescape\"", "\"\\u0041\"", "\"\\uD800\"", "\"\"\"multi\"\"\"", "{}",
+        "\"unterminated", "\"bad\\qescape\"", "\"\\u0041\"", "\"\\u001b[31m\"", "\"\\uD800\"", "\"\\UFFFFFFFF\"", "\"\"\"multi\"\"\"", "{}",
     ]
     private static let garbageChunks = [
         "\u{00}", "\r", "\r\n", "\t", "#", "=", "[", "]", "\"", "'", "\\", "I", "ı", "€", "\u{FEFF}",

@@ -40,6 +40,8 @@
             let bindingsCount: Int
             /// Present when the last config load or reload failed.
             let configError: String?
+            /// Currently registered App Search and Clipboard History chords, for live checks.
+            let launcherShortcuts: [String: String]
             /// The most recently dispatched window manager hotkey, for live key and latency checks.
             let lastHotkey: ReportHotkey?
             /// The part of the display that tiled windows fill; absent while tiling is off.
@@ -77,6 +79,7 @@
         }
 
         private let controller: WindowManagerController
+        private let launcherShortcuts: () -> [String: String]
         /// Opens and closes the launcher, for the check that app search stays fast.
         private let exerciseLauncher: () -> Void
         private let logger = Logger(subsystem: LogSubsystem.name, category: "control-socket")
@@ -84,11 +87,17 @@
         private var lastHotkey: ReportHotkey?
         private var hotkeySequence: UInt64 = 0
 
-        init(controller: WindowManagerController, exerciseLauncher: @escaping () -> Void) {
+        init(
+            controller: WindowManagerController,
+            launcherShortcuts: @escaping () -> [String: String],
+            exerciseLauncher: @escaping () -> Void
+        ) {
             self.controller = controller
+            self.launcherShortcuts = launcherShortcuts
             self.exerciseLauncher = exerciseLauncher
             controller.overrides.permissionWithdrawn = { DevelopmentFault.permissionWithdrawn }
-            controller.onHotkeyDispatched = { [weak self] chord, action, dispatchedAt in
+            controller.onHotkeyDispatched = { [weak self] chord, action in
+                let dispatchedAt = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
                 guard let self else { return }
                 hotkeySequence &+= 1
                 lastHotkey = ReportHotkey(
@@ -123,18 +132,8 @@
         }
 
         private func report() async -> ControlSocket.Reply {
-            guard let engine = controller.engine else {
-                return encode(Report(
-                    status: statusText,
-                    bindingsCount: controller.activeBindingsCount,
-                    configError: controller.lastConfigError,
-                    lastHotkey: lastHotkey,
-                    screen: nil,
-                    state: [],
-                    windows: []
-                ))
-            }
-            return await encode(withCheckedContinuation { continuation in
+            guard let engine = controller.engine else { return encode(snapshot: nil) }
+            return await encode(snapshot: withCheckedContinuation { continuation in
                 engine.snapshot { continuation.resume(returning: $0) }
             })
         }
@@ -151,14 +150,12 @@
         private func run(_ text: String) async -> ControlSocket.Reply {
             let command: Command
             do {
-                command = try CommandText.command(text)
-            } catch let error as TextSyntaxError {
-                return .failed(error.message)
+                command = try CommandText.command(text, workspaces: controller.activeConfig?.workspaces)
             } catch {
-                return .failed(String(describing: error))
+                return .failed(error.message)
             }
             guard let engine = controller.engine else { return .failed("the window manager is \(statusText)") }
-            return await encode(withCheckedContinuation { continuation in
+            return await encode(snapshot: withCheckedContinuation { continuation in
                 engine.perform(command) { continuation.resume(returning: $0) }
             })
         }
@@ -199,21 +196,19 @@
             return .ok()
         }
 
-        private func encode(_ snapshot: WindowEngine.Snapshot) -> ControlSocket.Reply {
-            encode(Report(
+        private func encode(snapshot: WindowEngine.Snapshot?) -> ControlSocket.Reply {
+            let report = Report(
                 status: statusText,
                 bindingsCount: controller.activeBindingsCount,
                 configError: controller.lastConfigError,
+                launcherShortcuts: launcherShortcuts(),
                 lastHotkey: lastHotkey,
-                screen: (snapshot.state?.screen).map(ReportFrame.init),
-                state: snapshot.state.map(StateText.lines) ?? [],
-                windows: snapshot.windows.map {
+                screen: (snapshot?.state?.screen).map(ReportFrame.init),
+                state: snapshot?.state.map(StateText.lines) ?? [],
+                windows: (snapshot?.windows ?? []).map {
                     ReportWindow(id: $0.id.rawValue, pid: $0.processID, frame: $0.frame.map(ReportFrame.init), actual: $0.actual.map(ReportFrame.init))
                 }
-            ))
-        }
-
-        private func encode(_ report: Report) -> ControlSocket.Reply {
+            )
             let encoder = JSONEncoder()
             encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
             guard let data = try? encoder.encode(report), let text = String(data: data, encoding: .utf8) else {

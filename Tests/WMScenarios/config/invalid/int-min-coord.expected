@@ -1,0 +1,1 @@
+wm-sim: Tests/WMScenarios/config/invalid/int-min-coord.toml:3: workspace 'W' coordinate (-9223372036854775808, 0) must be within -10000...10000

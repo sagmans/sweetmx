@@ -16,15 +16,15 @@ public struct ConfigError: Error, Equatable, Sendable {
 
     public init(line: Int? = nil, message: String) {
         self.line = line
-        self.message = message
+        self.message = ASCIIScalar.sanitizeForDiagnostic(message)
     }
 
-    /// Formats the error in the same `<line>: <message>` form used by `wm-sim` scenario diagnostics.
-    public var formatted: String {
+    /// Formats the error with its file name, keeping a space after `:` when no line number exists.
+    public func formatted(file: String) -> String {
         if let line {
-            return "\(line): \(message)"
+            return "\(file):\(line): \(message)"
         }
-        return message
+        return "\(file): \(message)"
     }
 }
 
@@ -58,13 +58,13 @@ struct TOMLDocument: Sendable {
     }
 
     struct Section: Sendable {
-        /// Empty string represents entries written before the first `[section]` header.
         let name: String
-        /// Zero for the implicit root section before any `[section]` header.
         let line: Int
         var entries: [Entry]
     }
 
+    /// Entries written before the first `[section]` header, kept separate from named sections.
+    let rootEntries: [Entry]
     let sections: [Section]
 }
 
@@ -82,10 +82,6 @@ enum TOMLReader {
     }
 
     private enum Scalar {
-        static let tab: Unicode.Scalar = "\t"
-        static let lineFeed: Unicode.Scalar = "\n"
-        static let carriageReturn: Unicode.Scalar = "\r"
-        static let space: Unicode.Scalar = " "
         static let hash: Unicode.Scalar = "#"
         static let openBracket: Unicode.Scalar = "["
         static let closeBracket: Unicode.Scalar = "]"
@@ -100,8 +96,6 @@ enum TOMLReader {
         static let plus: Unicode.Scalar = "+"
         static let minus: Unicode.Scalar = "-"
         static let zero: Unicode.Scalar = "0"
-        static let deleteCode: UInt32 = 0x7F
-        static let controlBound: UInt32 = 0x20
         static let shortUnicodeDigits = 4
         static let longUnicodeDigits = 8
         static let hexRadix = 16
@@ -115,15 +109,16 @@ enum TOMLReader {
         guard text.utf8.count <= Limit.fileBytes else {
             throw ConfigError(message: "config exceeds maximum size of \(Limit.fileBytes) bytes")
         }
-        let lines = try splitAndValidateLines(text)
+        let scalars = Array(text.unicodeScalars)
+        let lines = try splitAndValidateLines(scalars)
+        var rootEntries: [TOMLDocument.Entry] = []
         var sections: [TOMLDocument.Section] = []
         var sectionLines: [String: Int] = [:]
-        var currentIndex: Int?
         var totalEntries = 0
 
-        for (offset, scalars) in lines.enumerated() {
+        for (offset, slice) in lines.enumerated() {
             let lineNumber = offset + 1
-            var cursor = LineCursor(scalars: scalars, line: lineNumber)
+            var cursor = LineCursor(scalars: slice, line: lineNumber)
             cursor.skipWhitespace()
             if cursor.isAtEnd || cursor.peek == Scalar.hash {
                 continue
@@ -135,7 +130,6 @@ enum TOMLReader {
                 }
                 sectionLines[name] = lineNumber
                 sections.append(TOMLDocument.Section(name: name, line: lineNumber, entries: []))
-                currentIndex = sections.count - 1
                 continue
             }
             totalEntries += 1
@@ -143,63 +137,55 @@ enum TOMLReader {
                 throw ConfigError(line: lineNumber, message: "config exceeds maximum of \(Limit.entries) entries")
             }
             let entry = try parseEntry(&cursor)
-            if currentIndex == nil {
-                sections.append(TOMLDocument.Section(name: "", line: 0, entries: []))
-                currentIndex = 0
-            }
-            if let index = currentIndex {
-                sections[index].entries.append(entry)
+            if sections.isEmpty {
+                rootEntries.append(entry)
+            } else {
+                sections[sections.count - 1].entries.append(entry)
             }
         }
-        return TOMLDocument(sections: sections)
+        return TOMLDocument(rootEntries: rootEntries, sections: sections)
     }
 
     // MARK: - Line Splitting & Control-Character Validation
 
-    private static func splitAndValidateLines(_ text: String) throws(ConfigError) -> [[Unicode.Scalar]] {
-        let scalars = Array(text.unicodeScalars)
-        var lines: [[Unicode.Scalar]] = []
-        var current: [Unicode.Scalar] = []
+    /// Slices `scalars` into lines on `\n` or `\r\n` without per-line copies, rejecting bare `\r`
+    /// and disallowed control scalars. A trailing newline ends the last line without adding an extra one.
+    private static func splitAndValidateLines(_ scalars: [Unicode.Scalar]) throws(ConfigError) -> [ArraySlice<Unicode.Scalar>] {
+        var lines: [ArraySlice<Unicode.Scalar>] = []
+        var lineStart = 0
         var index = 0
         while index < scalars.count {
             let scalar = scalars[index]
-            if scalar == Scalar.lineFeed {
-                lines.append(current)
+            if scalar == ASCIIScalar.lineFeed || scalar == ASCIIScalar.carriageReturn {
+                let step: Int
+                if scalar == ASCIIScalar.carriageReturn {
+                    guard index + 1 < scalars.count, scalars[index + 1] == ASCIIScalar.lineFeed else {
+                        throw ConfigError(line: lines.count + 1, message: "bare carriage return is not allowed")
+                    }
+                    step = 2
+                } else {
+                    step = 1
+                }
+                lines.append(scalars[lineStart ..< index])
                 guard lines.count <= Limit.lines else {
                     throw ConfigError(line: lines.count, message: "config exceeds maximum of \(Limit.lines) lines")
                 }
-                current = []
-                index += 1
-            } else if scalar == Scalar.carriageReturn {
-                guard index + 1 < scalars.count, scalars[index + 1] == Scalar.lineFeed else {
-                    throw ConfigError(line: lines.count + 1, message: "bare carriage return is not allowed")
-                }
-                lines.append(current)
-                guard lines.count <= Limit.lines else {
-                    throw ConfigError(line: lines.count, message: "config exceeds maximum of \(Limit.lines) lines")
-                }
-                current = []
-                index += 2
+                index += step
+                lineStart = index
             } else {
-                if isDisallowedControl(scalar) {
+                if ASCIIScalar.isDisallowedControl(scalar) {
                     throw ConfigError(line: lines.count + 1, message: "disallowed control character in config")
                 }
-                current.append(scalar)
                 index += 1
             }
         }
-        lines.append(current)
-        guard lines.count <= Limit.lines else {
-            throw ConfigError(line: lines.count, message: "config exceeds maximum of \(Limit.lines) lines")
+        if lineStart < scalars.count {
+            lines.append(scalars[lineStart ..< scalars.count])
+            guard lines.count <= Limit.lines else {
+                throw ConfigError(line: lines.count, message: "config exceeds maximum of \(Limit.lines) lines")
+            }
         }
         return lines
-    }
-
-    private static func isDisallowedControl(_ scalar: Unicode.Scalar) -> Bool {
-        if scalar == Scalar.tab {
-            return false
-        }
-        return scalar.value < Scalar.controlBound || scalar.value == Scalar.deleteCode
     }
 
     // MARK: - Headers & Entries
@@ -255,7 +241,7 @@ enum TOMLReader {
             return try parseLiteralString(&cursor)
         }
         let start = cursor.position
-        while let scalar = cursor.peek, isBareKeyScalar(scalar) {
+        while let scalar = cursor.peek, ASCIIScalar.isIdentifier(scalar) {
             cursor.advance()
         }
         guard cursor.position > start else {
@@ -266,13 +252,6 @@ enum TOMLReader {
             throw cursor.error("key exceeds maximum length of \(Limit.stringBytes) bytes")
         }
         return key
-    }
-
-    private static func isBareKeyScalar(_ scalar: Unicode.Scalar) -> Bool {
-        switch scalar.value {
-        case 0x30 ... 0x39, 0x41 ... 0x5A, 0x61 ... 0x7A, 0x2D, 0x5F: true
-        default: false
-        }
     }
 
     // MARK: - Values
@@ -362,32 +341,25 @@ enum TOMLReader {
         case "n": return "\n"
         case "f": return "\u{0C}"
         case "r": return "\r"
-        case "u": return try parseUnicodeEscape(&cursor, digits: Scalar.shortUnicodeDigits)
-        case "U": return try parseUnicodeEscape(&cursor, digits: Scalar.longUnicodeDigits)
+        case "u": return try parseUnicodeEscape(&cursor, prefix: "u", digits: Scalar.shortUnicodeDigits)
+        case "U": return try parseUnicodeEscape(&cursor, prefix: "U", digits: Scalar.longUnicodeDigits)
         default: throw cursor.error("unknown escape sequence '\\\(code)'")
         }
     }
 
-    private static func parseUnicodeEscape(_ cursor: inout LineCursor, digits: Int) throws(ConfigError) -> Unicode.Scalar {
+    private static func parseUnicodeEscape(_ cursor: inout LineCursor, prefix: String, digits: Int) throws(ConfigError) -> Unicode.Scalar {
         let start = cursor.position
         for _ in 0 ..< digits {
-            guard let digit = cursor.peek, isHexDigit(digit) else {
+            guard let digit = cursor.peek, ASCIIScalar.isHexDigit(digit) else {
                 throw cursor.error("expected \(digits) hex digits in unicode escape")
             }
             cursor.advance()
         }
         let hex = cursor.slice(from: start)
         guard let codePoint = UInt32(hex, radix: Scalar.hexRadix), let scalar = Unicode.Scalar(codePoint) else {
-            throw cursor.error("invalid unicode scalar '\\u\(hex)'")
+            throw cursor.error("invalid unicode scalar '\\\(prefix)\(hex)'")
         }
         return scalar
-    }
-
-    private static func isHexDigit(_ scalar: Unicode.Scalar) -> Bool {
-        switch scalar.value {
-        case 0x30 ... 0x39, 0x41 ... 0x46, 0x61 ... 0x66: true
-        default: false
-        }
     }
 
     private static func parseLiteralString(_ cursor: inout LineCursor) throws(ConfigError) -> String {
@@ -434,7 +406,7 @@ enum TOMLReader {
     }
 
     private static func isScalarDelimiter(_ scalar: Unicode.Scalar) -> Bool {
-        scalar == Scalar.space || scalar == Scalar.tab || scalar == Scalar.hash
+        scalar == ASCIIScalar.space || scalar == ASCIIScalar.tab || scalar == Scalar.hash
             || scalar == Scalar.comma || scalar == Scalar.closeBracket
     }
 
@@ -515,7 +487,7 @@ enum TOMLReader {
             if scalar == Scalar.underscore {
                 guard !previousWasUnderscore else { return false }
                 previousWasUnderscore = true
-            } else if isDigit(scalar) {
+            } else if ASCIIScalar.isDigit(scalar) {
                 previousWasUnderscore = false
             } else {
                 return false
@@ -524,23 +496,30 @@ enum TOMLReader {
         return !previousWasUnderscore
     }
 
-    private static func isDigit(_ scalar: Unicode.Scalar) -> Bool {
-        scalar.value >= 0x30 && scalar.value <= 0x39
-    }
-
     // MARK: - Line Cursor
 
     private struct LineCursor {
-        let scalars: [Unicode.Scalar]
+        let scalars: ArraySlice<Unicode.Scalar>
         let line: Int
-        var position = 0
+        var position: Int
+
+        init(scalars: ArraySlice<Unicode.Scalar>, line: Int) {
+            self.scalars = scalars
+            self.line = line
+            position = scalars.startIndex
+        }
 
         var isAtEnd: Bool {
-            position >= scalars.count
+            position >= scalars.endIndex
         }
 
         var peek: Unicode.Scalar? {
             isAtEnd ? nil : scalars[position]
+        }
+
+        /// Unconsumed trailing text on this line, used for syntax diagnostics.
+        var remaining: String {
+            String(String.UnicodeScalarView(scalars[position ..< scalars.endIndex]))
         }
 
         mutating func advance() {
@@ -548,13 +527,13 @@ enum TOMLReader {
         }
 
         mutating func skipWhitespace() {
-            while let scalar = peek, scalar == Scalar.space || scalar == Scalar.tab {
+            while let scalar = peek, scalar == ASCIIScalar.space || scalar == ASCIIScalar.tab {
                 advance()
             }
         }
 
         func hasPrefix(_ scalar: Unicode.Scalar, count: Int) -> Bool {
-            guard position + count <= scalars.count else { return false }
+            guard position + count <= scalars.endIndex else { return false }
             return (0 ..< count).allSatisfy { scalars[position + $0] == scalar }
         }
 
@@ -569,7 +548,7 @@ enum TOMLReader {
         mutating func expectEndOfLine() throws(ConfigError) {
             skipWhitespace()
             guard isAtEnd || peek == Scalar.hash else {
-                throw error("unexpected trailing text '\(slice(from: position))'")
+                throw error("unexpected trailing text '\(remaining)'")
             }
         }
     }

@@ -1,0 +1,3 @@
+# Escaped terminal control characters must be sanitized in diagnostics.
+[bindings]
+"ctrl+opt+h" = "\u001b[31mboom"

@@ -12,17 +12,12 @@ enum ScenarioFile {
     private static let defaultScreen = Rect(x: 0, y: 0, width: 1920, height: 1080)
 
     static func run(path: String) throws(SimulatorFailure) -> String {
+        let text = try readUTF8(path: path, limit: ScenarioParser.Limit.fileBytes)
         let lines: [ScenarioLine]
         do {
-            lines = try ScenarioParser.parse(read(path))
-        } catch let error as TextSyntaxError {
-            throw SimulatorFailure(message: "\(path):\(error.message)", status: EX_DATAERR)
-        } catch let failure as SimulatorFailure {
-            throw failure
+            lines = try ScenarioParser.parse(text)
         } catch {
-            // A fixed text: the system's own message changes with the language of the Mac, and a
-            // scenario check compares this line.
-            throw SimulatorFailure(message: "\(path): cannot read the file", status: EX_NOINPUT)
+            throw SimulatorFailure(message: "\(path):\(error.message)", status: EX_DATAERR)
         }
         var simulation = Simulation(state: WMState(screen: defaultScreen))
         // One empty line between blocks and none after the last: the result is committed as an
@@ -30,13 +25,28 @@ enum ScenarioFile {
         return lines.map { simulation.run($0) }.joined(separator: "\n")
     }
 
-    /// Reads at most the size limit plus one byte, so a huge file is refused without being loaded.
-    private static func read(_ path: String) throws -> String {
-        let handle = try FileHandle(forReadingFrom: URL(fileURLWithPath: path))
-        defer { try? handle.close() }
-        let data = try handle.read(upToCount: ScenarioParser.Limit.fileBytes + 1) ?? Data()
-        guard data.count <= ScenarioParser.Limit.fileBytes else {
-            throw SimulatorFailure(message: "\(path): larger than \(ScenarioParser.Limit.fileBytes) bytes", status: EX_DATAERR)
+    /// Reads at most `limit` plus one byte from a regular file so a huge file or FIFO is refused
+    /// without being loaded or blocking. Shared by scenario and config checks.
+    static func readUTF8(path: String, limit: Int) throws(SimulatorFailure) -> String {
+        let descriptor = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC)
+        guard descriptor >= 0 else {
+            // A fixed text: the system's own message changes with the language of the Mac, and a
+            // scenario check compares this line.
+            throw SimulatorFailure(message: "\(path): cannot read the file", status: EX_NOINPUT)
+        }
+        let handle = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
+        var info = stat()
+        guard fstat(descriptor, &info) == 0, (info.st_mode & mode_t(S_IFMT)) == mode_t(S_IFREG) else {
+            throw SimulatorFailure(message: "\(path): cannot read the file", status: EX_NOINPUT)
+        }
+        let data: Data
+        do {
+            data = try handle.read(upToCount: limit + 1) ?? Data()
+        } catch {
+            throw SimulatorFailure(message: "\(path): cannot read the file", status: EX_NOINPUT)
+        }
+        guard data.count <= limit else {
+            throw SimulatorFailure(message: "\(path): larger than \(limit) bytes", status: EX_DATAERR)
         }
         guard let text = String(data: data, encoding: .utf8) else {
             throw SimulatorFailure(message: "\(path): not UTF-8 text", status: EX_DATAERR)

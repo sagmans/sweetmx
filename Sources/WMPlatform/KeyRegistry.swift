@@ -37,7 +37,6 @@ public final class KeyRegistry {
     private struct Registration {
         let id: UInt32
         let reference: EventHotKeyRef
-        var action: BindingAction
     }
 
     /// Distinct from `HotkeyManager` (`'ABOX'`), so both handlers coexist on the app event target
@@ -79,18 +78,19 @@ public final class KeyRegistry {
 
         let added = try registerNewChords(in: table)
         removeObsoleteChords(notIn: table)
-        commit(table: table, added: added)
+        for (chord, registration) in added {
+            registrations[chord] = registration
+            chordByID[registration.id] = chord
+        }
+        activeTable = table
         logger.info("Window manager shortcuts applied: count=\(table.count, privacy: .public)")
     }
 
     /// Unregisters every active window manager shortcut and removes the Carbon event handler so
     /// all previously bound keys pass straight through to other applications again.
     public func stop() {
-        for registration in registrations.values {
-            let status = UnregisterEventHotKey(registration.reference)
-            if status != noErr {
-                logger.error("Failed to unregister window manager shortcut: id=\(registration.id, privacy: .public) status=\(status, privacy: .public)")
-            }
+        for (chord, registration) in registrations {
+            unregister(registration.reference, chord: chord, operation: "stop")
         }
         registrations.removeAll()
         chordByID.removeAll()
@@ -102,66 +102,55 @@ public final class KeyRegistry {
 
     private func registerNewChords(in table: BindingTable) throws(RegistrationFailure) -> [(KeyChord, Registration)] {
         var added: [(KeyChord, Registration)] = []
-        var reservedIDs = Set(chordByID.keys)
 
         for binding in table.entries where registrations[binding.chord] == nil {
-            let id = allocateID(avoiding: reservedIDs)
+            let id = allocateID()
             var reference: EventHotKeyRef?
             let hotKeyID = EventHotKeyID(signature: Self.signature, id: id)
+            // `KeyModifiers.rawValue` matches Carbon modifier masks from `HIToolbox/Events.h`.
             let status = RegisterEventHotKey(
                 binding.chord.key.carbonKeyCode,
-                Self.carbonModifiers(binding.chord.modifiers),
+                binding.chord.modifiers.rawValue,
                 hotKeyID,
                 GetApplicationEventTarget(),
                 OptionBits(kEventHotKeyExclusive),
                 &reference
             )
             guard status == noErr, let reference else {
-                rollback(added)
+                for (addedChord, registration) in added {
+                    unregister(registration.reference, chord: addedChord, operation: "rollback")
+                }
                 if registrations.isEmpty {
                     removeHandlerIfInstalled()
                 }
                 logger.error("Shortcut registration failed: chord=\(binding.chord.displayName, privacy: .public) status=\(status, privacy: .public)")
                 throw .hotkeyUnavailable(chord: binding.chord, status: status)
             }
-            reservedIDs.insert(id)
-            added.append((binding.chord, Registration(id: id, reference: reference, action: binding.action)))
+            added.append((binding.chord, Registration(id: id, reference: reference)))
         }
         return added
     }
 
-    private func rollback(_ added: [(KeyChord, Registration)]) {
-        for (_, registration) in added {
-            _ = UnregisterEventHotKey(registration.reference)
-        }
-    }
-
     private func removeObsoleteChords(notIn table: BindingTable) {
-        let wanted = Set(table.entries.map(\.chord))
-        let obsolete = registrations.keys.filter { !wanted.contains($0) }
+        let obsolete = registrations.keys.filter { table.action(for: $0) == nil }
         for chord in obsolete {
             guard let old = registrations.removeValue(forKey: chord) else { continue }
             chordByID.removeValue(forKey: old.id)
-            let status = UnregisterEventHotKey(old.reference)
-            if status != noErr {
-                logger.error("Failed to unregister obsolete shortcut: chord=\(chord.displayName, privacy: .public) status=\(status, privacy: .public)")
-            }
+            unregister(old.reference, chord: chord, operation: "remove-obsolete")
         }
     }
 
-    private func commit(table: BindingTable, added: [(KeyChord, Registration)]) {
-        for (chord, registration) in added {
-            registrations[chord] = registration
-            chordByID[registration.id] = chord
+    private func unregister(_ reference: EventHotKeyRef, chord: KeyChord, operation: String) {
+        let status = UnregisterEventHotKey(reference)
+        if status != noErr {
+            logger.error("Failed to unregister shortcut: operation=\(operation, privacy: .public) chord=\(chord.displayName, privacy: .public) status=\(status, privacy: .public)")
         }
-        for binding in table.entries {
-            registrations[binding.chord]?.action = binding.action
-        }
-        activeTable = table
     }
 
-    private func allocateID(avoiding used: Set<UInt32>) -> UInt32 {
-        while nextID == 0 || used.contains(nextID) {
+    /// Monotonically advances past `0` and any live ID; within one batch of <= 512 chords, strictly
+    /// advancing `UInt32` values cannot collide with one another.
+    private func allocateID() -> UInt32 {
+        while nextID == 0 || chordByID[nextID] != nil {
             nextID &+= 1
         }
         let allocated = nextID
@@ -215,29 +204,11 @@ public final class KeyRegistry {
         guard status == noErr,
               hotKeyID.signature == Self.signature,
               let chord = chordByID[hotKeyID.id],
-              let registration = registrations[chord]
+              let action = activeTable.action(for: chord)
         else {
             return OSStatus(eventNotHandledErr)
         }
-        let action = registration.action
         onAction?(chord, action)
         return noErr
-    }
-
-    private static func carbonModifiers(_ modifiers: KeyModifiers) -> UInt32 {
-        var mask: UInt32 = 0
-        if modifiers.contains(.command) {
-            mask |= UInt32(cmdKey)
-        }
-        if modifiers.contains(.shift) {
-            mask |= UInt32(shiftKey)
-        }
-        if modifiers.contains(.option) {
-            mask |= UInt32(optionKey)
-        }
-        if modifiers.contains(.control) {
-            mask |= UInt32(controlKey)
-        }
-        return mask
     }
 }

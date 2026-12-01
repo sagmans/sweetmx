@@ -151,6 +151,14 @@ public final class WindowEngine: @unchecked Sendable {
         queue.async { self.run?.refresh() }
     }
 
+    /// Runs `command` asynchronously without reading every window's frame back afterward.
+    ///
+    /// Used by production hotkey dispatch so keypresses never pay cross-process AX frame reads
+    /// for a snapshot nobody inspects.
+    public func perform(_ command: Command) {
+        queue.async { self.run?.perform(command) }
+    }
+
     public func perform(_ command: Command, completion: @escaping @Sendable (Snapshot) -> Void) {
         queue.async { completion(self.answer(to: command)) }
     }

@@ -1,0 +1,3 @@
+# Int.min coordinate must be rejected cleanly without arithmetic overflow.
+[workspaces]
+W = [-9223372036854775808, 0]

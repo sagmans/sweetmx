@@ -136,10 +136,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Last, and after the menu exists: tiling is the one service that can fail for a reason
         // the user must see there, and it must never delay app search or the clipboard history.
         #if DEBUG
-            developmentControl = DevelopmentControl(controller: windowManager) { [weak launcher] in
-                launcher?.show(mode: .applications)
-                launcher?.hide()
-            }
+            developmentControl = DevelopmentControl(
+                controller: windowManager,
+                launcherShortcuts: { [weak hotkeyManager] in
+                    Dictionary(uniqueKeysWithValues: HotkeyMode.allCases.compactMap { mode in
+                        hotkeyManager?.activePreset(for: mode).map { (mode.rawValue, $0.keyChord.displayName) }
+                    })
+                },
+                exerciseLauncher: { [weak launcher] in
+                    launcher?.show(mode: .applications)
+                    launcher?.hide()
+                }
+            )
         #endif
         windowManager.startIfChosen()
     }
@@ -261,8 +269,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         item.submenu = menu
 
-        let search = hotkeyManager.activePreset(for: .application)?.chord.label ?? MenuTitle.noActiveShortcut
-        let clipboard = hotkeyManager.activePreset(for: .clipboard)?.chord.label ?? MenuTitle.noActiveShortcut
+        let search = hotkeyManager.activePreset(for: .application)?.keyChord.symbolLabel ?? MenuTitle.noActiveShortcut
+        let clipboard = hotkeyManager.activePreset(for: .clipboard)?.keyChord.symbolLabel ?? MenuTitle.noActiveShortcut
         launcher?.setSearchShortcutHelp("\(MenuTitle.searchHelp) \(MenuTitle.search) \(search). \(MenuTitle.clipboard) \(clipboard).")
     }
 
@@ -271,13 +279,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let preferred = manager.preferredPreset(for: mode)
         let active = manager.activePreset(for: mode)
         if active != preferred {
-            menu.addItem(NSMenuItem(title: "\(preferred.chord.label) unavailable", action: nil, keyEquivalent: ""))
+            menu.addItem(NSMenuItem(title: "\(preferred.keyChord.symbolLabel) unavailable", action: nil, keyEquivalent: ""))
         }
         if active == nil {
             menu.addItem(NSMenuItem(title: MenuTitle.noActiveShortcut, action: nil, keyEquivalent: ""))
         }
         for preset in HotkeyPreset.allCases {
-            let option = NSMenuItem(title: preset.chord.label, action: #selector(chooseShortcutFromMenu(_:)), keyEquivalent: "")
+            let option = NSMenuItem(title: preset.keyChord.symbolLabel, action: #selector(chooseShortcutFromMenu(_:)), keyEquivalent: "")
             option.target = self
             option.representedObject = ShortcutChoice(mode: mode, preset: preset)
             option.state = preset == active ? .on : .off
@@ -288,16 +296,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc private func chooseShortcutFromMenu(_ item: NSMenuItem) {
         guard let choice = item.representedObject as? ShortcutChoice, let hotkeyManager else { return }
-        let conflict = windowManager.activeBindingDescription(for: choice.preset.keyChord)
-        let chosen = hotkeyManager.choose(choice.preset, for: choice.mode)
+        let outcome = hotkeyManager.choose(choice.preset, for: choice.mode)
         refreshShortcutMenu()
-        guard !chosen else { return }
+        let detail: String
+        switch outcome {
+        case .chosen:
+            return
+        case let .conflict(owner):
+            detail = "Conflicts with \(owner). \(MenuTitle.unavailableHelp)"
+        case .unavailable:
+            detail = MenuTitle.unavailableHelp
+        }
 
         // Present the conflict only after AppKit releases the menu's event tracking.
-        let detail = conflict.map { "Conflicts with \($0). \(MenuTitle.unavailableHelp)" } ?? MenuTitle.unavailableHelp
         DispatchQueue.main.async {
             let alert = NSAlert()
-            alert.messageText = "\(MenuTitle.unavailable) — \(choice.preset.chord.label)"
+            alert.messageText = "\(MenuTitle.unavailable) — \(choice.preset.keyChord.symbolLabel)"
             alert.informativeText = detail
             NSApp.activate()
             alert.runModal()

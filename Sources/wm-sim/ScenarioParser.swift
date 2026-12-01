@@ -47,23 +47,21 @@ enum ScenarioParser {
 
     /// The words for what the platform layer reports. They are scenario words only: no user can
     /// say that a window opened.
-    private static let events: [String: @Sendable (inout Words) throws -> ScenarioStep] = [
+    private static let events: [String: @Sendable (inout Words) throws(TextSyntaxError) -> ScenarioStep] = [
         "create": { _ in .create },
-        "destroy": { try .input(.event(.destroyed($0.window()))) },
-        "focused": { try .input(.event(.focused($0.window()))) },
-        "screen": { try .input(.event(.displayChanged(Rect(x: $0.number(), y: $0.number(), width: $0.number(), height: $0.number())))) },
-        "min": { try .input(.event(.minimumSize($0.window(), Size(width: $0.number(), height: $0.number())))) },
+        "destroy": { words throws(TextSyntaxError) in try .input(.event(.destroyed(words.window()))) },
+        "focused": { words throws(TextSyntaxError) in try .input(.event(.focused(words.window()))) },
+        "screen": { words throws(TextSyntaxError) in
+            try .input(.event(.displayChanged(Rect(x: words.number(), y: words.number(), width: words.number(), height: words.number()))))
+        },
+        "min": { words throws(TextSyntaxError) in
+            try .input(.event(.minimumSize(words.window(), Size(width: words.number(), height: words.number()))))
+        },
     ]
-
-    /// Every input word and how its arguments are read: the events above and the command words
-    /// that the model shares with the control tool.
-    private static let steps: [String: @Sendable (inout Words) throws -> ScenarioStep] = events.merging(
-        CommandText.readers.mapValues { read in { @Sendable words in try .input(.command(read(&words))) } }
-    ) { event, _ in event }
 
     /// The lines that do something, in order. Throws at the first bad line with its number, and
     /// checks the limits for the whole file before anything runs.
-    static func parse(_ text: String) throws -> [ScenarioLine] {
+    static func parse(_ text: String) throws(TextSyntaxError) -> [ScenarioLine] {
         var lines: [ScenarioLine] = []
         var totals = (steps: 0, windows: 0)
         // Any line end and any blank between words: a file saved with Windows line ends or tabs
@@ -76,14 +74,14 @@ enum ScenarioParser {
                 let action = try action(trimmed)
                 try count(action, isFirst: lines.isEmpty, into: &totals)
                 lines.append(ScenarioLine(text: trimmed, action: action))
-            } catch let error as TextSyntaxError {
+            } catch {
                 throw TextSyntaxError(message: "\(index + 1): \(error.message)")
             }
         }
         return lines
     }
 
-    private static func action(_ line: String) throws -> ScenarioLine.Action {
+    private static func action(_ line: String) throws(TextSyntaxError) -> ScenarioLine.Action {
         var words = Words(line.split(omittingEmptySubsequences: true, whereSeparator: \.isWhitespace)[...])
         switch words.peek {
         case gapsKeyword:
@@ -103,29 +101,35 @@ enum ScenarioParser {
         }
     }
 
-    private static func stepList(_ words: ArraySlice<Substring>) throws -> [ScenarioStep] {
-        try words.split(separator: Substring(stepSeparator), omittingEmptySubsequences: false).map { part in
-            var words = Words(part)
-            return try step(&words)
+    private static func stepList(_ words: ArraySlice<Substring>) throws(TextSyntaxError) -> [ScenarioStep] {
+        var result: [ScenarioStep] = []
+        for part in words.split(separator: Substring(stepSeparator), omittingEmptySubsequences: false) {
+            var partWords = Words(part)
+            try result.append(step(&partWords))
         }
+        return result
     }
 
-    private static func step(_ words: inout Words) throws -> ScenarioStep {
+    private static func step(_ words: inout Words) throws(TextSyntaxError) -> ScenarioStep {
         let keyword = try String(words.next("an input"))
-        guard let read = steps[keyword] else {
+        let step: ScenarioStep
+        if let readEvent = events[keyword] {
+            step = try readEvent(&words)
+        } else if let readCommand = CommandText.readers[keyword] {
+            step = try .input(.command(readCommand(&words)))
+        } else {
             throw TextSyntaxError(message: "unknown input '\(keyword)'")
         }
-        let step = try read(&words)
         try words.end()
         return step
     }
 
-    private static func count(_ action: ScenarioLine.Action, isFirst: Bool, into totals: inout (steps: Int, windows: Int)) throws {
+    private static func count(_ action: ScenarioLine.Action, isFirst: Bool, into totals: inout (steps: Int, windows: Int)) throws(TextSyntaxError) {
         let (steps, times): ([ScenarioStep], Int)
         switch action {
         case .gaps:
-            // Gaps are part of the starting state, as they are when the app reads its config at
-            // launch. Changing them later would move windows with no input to explain it.
+            // Scenario files set initial gaps once at the top so later lines exercise layout steps
+            // against a fixed starting geometry; runtime reloads use `WindowEvent.gapsChanged`.
             guard isFirst else { throw TextSyntaxError(message: "gaps must be the first line that does something") }
             return
         case let .steps(list): (steps, times) = (list, 1)

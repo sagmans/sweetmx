@@ -1,6 +1,7 @@
 // Window manager configuration model and untrusted TOML loader.
 //
-// Every config file is treated as untrusted input: size, sections, types, ranges, workspace names,
+// Pure Foundation value parsing only (all filesystem I/O stays in `WMPlatform` or `wm-sim`).
+// Every config text is treated as untrusted input: size, sections, types, ranges, workspace names,
 // key names, commands, duplicate chords, and conflicts with SweetMX's launcher shortcuts are
 // validated before any value reaches the window engine or hotkey registry.
 
@@ -24,72 +25,13 @@ public struct WMConfig: Equatable, Sendable {
         static let outer = "outer"
     }
 
-    private static let floatFormat = "%.6g"
-
-    /// Result of reading a config file on disk before parsing.
-    public enum FileReadResult: Equatable, Sendable {
-        case missing
-        case contents(String)
-    }
-
-    /// Reads a UTF-8 config file with strict size and file-type bounds so a FIFO, device node, or
-    /// oversized file can never block or exhaust memory. When `requireSafeOwnership` is true,
-    /// refuses files not owned by the current user or writable by others.
-    public static func readFile(atPath path: String, requireSafeOwnership: Bool) throws(ConfigError) -> FileReadResult {
-        let descriptor = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC)
-        if descriptor < 0 {
-            if errno == ENOENT {
-                return .missing
-            }
-            throw ConfigError(message: "cannot read config file")
-        }
-        let handle = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
-        var info = stat()
-        guard fstat(descriptor, &info) == 0 else {
-            throw ConfigError(message: "cannot inspect config file")
-        }
-        guard (info.st_mode & mode_t(S_IFMT)) == mode_t(S_IFREG) else {
-            throw ConfigError(message: "config path must be a regular file")
-        }
-        if requireSafeOwnership {
-            guard info.st_uid == geteuid() else {
-                throw ConfigError(message: "config file must be owned by the current user")
-            }
-            guard (info.st_mode & mode_t(S_IWOTH)) == 0 else {
-                throw ConfigError(message: "config file must not be world-writable")
-            }
-        }
-        guard (0 ... Int64(Limit.fileBytes)).contains(info.st_size) else {
-            throw ConfigError(message: "config exceeds maximum size of \(Limit.fileBytes) bytes")
-        }
-        let data: Data
-        do {
-            data = try handle.read(upToCount: Limit.fileBytes + 1) ?? Data()
-        } catch {
-            throw ConfigError(message: "cannot read config file")
-        }
-        guard data.count <= Limit.fileBytes else {
-            throw ConfigError(message: "config exceeds maximum size of \(Limit.fileBytes) bytes")
-        }
-        guard let text = String(data: data, encoding: .utf8) else {
-            throw ConfigError(message: "config file is not valid UTF-8 text")
-        }
-        return .contents(text)
-    }
-
     public let gaps: Gaps
     public let workspaces: WorkspaceMap
     public let bindings: BindingTable
 
-    public init(gaps: Gaps, workspaces: WorkspaceMap, bindings: BindingTable) {
-        self.gaps = gaps
-        self.workspaces = workspaces
-        self.bindings = bindings
-    }
-
     /// Builds the built-in default config validated against `reserved`.
     public static func defaults(reserved: [ReservedShortcut] = ReservedShortcut.defaults) throws(ConfigError) -> WMConfig {
-        let bindings = try BindingTable.buildDefaults(workspaces: .defaults, reserved: reserved)
+        let bindings = try defaultBindings(workspaces: .defaults, workspacesLine: nil, reserved: reserved)
         return WMConfig(gaps: .none, workspaces: .defaults, bindings: bindings)
     }
 
@@ -100,27 +42,22 @@ public struct WMConfig: Equatable, Sendable {
     /// default binding table completely so users can unbind or rebind any default shortcut.
     public static func parse(_ text: String, reserved: [ReservedShortcut] = ReservedShortcut.defaults) throws(ConfigError) -> WMConfig {
         let document = try TOMLReader.parse(text)
+        if let first = document.rootEntries.first {
+            throw ConfigError(
+                line: first.line,
+                message: "setting '\(first.key)' must appear inside [\(SectionName.gaps)], [\(SectionName.workspaces)], or [\(SectionName.bindings)]"
+            )
+        }
+
         var gapsSection: TOMLDocument.Section?
         var workspacesSection: TOMLDocument.Section?
         var bindingsSection: TOMLDocument.Section?
-
         for section in document.sections {
             switch section.name {
-            case "":
-                if let first = section.entries.first {
-                    throw ConfigError(
-                        line: first.line,
-                        message: "setting '\(first.key)' must appear inside [\(SectionName.gaps)], [\(SectionName.workspaces)], or [\(SectionName.bindings)]"
-                    )
-                }
-            case SectionName.gaps:
-                gapsSection = section
-            case SectionName.workspaces:
-                workspacesSection = section
-            case SectionName.bindings:
-                bindingsSection = section
-            default:
-                throw ConfigError(line: section.line, message: "unknown section '[\(section.name)]'")
+            case SectionName.gaps: gapsSection = section
+            case SectionName.workspaces: workspacesSection = section
+            case SectionName.bindings: bindingsSection = section
+            default: throw ConfigError(line: section.line, message: "unknown section '[\(section.name)]'")
             }
         }
 
@@ -136,7 +73,7 @@ public struct WMConfig: Equatable, Sendable {
 
     /// Deterministic line-by-line text summary used by `wm-sim` scenario checks.
     public func summaryLines() -> [String] {
-        var lines = ["gaps \(Self.formatNumber(gaps.inner)) \(Self.formatNumber(gaps.outer))"]
+        var lines = ["gaps \(String(format: CommandText.numberFormat, gaps.inner)) \(String(format: CommandText.numberFormat, gaps.outer))"]
         for entry in workspaces.entries {
             lines.append("workspace \(entry.name) \(entry.coord.x),\(entry.coord.y)")
         }
@@ -223,7 +160,7 @@ public struct WMConfig: Equatable, Sendable {
         guard elements.count == 2, case let .integer(x) = elements[0], case let .integer(y) = elements[1] else {
             throw ConfigError(line: line, message: "workspace '\(name)' must be an [x, y] pair of integers")
         }
-        guard abs(x) <= WorkspaceMap.Limit.maxCoordinate, abs(y) <= WorkspaceMap.Limit.maxCoordinate else {
+        guard WorkspaceMap.Limit.coordinateRange.contains(x), WorkspaceMap.Limit.coordinateRange.contains(y) else {
             throw ConfigError(
                 line: line,
                 message: "workspace '\(name)' coordinate (\(x), \(y)) must be within -\(WorkspaceMap.Limit.maxCoordinate)...\(WorkspaceMap.Limit.maxCoordinate)"
@@ -245,7 +182,14 @@ public struct WMConfig: Equatable, Sendable {
             }
             rawEntries.append(BindingTable.RawEntry(key: entry.key, action: actionText, line: entry.line))
         }
-        return try BindingTable.build(from: rawEntries, workspaces: workspaces, reserved: reserved)
+        do {
+            return try BindingTable.build(from: rawEntries, workspaces: workspaces, reserved: reserved)
+        } catch {
+            switch error {
+            case let .config(configError), let .missingWorkspace(configError):
+                throw configError
+            }
+        }
     }
 
     private static func defaultBindings(
@@ -256,17 +200,18 @@ public struct WMConfig: Equatable, Sendable {
         do {
             return try BindingTable.buildDefaults(workspaces: workspaces, reserved: reserved)
         } catch {
-            if let workspacesLine {
-                throw ConfigError(
-                    line: workspacesLine,
-                    message: "default bindings incompatible with custom [\(SectionName.workspaces)] (\(error.message)); define [\(SectionName.bindings)] explicitly"
-                )
+            switch error {
+            case let .missingWorkspace(configError):
+                if let workspacesLine {
+                    throw ConfigError(
+                        line: workspacesLine,
+                        message: "default bindings incompatible with custom [\(SectionName.workspaces)] (\(configError.message)); define [\(SectionName.bindings)] explicitly"
+                    )
+                }
+                throw configError
+            case let .config(configError):
+                throw configError
             }
-            throw error
         }
-    }
-
-    private static func formatNumber(_ value: Double) -> String {
-        value.rounded() == value ? String(Int(value)) : String(format: floatFormat, value)
     }
 }

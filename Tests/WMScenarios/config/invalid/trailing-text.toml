@@ -1,0 +1,3 @@
+# Trailing tokens after a section header must be quoted verbatim in the error.
+[bindings] extra
+"ctrl+opt+h" = "grid left"
