@@ -1,78 +1,82 @@
 import AppKit
 import WMCore
 
-/// Where windows may go, in the coordinates of the Accessibility API: origin at the top left of
-/// the main display, `y` growing downward. AppKit measures from the bottom left, so this is the
-/// one place that turns one into the other.
-public struct Display: Equatable, Sendable {
-    /// Which outer edge of a display receives hidden windows.
-    ///
-    /// Hiding off the right edge leaves a window's left edge 1 pt on screen regardless of width;
-    /// hiding off the left edge shifts the origin left by the window's width so its right edge
-    /// keeps that 1 pt strip on screen without macOS snapping the window back in.
-    public enum HidingEdge: Equatable, Sendable {
+/// An unobstructed outer bottom corner where hidden windows rest.
+///
+/// Hiding off the right edge leaves a window's left edge 1 pt on screen regardless of width;
+/// hiding off the left edge shifts the origin left by the window's width so its right edge
+/// keeps that 1 pt strip on screen without macOS snapping the window back in.
+struct HidingCorner: Equatable, Sendable {
+    enum Edge: Equatable, Sendable {
         case left
         case right
     }
 
-    /// An unobstructed outer bottom corner where hidden windows rest.
-    public struct HidingCorner: Equatable, Sendable {
-        public let edge: HidingEdge
-        /// The point 1 pt inside the chosen outer corner: for `.right`, the hidden window's
-        /// left edge; for `.left`, its right edge.
-        public let anchor: Point
-        /// The top edge of the display holding this corner, in Accessibility coordinates. Kept so
-        /// windows on a display arranged strictly above this one are not mistaken for hidden here.
-        public let screenTop: Double
+    let screen: Rect
+    let edge: Edge
 
-        public init(edge: HidingEdge, anchor: Point, screenTop: Double) {
-            self.edge = edge
-            self.anchor = anchor
-            self.screenTop = screenTop
-        }
+    private var anchorX: Double {
+        edge == .right ? screen.maxX - Display.hiddenInset : screen.x + Display.hiddenInset
+    }
 
-        /// Where to move a window of `windowWidth` so only a 1 pt strip remains on screen.
-        /// Flooring the width avoids rounding a fractional point to zero visibility, which causes
-        /// macOS to snap the window back onto the display.
-        public func origin(forWindowWidth windowWidth: Double) -> Point {
-            switch edge {
-            case .right:
-                return anchor
-            case .left:
-                let span = windowWidth.isFinite && windowWidth > 0 ? floor(windowWidth) : 0
-                return Point(x: anchor.x - span, y: anchor.y)
-            }
-        }
+    private var anchorY: Double {
+        screen.maxY - Display.hiddenInset
+    }
 
-        /// True when `frame` is parked at this corner, even when macOS clamps the vertical
-        /// position upward to keep the title bar above the bottom of the display.
-        public func holds(_ frame: Rect, tolerance: Double) -> Bool {
-            guard frame.y >= screenTop - tolerance else { return false }
-            switch edge {
-            case .right:
-                return frame.x >= anchor.x - tolerance
-            case .left:
-                return frame.maxX <= anchor.x + tolerance
-            }
+    /// Where to move a window of `windowWidth` so only a 1 pt strip remains on screen.
+    /// Flooring the width avoids rounding a fractional point to zero visibility, which causes
+    /// macOS to snap the window back onto the display.
+    func origin(forWindowWidth windowWidth: Double) -> Point {
+        switch edge {
+        case .right:
+            return Point(x: anchorX, y: anchorY)
+        case .left:
+            let span = windowWidth.isFinite && windowWidth > 0 ? floor(windowWidth) : 0
+            return Point(x: anchorX - span, y: anchorY)
         }
     }
 
+    /// True when `frame` is parked at this corner, even when macOS clamps the vertical
+    /// position upward to keep the title bar above the bottom of the display. Checking
+    /// `screen.y` keeps windows on a display strictly above this one from matching.
+    func holds(_ frame: Rect, tolerance: Double) -> Bool {
+        guard frame.y >= screen.y - tolerance else { return false }
+        switch edge {
+        case .right:
+            return frame.x >= anchorX - tolerance
+        case .left:
+            return frame.maxX <= anchorX + tolerance
+        }
+    }
+
+    /// True when `other` sits across the outer edge or below this corner, so a hidden window
+    /// parked here would spill onto `other`.
+    func isBlocked(by other: Rect) -> Bool {
+        guard other.maxY > screen.y else { return false }
+        switch edge {
+        case .right:
+            return other.maxX > anchorX
+        case .left:
+            return other.x < anchorX
+        }
+    }
+}
+
+/// Where windows may go, in the coordinates of the Accessibility API: origin at the top left of
+/// the main display, `y` growing downward. AppKit measures from the bottom left, so this is the
+/// one place that turns one into the other.
+public struct Display: Equatable, Sendable {
     /// The main display without the menu bar and the Dock. Tiled windows fill it.
     public let tilingArea: Rect
     /// Where hidden windows go. macOS has no call that hides one window of an app, so the window
     /// moves until only a 1 pt edge stays on a display, at a corner where no other display
     /// continues. Staying on the main display avoids cross-display transitions and height clamping
     /// by a shorter secondary display.
-    public let hidingCorner: HidingCorner
+    let hidingCorner: HidingCorner
 
     /// How much of a hidden window stays on the display, in points. macOS moves a window back
     /// when no part of it is on any display.
     static let hiddenInset = 1.0
-
-    public init(tilingArea: Rect, hidingCorner: HidingCorner) {
-        self.tilingArea = tilingArea
-        self.hidingCorner = hidingCorner
-    }
 
     /// The displays as they are now. Nil while the Mac has no usable display, for example with
     /// the lid closed and no monitor.
@@ -93,36 +97,34 @@ public struct Display: Equatable, Sendable {
     static func make(screens: [Screen]) -> Display? {
         guard let main = screens.first else { return nil }
         let top = main.frame.maxY
-        let visible = main.visibleFrame
-        let area = Rect(x: visible.minX, y: top - visible.maxY, width: visible.width, height: visible.height)
+        func axRect(_ rect: CGRect) -> Rect {
+            Rect(x: rect.minX, y: top - rect.maxY, width: rect.width, height: rect.height)
+        }
+        let area = axRect(main.visibleFrame)
         guard area.isUsable else { return nil }
-        let rects = screens.map { Rect(x: $0.frame.minX, y: top - $0.frame.maxY, width: $0.frame.width, height: $0.frame.height) }
-        return Display(tilingArea: area, hidingCorner: chooseHidingCorner(main: rects[0], all: rects))
+        let mainRect = axRect(main.frame)
+        let otherRects = screens.dropFirst().map { axRect($0.frame) }
+        return Display(tilingArea: area, hidingCorner: chooseHidingCorner(main: mainRect, others: otherRects))
     }
 
     /// Picks an unobstructed outer bottom corner, preferring the main display so hidden windows
     /// never cross displays or get shrunk to a shorter monitor's height.
-    private static func chooseHidingCorner(main: Rect, all: [Rect]) -> HidingCorner {
-        let others = all.dropFirst()
-        if !others.contains(where: { $0.maxX > main.maxX - hiddenInset && $0.maxY > main.y }) {
-            return corner(of: main, edge: .right)
-        }
-        if !others.contains(where: { $0.x < main.x + hiddenInset && $0.maxY > main.y }) {
-            return corner(of: main, edge: .left)
+    private static func chooseHidingCorner(main: Rect, others: [Rect]) -> HidingCorner {
+        for edge in [HidingCorner.Edge.right, .left] {
+            let candidate = HidingCorner(screen: main, edge: edge)
+            if !others.contains(where: candidate.isBlocked(by:)) {
+                return candidate
+            }
         }
         // Both sides of the main display meet another display (e.g. a center monitor or a
         // full-width display below it). Fall back to an outer corner of the arrangement, preferring
         // a display at least as tall as the main display so hidden windows keep their height.
+        let all = [main] + others
         let rightmost = all.max { ($0.maxX, $0.maxY) < ($1.maxX, $1.maxY) } ?? main
         let leftmost = all.max { (-$0.x, $0.maxY) < (-$1.x, $1.maxY) } ?? main
         if leftmost.height >= main.height, rightmost.height < main.height {
-            return corner(of: leftmost, edge: .left)
+            return HidingCorner(screen: leftmost, edge: .left)
         }
-        return corner(of: rightmost, edge: .right)
-    }
-
-    private static func corner(of screen: Rect, edge: HidingEdge) -> HidingCorner {
-        let anchorX = edge == .right ? screen.maxX - hiddenInset : screen.x + hiddenInset
-        return HidingCorner(edge: edge, anchor: Point(x: anchorX, y: screen.maxY - hiddenInset), screenTop: screen.y)
+        return HidingCorner(screen: rightmost, edge: .right)
     }
 }

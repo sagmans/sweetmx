@@ -62,12 +62,13 @@ enum CrashRescue {
 
     private static func returnWindows() {
         entries.withLockIfAvailable { entries in
-            // One loop for each list: joining them would ask for memory, which a fault
-            // handler must not do.
-            for entry in entries.stranded {
+            // Active hidden windows go before stranded ones: a stranded window's app is often
+            // hung, so trying it first could spend the alarm before responsive hidden windows
+            // return. One loop for each list avoids allocating inside a fault handler.
+            for entry in entries.hidden {
                 AXUIElementSetAttributeValue(entry.element, positionAttribute, entry.origin)
             }
-            for entry in entries.hidden {
+            for entry in entries.stranded {
                 AXUIElementSetAttributeValue(entry.element, positionAttribute, entry.origin)
             }
         }

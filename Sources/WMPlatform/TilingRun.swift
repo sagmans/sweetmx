@@ -49,17 +49,13 @@ final class TilingRun: @unchecked Sendable {
         let processID: pid_t
         /// The frame before tiling first moved the window.
         let original: Rect
-        /// The size the window last took. Used to skip redundant resizes on move-only updates and
-        /// to place the right edge of a window hidden off a left display edge.
-        var lastSize: Size
+        /// The size the window is last known to have taken, cleared when it floats or fails a
+        /// placement so stale dimensions are never used to skip a resize.
+        var knownSize: Size?
         var placement: Placement
         /// True after the window kept a larger size than it was given, once. The size counts as
         /// its limit only when it does so again after `Timing.settleDelay`.
         var refusedSize = false
-
-        var originalOrigin: Point {
-            Point(x: original.x, y: original.y)
-        }
     }
 
     private struct Watched {
@@ -147,49 +143,26 @@ final class TilingRun: @unchecked Sendable {
     /// Ends the run and asks every window to take its first frame again. The run ends first:
     /// a message that fails on the way, or news that arrives, can then start nothing.
     ///
-    /// Hidden windows go first: they are the ones a user cannot get back by hand. The wait that
-    /// keeps a slow app from costing time on every step is not used: this is the last chance,
-    /// each message has its own time limit, and an app is left out only after it failed to
-    /// answer in this pass. Returns every window that was not given back, hidden or in view:
-    /// its first frame is kept, so it can go back when its app answers again.
+    /// Hidden windows go first via `StrandedWindows.restore`: they are the ones a user cannot get
+    /// back by hand. The wait that keeps a slow app from costing time on every step is not used:
+    /// this is the last chance, each message has its own time limit, and an app is left out only
+    /// after it failed to answer in this pass. Returns every window that was not given back,
+    /// hidden or in view, so its first frame is kept until its app answers again.
     func end() -> [StrandedWindows.Entry] {
         isOn = false
         for watched in applications.values {
             watched.observer?.invalidate()
             watched.exit.cancel()
         }
-        var silent: Set<pid_t> = []
-        // True when the window took the message or is closed: nothing is left to do for it.
-        func send(_ tracked: Tracked, _ message: () throws(AccessibilityFailure) -> Void) -> Bool {
-            guard !silent.contains(tracked.processID) else { return false }
-            do {
-                try message()
-                return true
-            } catch .gone {
-                return true
-            } catch .stalled {
-                silent.insert(tracked.processID)
-                return false
-            } catch {
-                return false
-            }
+        let entries = tracked.sorted { $0.key < $1.key }.map { _, tracked in
+            StrandedWindows.Entry(
+                window: tracked.window,
+                processID: tracked.processID,
+                original: tracked.original,
+                needsReveal: tracked.placement == .hidden
+            )
         }
-        let all = tracked.sorted { $0.key < $1.key }.map(\.value)
-        var stranded: [WindowID: StrandedWindows.Entry] = [:]
-        func strand(_ tracked: Tracked) {
-            stranded[tracked.window.id] = StrandedWindows.Entry(window: tracked.window, processID: tracked.processID, original: tracked.original)
-        }
-        for tracked in all where tracked.placement == .hidden {
-            if !send(tracked, { () throws(AccessibilityFailure) in try tracked.window.move(to: tracked.originalOrigin) }) {
-                strand(tracked)
-            }
-        }
-        for tracked in all {
-            if !send(tracked, { () throws(AccessibilityFailure) in _ = try tracked.window.setFrame(tracked.original) }) {
-                strand(tracked)
-            }
-        }
-        return stranded.sorted { $0.key < $1.key }.map(\.value)
+        return StrandedWindows.restore(entries)
     }
 
     /// Runs `work` on the queue later, and only while this run is on.
@@ -352,6 +325,7 @@ final class TilingRun: @unchecked Sendable {
             for window in listing.tileable {
                 if let known = tracked[window.id] {
                     if known.placement == .floating {
+                        tracked[window.id]?.knownSize = nil
                         tracked[window.id]?.placement = .tiled(settled: nil)
                         inputs.append(.event(.created(window.id)))
                     }
@@ -365,7 +339,7 @@ final class TilingRun: @unchecked Sendable {
             let first = firstFrame(of: window.id, now: frame)
             // A window that may be at the corner stays on record as hidden until a move brings it in.
             tracked[window.id] = Tracked(window: window, processID: processID, original: first.frame,
-                                         lastSize: Size(width: frame.width, height: frame.height),
+                                         knownSize: frame.size,
                                          placement: first.isInPlace ? .tiled(settled: nil) : .hidden)
             _ = attempt(processID) { () throws(AccessibilityFailure) in try applications[processID]?.observer?.watch(window) }
             inputs.append(.event(.created(window.id)))
@@ -375,13 +349,13 @@ final class TilingRun: @unchecked Sendable {
     }
 
     /// The frame to give a new window back at the end. It is the frame the window has now,
-    /// with two exceptions, both for a window that tiling left at the corner earlier: a window
-    /// an earlier run could not move back keeps the frame that run recorded, and any other
-    /// window found at the corner (SweetMX was killed) gets a place on the screen.
-    /// `isInPlace` is false in both cases: the window is not where it belongs now.
+    /// with two exceptions: a window an earlier stop could not restore (hidden or in view) keeps
+    /// the frame that run recorded, and any other window found parked at the hiding corner
+    /// (SweetMX was killed) gets a place on the screen. `isInPlace` is false when the window may
+    /// still sit at the hiding corner.
     private func firstFrame(of id: WindowID, now frame: Rect) -> (frame: Rect, isInPlace: Bool) {
         if let recorded = StrandedWindows.adopt(id) {
-            return (recorded, false)
+            return (recorded.original, !recorded.needsReveal)
         }
         guard configuration.display.hidingCorner.holds(frame, tolerance: AccessibleWindow.frameTolerance) else { return (frame, true) }
         let area = configuration.display.tilingArea
@@ -395,8 +369,9 @@ final class TilingRun: @unchecked Sendable {
     private func float(_ id: WindowID) -> [Input] {
         guard let known = tracked[id], known.placement != .floating else { return [] }
         if known.placement == .hidden {
-            guard attempt(on: id, { window throws(AccessibilityFailure) in try window.move(to: known.originalOrigin) }) != nil else { return [] }
+            guard attempt(on: id, { window throws(AccessibilityFailure) in try window.move(to: known.original.origin) }) != nil else { return [] }
         }
+        tracked[id]?.knownSize = nil
         tracked[id]?.placement = .floating
         return [.event(.destroyed(id))]
     }
@@ -434,7 +409,7 @@ final class TilingRun: @unchecked Sendable {
             let effects = Presentation(of: current).effects(to: Presentation(of: next), reportedFocus: reportedFocus)
             inputs = apply(effects, raise: raise)
         }
-        CrashRescue.remember(tracked.values.filter { $0.placement == .hidden }.map { ($0.window, $0.originalOrigin) })
+        CrashRescue.remember(tracked.values.filter { $0.placement == .hidden }.map { ($0.window, $0.original.origin) })
     }
 
     /// Returns what the windows said back: a window that kept a larger size than it was given
@@ -461,26 +436,14 @@ final class TilingRun: @unchecked Sendable {
     /// A window whose app did not answer keeps its record: one that is still at the corner must
     /// stay known as hidden, or nothing would bring it back at the end.
     private func place(_ id: WindowID, at frame: Rect) -> Size? {
-        let sizeMatches = hasMatchingSize(id, for: frame)
-        guard let actual = attempt(on: id, { window throws(AccessibilityFailure) in try window.setFrame(frame, sizeMatches: sizeMatches) }) else {
+        let knownSize = tracked[id]?.knownSize
+        guard let actual = attempt(on: id, { window throws(AccessibilityFailure) in try window.setFrame(frame, knownSize: knownSize) }) else {
+            tracked[id]?.knownSize = nil
             return nil
         }
-        tracked[id]?.lastSize = Size(width: actual.width, height: actual.height)
+        tracked[id]?.knownSize = actual.size
         tracked[id]?.placement = .tiled(settled: actual)
         return limit(of: id, given: frame, took: actual)
-    }
-
-    /// True when the window has a known size from a prior placement or hide that already matches
-    /// `frame`, so moving without resizing first is likely to land in one IPC round trip.
-    private func hasMatchingSize(_ id: WindowID, for frame: Rect) -> Bool {
-        guard let known = tracked[id] else { return false }
-        switch known.placement {
-        case .tiled(settled: .some), .hidden:
-            let tolerance = AccessibleWindow.frameTolerance
-            return abs(known.lastSize.width - frame.width) <= tolerance && abs(known.lastSize.height - frame.height) <= tolerance
-        case .tiled(settled: nil), .floating:
-            return false
-        }
     }
 
     /// What a placement says about the smallest size of a window; nil when it says nothing new.
@@ -509,12 +472,25 @@ final class TilingRun: @unchecked Sendable {
     }
 
     private func hide(_ id: WindowID) {
-        let width = tracked[id]?.lastSize.width ?? 0
-        let corner = configuration.display.hidingCorner.origin(forWindowWidth: width)
+        let corner = configuration.display.hidingCorner
+        let width: Double
+        if corner.edge == .left {
+            // Left-edge hiding depends on the window's exact width: overestimating by even 2 pt
+            // puts the whole window off-screen and makes macOS snap it back into view.
+            if let liveSize = attempt(on: id, { window throws(AccessibilityFailure) in try window.size() }) {
+                tracked[id]?.knownSize = liveSize
+                width = liveSize.width
+            } else {
+                width = tracked[id]?.knownSize?.width ?? tracked[id]?.original.width ?? 0
+            }
+        } else {
+            width = 0
+        }
+        let point = corner.origin(forWindowWidth: width)
         // Before the message, because its result may never be known: an app that does not
         // answer in time can still make the move later.
         tracked[id]?.placement = .hidden
-        _ = attempt(on: id) { window throws(AccessibilityFailure) in try window.move(to: corner) }
+        _ = attempt(on: id) { window throws(AccessibilityFailure) in try window.move(to: point) }
     }
 
     private func focus(_ id: WindowID) {
@@ -562,12 +538,15 @@ final class TilingRun: @unchecked Sendable {
 
     /// Puts back every tiled window of an app that is not where the run left it.
     private func settle(_ processID: pid_t) {
-        let moved = windows(of: processID).filter { id in
+        var moved: [WindowID] = []
+        for id in windows(of: processID) {
             guard case let .tiled(settled) = tracked[id]?.placement,
                   let actual = attempt(on: id, { window throws(AccessibilityFailure) in try window.frame() })
-            else { return false }
-            tracked[id]?.lastSize = Size(width: actual.width, height: actual.height)
-            return actual != settled
+            else { continue }
+            tracked[id]?.knownSize = actual.size
+            if actual != settled {
+                moved.append(id)
+            }
         }
         replace(moved)
     }

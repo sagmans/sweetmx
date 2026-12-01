@@ -193,7 +193,7 @@ public final class WindowEngine: @unchecked Sendable {
         // In this order, so no window is off both lists of the crash rescue for a moment.
         StrandedWindows.add(stranded, retryOn: queue)
         CrashRescue.remember([])
-        logger.info("Window tiling stopped: operation=stop windows=\(run.windowCount, privacy: .public) leftHidden=\(stranded.count, privacy: .public)")
+        logger.info("Window tiling stopped: operation=stop windows=\(run.windowCount, privacy: .public) stranded=\(stranded.count, privacy: .public)")
     }
 
     private func watchTrust(_ isTrusted: @escaping @Sendable () -> Bool) {

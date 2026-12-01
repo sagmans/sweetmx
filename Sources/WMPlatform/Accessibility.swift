@@ -116,42 +116,50 @@ struct AccessibleWindow {
         return resizable.boolValue
     }
 
+    func size() throws(AccessibilityFailure) -> Size {
+        guard let size: CGSize = try Accessibility.structure(element, kAXSizeAttribute, .cgSize) else {
+            throw .unsupported(AXError.attributeUnsupported.rawValue)
+        }
+        return Size(width: size.width, height: size.height)
+    }
+
     func frame() throws(AccessibilityFailure) -> Rect {
-        guard let origin: CGPoint = try Accessibility.structure(element, kAXPositionAttribute, .cgPoint),
-              let size: CGSize = try Accessibility.structure(element, kAXSizeAttribute, .cgSize)
-        else { throw .unsupported(AXError.attributeUnsupported.rawValue) }
-        return Rect(x: origin.x, y: origin.y, width: size.width, height: size.height)
+        guard let origin: CGPoint = try Accessibility.structure(element, kAXPositionAttribute, .cgPoint) else {
+            throw .unsupported(AXError.attributeUnsupported.rawValue)
+        }
+        let extent = try size()
+        return Rect(x: origin.x, y: origin.y, width: extent.width, height: extent.height)
     }
 
     /// Gives the window a frame and returns the frame it took.
     ///
-    /// When `sizeMatches` is true (such as un-hiding a window back to its previous tiled size),
-    /// moving first avoids unnecessary resize IPC and backing-store churn; reading the real frame
-    /// back catches any app that resized itself while away and falls back to resizing. Otherwise
-    /// size, position, and a second size only when the first did not land (for cross-display moves
-    /// where the previous display clamped the first size). The answer is always read back because
-    /// an app may keep a larger size than it was given.
-    func setFrame(_ frame: Rect, sizeMatches: Bool = false) throws(AccessibilityFailure) -> Rect {
-        let size = CGSize(width: frame.width, height: frame.height)
-        let origin = Point(x: frame.x, y: frame.y)
-        if sizeMatches {
+    /// When `knownSize` already matches `frame.size` (such as un-hiding a window back to its
+    /// previous tiled size), moving first avoids unnecessary resize IPC and backing-store churn;
+    /// reading the real frame back catches any app that resized itself while away and falls back to
+    /// resizing. Otherwise size, position, and a second size only when the first did not land (for
+    /// cross-display moves where the previous display clamped the first size). The answer is always
+    /// read back because an app may keep a larger size than it was given.
+    func setFrame(_ frame: Rect, knownSize: Size? = nil) throws(AccessibilityFailure) -> Rect {
+        let origin = frame.origin
+        let size = frame.size
+        if let knownSize, Self.matchesSize(knownSize, size) {
             try move(to: origin)
             let actual = try self.frame()
-            if Self.matchesOrigin(actual, origin), Self.matchesSize(actual, frame) {
-                return actual
-            }
             if Self.matchesOrigin(actual, origin) {
-                try Accessibility.set(element, kAXSizeAttribute, size, .cgSize)
+                if Self.matchesSize(actual.size, size) {
+                    return actual
+                }
+                try resize(to: size)
                 return try self.frame()
             }
         }
-        try Accessibility.set(element, kAXSizeAttribute, size, .cgSize)
+        try resize(to: size)
         try move(to: origin)
         let actual = try self.frame()
-        if Self.matchesSize(actual, frame) {
+        if Self.matchesSize(actual.size, size) {
             return actual
         }
-        try Accessibility.set(element, kAXSizeAttribute, size, .cgSize)
+        try resize(to: size)
         return try self.frame()
     }
 
@@ -159,12 +167,16 @@ struct AccessibleWindow {
         abs(actual.x - target.x) <= frameTolerance && abs(actual.y - target.y) <= frameTolerance
     }
 
-    private static func matchesSize(_ actual: Rect, _ target: Rect) -> Bool {
+    private static func matchesSize(_ actual: Size, _ target: Size) -> Bool {
         abs(actual.width - target.width) <= frameTolerance && abs(actual.height - target.height) <= frameTolerance
     }
 
     func move(to point: Point) throws(AccessibilityFailure) {
         try Accessibility.set(element, kAXPositionAttribute, CGPoint(x: point.x, y: point.y), .cgPoint)
+    }
+
+    private func resize(to size: Size) throws(AccessibilityFailure) {
+        try Accessibility.set(element, kAXSizeAttribute, CGSize(width: size.width, height: size.height), .cgSize)
     }
 
     /// Brings the window to the front of its app and gives it the keyboard inside the app. The
@@ -179,13 +191,18 @@ struct AccessibleWindow {
 
 /// A place on the screen in the coordinates of the Accessibility API: origin at the top left of
 /// the main display, `y` growing downward.
-public struct Point: Equatable, Sendable {
-    public let x: Double
-    public let y: Double
+struct Point: Equatable, Sendable {
+    let x: Double
+    let y: Double
+}
 
-    public init(x: Double, y: Double) {
-        self.x = x
-        self.y = y
+extension Rect {
+    var origin: Point {
+        Point(x: x, y: y)
+    }
+
+    var size: Size {
+        Size(width: width, height: height)
     }
 }
 

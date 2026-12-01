@@ -21,10 +21,9 @@ enum StrandedWindows {
         let processID: pid_t
         /// The frame before tiling first moved the window.
         let original: Rect
-
-        var origin: Point {
-            Point(x: original.x, y: original.y)
-        }
+        /// True while the window may still sit at the hiding corner and must be moved into view
+        /// before anything else (and rescued on crash).
+        var needsReveal: Bool
     }
 
     private enum Retry {
@@ -40,6 +39,66 @@ enum StrandedWindows {
     }
 
     private static let store = Mutex(Store())
+
+    /// Two-pass restore shared by `TilingRun.end()` and `retry()`: reveal every hidden window
+    /// before resizing any window, so a slow resize cannot trap a hidden window at the corner.
+    /// Each app that stalls is skipped for the rest of the pass. Returns every entry that still
+    /// could not be restored, with `needsReveal` cleared for any window Pass 1 brought into view.
+    static func restore(_ entries: [Entry]) -> [Entry] {
+        var silent: Set<pid_t> = []
+        var remaining: [Entry] = []
+        var toResize: [Entry] = []
+
+        for var entry in entries {
+            guard entry.needsReveal else {
+                toResize.append(entry)
+                continue
+            }
+            guard !silent.contains(entry.processID) else {
+                remaining.append(entry)
+                continue
+            }
+            do {
+                try entry.window.move(to: entry.original.origin)
+                entry.needsReveal = false
+                toResize.append(entry)
+            } catch {
+                switch error {
+                case .gone:
+                    continue
+                case .stalled:
+                    silent.insert(entry.processID)
+                    remaining.append(entry)
+                case .denied, .unsupported:
+                    remaining.append(entry)
+                }
+            }
+        }
+
+        for entry in toResize {
+            guard !silent.contains(entry.processID) else {
+                remaining.append(entry)
+                continue
+            }
+            do {
+                _ = try entry.window.setFrame(entry.original)
+            } catch {
+                switch error {
+                case .gone, .unsupported:
+                    // Closed, or already in view while refusing its first size (full screen,
+                    // minimized or fixed-size): leave it alone rather than stranding it for retries.
+                    continue
+                case .stalled:
+                    silent.insert(entry.processID)
+                    remaining.append(entry)
+                case .denied:
+                    remaining.append(entry)
+                }
+            }
+        }
+
+        return remaining
+    }
 
     /// Records the windows a run left behind and starts to try them again on `queue`.
     static func add(_ entries: [Entry], retryOn queue: DispatchQueue) {
@@ -57,13 +116,14 @@ enum StrandedWindows {
         }
     }
 
-    /// A run found the window and gives it back itself from now on. Returns the frame on record.
-    static func adopt(_ id: WindowID) -> Rect? {
-        let original = store.withLock { $0.entries.removeValue(forKey: id)?.original }
-        if original != nil {
+    /// A run found the window and gives it back itself from now on. Returns the frame on record
+    /// and whether the window may still sit at the hiding corner.
+    static func adopt(_ id: WindowID) -> (original: Rect, needsReveal: Bool)? {
+        let entry = store.withLock { $0.entries.removeValue(forKey: id) }
+        if entry != nil {
             publish()
         }
-        return original
+        return entry.map { ($0.original, $0.needsReveal) }
     }
 
     /// Asks each window once to go back. A window that moved, or that closed, leaves the list.
@@ -72,33 +132,12 @@ enum StrandedWindows {
     static func retry() -> Int {
         let entries = store.withLock(\.entries)
         guard !entries.isEmpty else { return 0 }
-        var settled: [WindowID] = []
-        var silent: Set<pid_t> = []
-        for (id, entry) in entries.sorted(by: { $0.key < $1.key }) where !silent.contains(entry.processID) {
-            do {
-                // The move first and alone: it is what brings the window into view.
-                try entry.window.move(to: entry.origin)
-                do {
-                    _ = try entry.window.setFrame(entry.original)
-                } catch .stalled {
-                    // Still owed its first size; the app gets no further message in this pass.
-                    silent.insert(entry.processID)
-                    continue
-                } catch {
-                    // A window that refuses its first size is still back in view: that is enough.
-                }
-                settled.append(id)
-            } catch .gone {
-                settled.append(id)
-            } catch .stalled {
-                // One wait for each app that does not answer, not one for each of its windows.
-                silent.insert(entry.processID)
-            } catch {
-                continue
-            }
-        }
+        let sorted = entries.sorted { $0.key < $1.key }.map(\.value)
+        let kept = Dictionary(uniqueKeysWithValues: restore(sorted).map { ($0.window.id, $0) })
         let left = store.withLock { store in
-            settled.forEach { store.entries.removeValue(forKey: $0) }
+            for id in entries.keys {
+                store.entries[id] = kept[id]
+            }
             return store.entries.count
         }
         publish()
@@ -115,8 +154,12 @@ enum StrandedWindows {
         }
     }
 
-    /// A fault in SweetMX must also bring these windows back.
+    /// A fault in SweetMX must also bring back stranded windows that are still hidden at a corner.
+    /// In-view stranded windows stay out of this list so a hung app cannot exhaust the crash alarm
+    /// before hidden windows are rescued.
     private static func publish() {
-        CrashRescue.rememberStranded(store.withLock { $0.entries.values.map { ($0.window, $0.origin) } })
+        CrashRescue.rememberStranded(store.withLock {
+            $0.entries.values.filter(\.needsReveal).map { ($0.window, $0.original.origin) }
+        })
     }
 }
