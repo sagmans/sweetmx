@@ -11,7 +11,7 @@ import Foundation
 //        probe key <keycode> <mods>   post synthetic key press and print CLOCK_UPTIME_RAW ns
 //        probe type <text>            post synthetic unbound ASCII text keystrokes
 //        probe activate <pid>         bring the process to the front via Accessibility
-//        probe ax-text <pid>          print the first AXTextArea value of the process
+//        probe ax-text <pid> [window] print the first AXTextArea value of the process or window
 //        probe has-panel <pid>        exit 0 when the process shows a panel >= 200x100 pt
 
 private enum Exit {
@@ -152,6 +152,21 @@ private func activate(process: pid_t) {
     guard error == .success else { fail("cannot activate process \(process): \(error.rawValue)") }
 }
 
+private func windowElement(id target: CGWindowID, of process: pid_t) -> AXUIElement? {
+    var value: CFTypeRef?
+    let application = AXUIElementCreateApplication(process)
+    guard AXUIElementCopyAttributeValue(application, kAXWindowsAttribute as CFString, &value) == .success,
+          let windows = value as? [AXUIElement]
+    else { return nil }
+    for element in windows {
+        var number: CGWindowID = 0
+        if copyWindowNumber(element, &number) == .success, number == target {
+            return element
+        }
+    }
+    return nil
+}
+
 private func findTextArea(in element: AXUIElement, depth: Int) -> String? {
     guard depth <= maxAccessibilityDepth else { return nil }
     var roleRef: CFTypeRef?
@@ -211,14 +226,21 @@ case "type" where arguments.count == 2:
 case "activate" where arguments.count == 2:
     guard let process = pid_t(arguments[1]) else { fail("a process ID is a number", Exit.usage) }
     activate(process: process)
-case "ax-text" where arguments.count == 2:
+case "ax-text" where arguments.count == 2 || arguments.count == 3:
     guard let process = pid_t(arguments[1]) else { fail("a process ID is a number", Exit.usage) }
-    let app = AXUIElementCreateApplication(process)
-    guard let text = findTextArea(in: app, depth: 0) else { fail("no AXTextArea found for process \(process)") }
+    let root: AXUIElement
+    if arguments.count == 3 {
+        guard let window = CGWindowID(arguments[2]) else { fail("a window ID is a number", Exit.usage) }
+        guard let found = windowElement(id: window, of: process) else { fail("process \(process) has no window \(window)") }
+        root = found
+    } else {
+        root = AXUIElementCreateApplication(process)
+    }
+    guard let text = findTextArea(in: root, depth: 0) else { fail("no AXTextArea found for process \(process)") }
     FileHandle.standardOutput.write(Data(text.utf8))
 case "has-panel" where arguments.count == 2:
     guard let process = Int(arguments[1]) else { fail("a process ID is a number", Exit.usage) }
     exit(hasPanel(process: process) ? 0 : Exit.failed)
 default:
-    fail("usage: probe locked | frames <pid>... | close <pid> <window> | key <code> <mods> | type <text> | activate <pid> | ax-text <pid> | has-panel <pid>", Exit.usage)
+    fail("usage: probe locked | frames <pid>... | close <pid> <window> | key <code> <mods> | type <text> | activate <pid> | ax-text <pid> [window] | has-panel <pid>", Exit.usage)
 }

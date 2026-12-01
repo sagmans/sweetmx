@@ -179,11 +179,18 @@ enum PerformanceGate {
 
     /// The window counts the tiling time is gated for: a common desk, and a full one.
     static let windowTilingCounts = [3, 10]
+    /// Number of windows on each workspace during the workspace-switch benchmark (10 hidden + 10 shown).
+    static let workspaceSwitchWindowsPerSide = 10
+    /// Workspace switch hides `workspaceSwitchWindowsPerSide` windows and reveals the same count.
+    static let workspaceSwitch = (
+        name: "wm_workspace_switch_\(workspaceSwitchWindowsPerSide)_windows_ms",
+        limitMilliseconds: slowestWindowFrameMilliseconds * Double(workspaceSwitchWindowsPerSide * 2) + windowCommandRoomMilliseconds
+    )
     /// Metrics that need real windows, so only `make benchmark-windows` measures them. A run
     /// without them is still complete; see `PerformanceGateTests.measureWindowTiling`.
-    static let liveMetricNames = Set(windowTilingCounts.map { windowTiling(count: $0).name })
+    static let liveMetricNames = Set(windowTilingCounts.map { windowTiling(count: $0).name } + [workspaceSwitch.name])
     /// Metrics whose limit is a design budget, not a factor of what one recording measured.
-    private static let fixedTimeBudgets = [appIndexScan, windowManagerStep] + windowTilingCounts.map(windowTiling)
+    private static let fixedTimeBudgets = [appIndexScan, windowManagerStep, workspaceSwitch] + windowTilingCounts.map(windowTiling)
 
     /// Wall time on a shared desktop varies by tens of percent run to run; 1.5x stays clear of that
     /// noise while still catching an accidental quadratic path or a lost cache.

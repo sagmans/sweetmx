@@ -47,7 +47,7 @@ readonly CONFIG_SUFFIX=.toml
 readonly EXPECTED_SUFFIX=.expected
 # The scenarios that the window manager plan names as proof of the model. The
 # run fails when one is missing, so deleting a file cannot make it pass.
-readonly REQUIRED_SCENARIOS=(three-way-split zoom-in zoom-create deep-zoom grid-walk destroy-zoomed zoom-out-at-root)
+readonly REQUIRED_SCENARIOS=(three-way-split zoom-in zoom-create deep-zoom grid-walk destroy-zoomed zoom-out-at-root workspace-switch workspace-send focus-follow zoom-multi-workspace)
 # Config error cases required by the window manager plan (P3) and parser hardening.
 readonly REQUIRED_INVALID_CONFIGS=(unknown-command duplicate-key duplicate-key-alias conflict-app-search conflict-clipboard unknown-key raw-keycode int-min-coord trailing-text control-escape custom-workspaces-no-bindings)
 # Random inputs in the property runs, and the lines clean runs print.

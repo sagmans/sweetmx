@@ -1,0 +1,13 @@
+# Sending the focused window to numbered, letter, and unnamed workspaces.
+# Passes when each sent window hides immediately, the source workspace re-tiles
+# its remaining windows, and leaving an emptied workspace removes it.
+create
+create
+create
+focus left
+send 2
+send W
+goto 2
+goto W
+send 0 -1
+goto 0 -1

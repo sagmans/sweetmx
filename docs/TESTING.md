@@ -242,23 +242,27 @@ a list of inputs. `wm-sim <file>` runs them with no real window and prints the
 screen after each line. The run fails when the output is not equal to the
 `.expected` file beside the scenario.
 
-| Scenario file          | Passes when                                                       |
-| ---------------------- | ----------------------------------------------------------------- |
-| `three-way-split.scn`  | Three windows tile the screen exactly.                            |
-| `zoom-in.scn`          | The zoomed window gets the full screen. The others are hidden.    |
-| `zoom-create.scn`      | The slot of the zoomed window holds three windows after zoom out. |
-| `deep-zoom.scn`        | After 50 zoom levels and back, the first layout returns.          |
-| `grid-walk.scn`        | After 1000 grid moves and a jump back, one workspace exists.      |
-| `destroy-zoomed.scn`   | The view moves to the parent. The focus lands on a sibling.       |
-| `zoom-out-at-root.scn` | Nothing changes and no effect is made.                            |
-| `tree-edits.scn`       | Split, move, resize and focus change the tree as the file says.   |
-| `workspaces.scn`       | A sent window is hidden. The view follows the system focus.       |
-| `gaps.scn`             | Windows keep the gaps from the screen edge and from each other.   |
-| `large-gaps.scn`       | A gap larger than a window leaves it on the screen with no area.  |
-| `zoom-split.scn`       | A split asked for on a zoomed window sets where the next opens.   |
-| `weight-drift.scn`     | After 600 rounds of resize and send, the windows keep their area. |
-| `resize-floor.scn`     | A window at its smallest size stays there and can still grow.     |
-| `minimum-size.scn`     | A window gets the size it accepts. Its neighbors share the rest.  |
+| Scenario file              | Passes when                                                                   |
+| -------------------------- | ----------------------------------------------------------------------------- |
+| `three-way-split.scn`      | Three windows tile the screen exactly.                                        |
+| `zoom-in.scn`              | The zoomed window gets the full screen. The others are hidden.                |
+| `zoom-create.scn`          | The slot of the zoomed window holds three windows after zoom out.             |
+| `deep-zoom.scn`            | After 50 zoom levels and back, the first layout returns.                      |
+| `grid-walk.scn`            | After 1000 grid moves and a jump back, one workspace exists.                  |
+| `destroy-zoomed.scn`       | The view moves to the parent. The focus lands on a sibling.                   |
+| `zoom-out-at-root.scn`     | Nothing changes and no effect is made.                                        |
+| `tree-edits.scn`           | Split, move, resize and focus change the tree as the file says.               |
+| `workspaces.scn`           | A sent window is hidden. The view follows the system focus.                   |
+| `gaps.scn`                 | Windows keep the gaps from the screen edge and from each other.               |
+| `large-gaps.scn`           | A gap larger than a window leaves it on the screen with no area.              |
+| `zoom-split.scn`           | A split asked for on a zoomed window sets where the next opens.               |
+| `weight-drift.scn`         | After 600 rounds of resize and send, the windows keep their area.             |
+| `resize-floor.scn`         | A window at its smallest size stays there and can still grow.                 |
+| `minimum-size.scn`         | A window gets the size it accepts. Its neighbors share the rest.              |
+| `workspace-switch.scn`     | 20 switches keep frames exact, named jumps work, empty cells clean up.        |
+| `workspace-send.scn`       | Sent windows hide immediately and the source workspace re-tiles cleanly.      |
+| `focus-follow.scn`         | External focus switches workspaces, widens zoom, and cleans empty cells.      |
+| `zoom-multi-workspace.scn` | Zooming and creating on workspace 3 matches scenario 3 across all workspaces. |
 
 The first seven are the proof that the window manager plan asks for. The run
 fails when one of them is missing.
@@ -335,6 +339,8 @@ larger than its frame and overlap a neighbor.
 - Visible frames stay on the screen. With no gaps, they cover all of it.
 - A size limit names a window in the tree. While the view has room, each
   visible window has at least its smallest size.
+- Every window across all workspaces appears in either visible frames (inside
+  the current view) or hidden windows, never both and never missing.
 
 It also applies the effects of each step to a copy of the screen. The copy must
 equal what the state shows, so no input can forget to move or hide a window.
@@ -404,26 +410,32 @@ processes with `wmctl scope`, gives the build a home folder of its own, starts
 it with tiling off whatever setting is saved, and ends each process by its ID.
 No check moves a window that it did not open.
 
-| Check                  | Passes when                                                                                                                                  |
-| ---------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
-| `tile_three`           | Three TextEdit windows tile within 2 pt of `wmctl query`; closing the middle one makes the other two fill the screen. Writes the screenshot. |
-| `tile_and_restore`     | Helper windows tile, a window keeps its smallest width, and `wmctl off` gives each window its first frame.                                   |
-| `float`                | A Save dialog, a fixed-size window and the launcher leave the layout as it was.                                                              |
-| `app_killed`           | After SIGKILL to an app with a tiled window, the gap closes within 1 s.                                                                      |
-| `sigterm`              | After SIGTERM to SweetMX, each hidden window is on the screen.                                                                               |
-| `crash`                | After a crash of SweetMX, each hidden window is on the screen.                                                                               |
-| `permission`           | Tiling stops, the status names the cause, and the launcher opens.                                                                            |
-| `stopped_app`          | With a tiled app stopped (SIGSTOP), the launcher opens as fast as before.                                                                    |
-| `stranded`             | A window left hidden at a stop, because its app was stopped, returns to its first frame when the app runs again.                             |
-| `stranded_restart`     | The same with tiling started again in between: the next stop gives each window its first frame, not the corner.                              |
-| `release_program`      | The release program holds no control socket code; a development build fails the same check.                                                  |
-| `timing`               | `make benchmark-windows` passes; see [PERFORMANCE.md](PERFORMANCE.md).                                                                       |
-| `hotkeys_defaults`     | Synthetic key events for default bindings update state and `lastHotkey` in `wmctl query`.                                                    |
-| `hotkeys_reload`       | Broken config reload reports one line-numbered error and keeps old bindings; valid reload swaps atomically.                                  |
-| `hotkeys_unbound_text` | 200 unbound characters typed into TextEdit all arrive untouched.                                                                             |
-| `hotkeys_switch_off`   | `Cmd+1` is intercepted while tiling is on, and reaches the focused app after `wmctl off`.                                                    |
-| `hotkeys_launcher`     | `Cmd+Space` and `Opt+Space` still open App Search and Clipboard History while tiling is on.                                                  |
-| `hotkeys_timing`       | Median latency from synthetic key press to command dispatch (no window moves) is under 5 ms.                                                 |
+| Check                    | Passes when                                                                                                                                    |
+| ------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------- |
+| `tile_three`             | Three TextEdit windows tile within 2 pt of `wmctl query`; closing the middle one makes the other two fill the screen. Writes the screenshot.   |
+| `tile_and_restore`       | Helper windows tile, a window keeps its smallest width, and `wmctl off` gives each window its first frame.                                     |
+| `float`                  | A Save dialog, a fixed-size window and the launcher leave the layout as it was.                                                                |
+| `app_killed`             | After SIGKILL to an app with a tiled window, the gap closes within 1 s.                                                                        |
+| `sigterm`                | After SIGTERM to SweetMX, each hidden window is on the screen.                                                                                 |
+| `crash`                  | After a crash of SweetMX, each hidden window is on the screen.                                                                                 |
+| `permission`             | Tiling stops, the status names the cause, and the launcher opens.                                                                              |
+| `stopped_app`            | With a tiled app stopped (SIGSTOP), the launcher opens as fast as before.                                                                      |
+| `stranded`               | A window left hidden at a stop, because its app was stopped, returns to its first frame when the app runs again.                               |
+| `stranded_restart`       | The same with tiling started again in between: the next stop gives each window its first frame, not the corner.                                |
+| `release_program`        | The release program holds no control socket code; a development build fails the same check.                                                    |
+| `timing`                 | `make benchmark-windows` passes; see [PERFORMANCE.md](PERFORMANCE.md).                                                                         |
+| `hotkeys_defaults`       | Synthetic key events for default bindings update state and `lastHotkey` in `wmctl query`.                                                      |
+| `hotkeys_reload`         | Broken config reload reports one line-numbered error and keeps old bindings; valid reload swaps atomically.                                    |
+| `hotkeys_unbound_text`   | 200 unbound characters typed into TextEdit all arrive untouched.                                                                               |
+| `hotkeys_switch_off`     | `Cmd+1` is intercepted while tiling is on, and reaches the focused app after `wmctl off`.                                                      |
+| `hotkeys_launcher`       | `Cmd+Space` and `Opt+Space` still open App Search and Clipboard History while tiling is on.                                                    |
+| `hotkeys_timing`         | Median latency from synthetic key press to command dispatch (no window moves) is under 5 ms.                                                   |
+| `grid_switch`            | 3 windows on workspace 1 + 2 on workspace 2 across 20 switches keep exact frames with the opposite workspace hidden and live menu bar updates. |
+| `zoom_create`            | Zoom in, open 2 windows, zoom out matches `wm-sim` scenario 3 within 2 pt and captures `p4-zoom-before.png` / `p4-zoom-after.png`.             |
+| `grid_empty_cell`        | Moving up into `(0,-1)`, opening a window, moving down and back preserves the window and updates the unnamed menu bar label.                   |
+| `app_search_workspace`   | Picking a running TextEdit on workspace 1 via App Search while on workspace 2 switches SweetMX directly to workspace 1.                        |
+| `clipboard_paste_zoomed` | Pasting from Clipboard History while zoomed lands in the zoomed window without disturbing `viewRoot` or revealing hidden siblings.             |
+| `quit_zoomed_restore`    | Quitting SweetMX while zoomed on workspace 3 restores every window across all workspaces to its original frame.                                |
 
 `tile_three` uses TextEdit, which another window manager would also move. When
 AeroSpace runs, the check stops unless `WM_LIVE_USE_OTHER_MANAGER=1` lets it

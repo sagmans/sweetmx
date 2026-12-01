@@ -1,0 +1,17 @@
+# Workspace switching across numbered, letter, and unnamed cells.
+# Passes when repeated 1 <-> 2 switches preserve exact frames and hide opposite
+# workspaces, named letter jumps land on the configured cell, and empty cells
+# appear on arrival and disappear when left empty.
+create
+create
+create
+goto 2
+create
+create
+repeat 10 goto 1 ; goto 2
+goto 1
+goto W
+grid up
+create
+grid down
+grid up

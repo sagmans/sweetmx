@@ -1,0 +1,14 @@
+# External focus changes across workspaces and zoomed trees.
+# Passes when focusing a window on another workspace switches the active cell
+# without emitting a redundant focus effect, focusing a hidden sibling widens
+# zoom, and jumping out of an empty cell cleans that empty cell up.
+create
+create
+goto 2
+create
+create
+zoom in
+focused 1
+focused 3
+goto 0 -1
+focused 2

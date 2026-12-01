@@ -1,0 +1,18 @@
+# Zooming on workspace 3 while other workspaces hold hidden windows.
+# Passes when creating two windows while zoomed matches scenario 3 of P1 inside
+# workspace 3, hidden lists every window across all workspaces for restore, and
+# zoom out restores workspace 3 without revealing windows from other workspaces.
+create
+create
+goto 2
+create
+goto 3
+create
+create
+create
+focus left
+zoom in
+create
+create
+zoom out
+goto 1

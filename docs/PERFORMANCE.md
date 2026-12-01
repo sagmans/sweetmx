@@ -23,25 +23,26 @@ larger than a typical Mac has: 600 apps and a full clipboard history (50 clips,
 5 of them 64 KiB). It never reads your apps, your clipboard or your history.
 Fixture apps are written to a temporary folder and removed after the run.
 
-| Metric                       | Unit | What it measures                                                       |
-| ---------------------------- | ---- | ---------------------------------------------------------------------- |
-| `app_index_scan_ms`          | ms   | Full rescan of 600 app bundles on disk                                 |
-| `app_index_retained_kib`     | KiB  | Heap held by the app index loaded from its cache                       |
-| `app_search_typing_ms`       | ms   | Typing four queries (39 keystrokes): search and rows per keystroke     |
-| `app_empty_query_rows_ms`    | ms   | Alphabetical rows with recents first, on panel show                    |
-| `history_save_ms`            | ms   | Encode and write a full history                                        |
-| `history_load_ms`            | ms   | Read, decode and restore a full history                                |
-| `history_archive_kib`        | KiB  | Size of the history file on disk                                       |
-| `clip_search_typing_ms`      | ms   | Typing three queries (30 keystrokes): search and rows per keystroke    |
-| `clip_search_cold_ms`        | ms   | First clipboard search, which folds every clip                         |
-| `clip_search_retained_kib`   | KiB  | Heap held by the search cache after one search                         |
-| `startup_services_ms`        | ms   | Index cache, history load and first rows, as at launch                 |
-| `idle_clipboard_polls_per_s` | 1/s  | Clipboard checks per second with the panel hidden                      |
-| `idle_cpu_ms_per_s`          | ms/s | Process CPU per second while idle                                      |
-| `app_binary_kib`             | KiB  | Size of the release executable                                         |
-| `wm_reduce_layout_ms`        | ms   | One window manager step with 100 windows: `reduce`, then `layout`      |
-| `wm_tile_3_windows_ms`       | ms   | A command to the last real frame, 3 windows (`make benchmark-windows`) |
-| `wm_tile_10_windows_ms`      | ms   | The same with 10 windows                                               |
+| Metric                              | Unit | What it measures                                                                  |
+| ----------------------------------- | ---- | --------------------------------------------------------------------------------- |
+| `app_index_scan_ms`                 | ms   | Full rescan of 600 app bundles on disk                                            |
+| `app_index_retained_kib`            | KiB  | Heap held by the app index loaded from its cache                                  |
+| `app_search_typing_ms`              | ms   | Typing four queries (39 keystrokes): search and rows per keystroke                |
+| `app_empty_query_rows_ms`           | ms   | Alphabetical rows with recents first, on panel show                               |
+| `history_save_ms`                   | ms   | Encode and write a full history                                                   |
+| `history_load_ms`                   | ms   | Read, decode and restore a full history                                           |
+| `history_archive_kib`               | KiB  | Size of the history file on disk                                                  |
+| `clip_search_typing_ms`             | ms   | Typing three queries (30 keystrokes): search and rows per keystroke               |
+| `clip_search_cold_ms`               | ms   | First clipboard search, which folds every clip                                    |
+| `clip_search_retained_kib`          | KiB  | Heap held by the search cache after one search                                    |
+| `startup_services_ms`               | ms   | Index cache, history load and first rows, as at launch                            |
+| `idle_clipboard_polls_per_s`        | 1/s  | Clipboard checks per second with the panel hidden                                 |
+| `idle_cpu_ms_per_s`                 | ms/s | Process CPU per second while idle                                                 |
+| `app_binary_kib`                    | KiB  | Size of the release executable                                                    |
+| `wm_reduce_layout_ms`               | ms   | One window manager step with 100 windows: `reduce`, then `layout`                 |
+| `wm_tile_3_windows_ms`              | ms   | A command to the last real frame, 3 windows (`make benchmark-windows`)            |
+| `wm_tile_10_windows_ms`             | ms   | The same with 10 windows                                                          |
+| `wm_workspace_switch_10_windows_ms` | ms   | Workspace switch hiding 10 and showing 10 real windows (`make benchmark-windows`) |
 
 Each time metric is the median of 15 runs after 3 warm-up runs (7 and 1 for
 the slow scan and startup). The median ignores a run that the system paused.
@@ -66,15 +67,20 @@ The window manager step has a fixed 1 ms budget in the same way. Its value is
 the slowest of ten inputs, so one slow kind of input cannot hide behind the
 others. No real window is involved.
 
-The two window tiling metrics move real windows, so they need an unlocked
-screen and a terminal that may control this Mac. The `pre-push` hook has
-neither, so `make benchmark` does not measure them and does not fail because
+The three live window metrics (`wm_tile_3_windows_ms`, `wm_tile_10_windows_ms`,
+and `wm_workspace_switch_10_windows_ms`) move real windows, so they need an
+unlocked screen and a terminal that may control this Mac. The `pre-push` hook
+has neither, so `make benchmark` does not measure them and does not fail because
 they are absent. `make benchmark-windows` measures them and applies their
 limits; in that run, windows that cannot be reached are a failure, not a skip.
-Run it before a push that changes how windows are moved. Each metric has a
-fixed budget of 5.19 ms for each window plus 20 ms, from the window speed that
-the spike measured. Record them with
-`make benchmark-baseline METRICS=wm_tile_3_windows_ms,wm_tile_10_windows_ms WINDOWS=1`.
+Run it before a push that changes how windows are moved. Each metric has a fixed
+budget of 5.19 ms for each moved window plus 20 ms, from the window speed that
+the spike measured (20 moved windows for the 10-per-side workspace switch).
+Record them with:
+
+```bash
+make benchmark-baseline METRICS=wm_tile_3_windows_ms,wm_tile_10_windows_ms,wm_workspace_switch_10_windows_ms WINDOWS=1
+```
 
 The baseline file also records the Mac it was made on. Time limits hold only
 on similar hardware. If the gate fails on another Mac, compare the hosts first.

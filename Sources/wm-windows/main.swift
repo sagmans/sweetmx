@@ -11,7 +11,7 @@ import AppKit
 private struct Invocation {
     static let toolName = "wm-windows"
     static let usage = "usage: \(toolName) [--count <1-\(Limit.windows)>] [--fixed <0-\(Limit.windows)>] [--min-width <points>] "
-        + "[--save-dialog <seconds>] [--record-keys <path>] [--lifetime <seconds>]"
+        + "[--save-dialog <seconds>] [--record-keys <path>] [--editable] [--lifetime <seconds>]"
 
     enum Limit {
         /// More windows than any check opens; it only stops a typing mistake from filling the screen.
@@ -34,6 +34,9 @@ private struct Invocation {
     /// When set, focuses the first window and logs every local key-down received to this file so
     /// a live check can prove that keys reach apps when the window manager is off.
     var recordKeysPath: String?
+    /// When set, runs as a regular app whose resizable windows host editable text views with an
+    /// Edit menu so live checks can paste clips into a specific zoomed window.
+    var editable = false
     /// The process ends by itself after this long, so a check that fails half way cannot leave
     /// windows on the screen for good.
     var lifetime = 300.0
@@ -43,31 +46,39 @@ private struct Invocation {
         var invocation = Invocation()
         var rest = arguments[...]
         while let flag = rest.popFirst() {
-            guard let value = rest.popFirst() else { return nil }
-            switch flag {
-            case "--count":
-                guard let count = Int(value), (1 ... Limit.windows).contains(count) else { return nil }
-                invocation.count = count
-            case "--fixed":
-                guard let fixed = Int(value), (0 ... Limit.windows).contains(fixed) else { return nil }
-                invocation.fixed = fixed
-            case "--min-width":
-                guard let width = Double(value), Limit.minimumWidth.contains(width) else { return nil }
-                invocation.minimumWidth = width
-            case "--save-dialog":
-                guard let seconds = Double(value), Limit.dialogDelay.contains(seconds) else { return nil }
-                invocation.saveDialogDelay = seconds
-            case "--record-keys":
-                guard !value.isEmpty else { return nil }
-                invocation.recordKeysPath = value
-            case "--lifetime":
-                guard let seconds = Double(value), Limit.lifetime.contains(seconds) else { return nil }
-                invocation.lifetime = seconds
-            default:
-                return nil
+            if flag == "--editable" {
+                invocation.editable = true
+                continue
             }
+            guard let value = rest.popFirst(), invocation.applyOption(flag, value: value) else { return nil }
         }
         return invocation
+    }
+
+    private mutating func applyOption(_ flag: String, value: String) -> Bool {
+        switch flag {
+        case "--count":
+            guard let count = Int(value), (1 ... Limit.windows).contains(count) else { return false }
+            self.count = count
+        case "--fixed":
+            guard let fixed = Int(value), (0 ... Limit.windows).contains(fixed) else { return false }
+            self.fixed = fixed
+        case "--min-width":
+            guard let width = Double(value), Limit.minimumWidth.contains(width) else { return false }
+            minimumWidth = width
+        case "--save-dialog":
+            guard let seconds = Double(value), Limit.dialogDelay.contains(seconds) else { return false }
+            saveDialogDelay = seconds
+        case "--record-keys":
+            guard !value.isEmpty else { return false }
+            recordKeysPath = value
+        case "--lifetime":
+            guard let seconds = Double(value), Limit.lifetime.contains(seconds) else { return false }
+            lifetime = seconds
+        default:
+            return false
+        }
+        return true
     }
 }
 
@@ -95,28 +106,39 @@ private final class WindowHost: NSObject, NSApplicationDelegate {
     private var windows: [NSWindow] = []
     private lazy var savePanel = NSSavePanel()
     private var keyMonitor: Any?
+    private var openSignal: DispatchSourceSignal?
+    private var nextResizableIndex = 0
 
     init(invocation: Invocation) {
         self.invocation = invocation
     }
 
     func applicationDidFinishLaunching(_: Notification) {
+        if invocation.editable {
+            installEditMenu()
+        }
         for index in 0 ..< invocation.count {
             // The window with a smallest width opens at that width: a window below its own
             // limit grows at the first resize, and no check could then get its first frame back.
             let limited = index == 0 ? invocation.minimumWidth : nil
             let size = NSSize(width: max(Design.size.width, limited ?? 0), height: Design.size.height)
-            let window = open(index: index, title: Design.titlePrefix, size: size, style: [.titled, .closable, .resizable, .miniaturizable])
+            let window = open(index: index, title: Design.titlePrefix, size: size, style: [.titled, .closable, .resizable, .miniaturizable], editable: invocation.editable)
             if let width = limited {
                 window.contentMinSize = NSSize(width: width, height: Design.fixedSize.height)
             }
+            nextResizableIndex += 1
         }
         for index in 0 ..< invocation.fixed {
-            _ = open(index: invocation.count + index, title: Design.fixedTitlePrefix, size: Design.fixedSize, style: [.titled, .closable])
+            _ = open(index: invocation.count + index, title: Design.fixedTitlePrefix, size: Design.fixedSize, style: [.titled, .closable], editable: false)
         }
         if let logPath = invocation.recordKeysPath {
             installKeyRecorder(atPath: logPath)
+        } else if invocation.editable {
+            NSApp.setActivationPolicy(.regular)
+            NSApp.activate()
+            windows.first?.makeKeyAndOrderFront(nil)
         }
+        installOpenWindowSignal()
         FileHandle.standardOutput.write(Data("\(Design.readyPrefix)\(ProcessInfo.processInfo.processIdentifier)\n".utf8))
         Timer.scheduledTimer(withTimeInterval: invocation.lifetime, repeats: false) { _ in exit(EXIT_SUCCESS) }
         if let delay = invocation.saveDialogDelay {
@@ -124,6 +146,46 @@ private final class WindowHost: NSObject, NSApplicationDelegate {
                 MainActor.assumeIsolated { self?.openSaveDialog() }
             }
         }
+    }
+
+    /// Opens one additional resizable window on SIGUSR1 so live checks can create windows while
+    /// zoomed or inside an empty workspace cell without launching a new unscoped process.
+    private func installOpenWindowSignal() {
+        signal(SIGUSR1, SIG_IGN)
+        let source = DispatchSource.makeSignalSource(signal: SIGUSR1, queue: .main)
+        source.setEventHandler { [weak self] in
+            MainActor.assumeIsolated { self?.openAdditionalWindow() }
+        }
+        source.resume()
+        openSignal = source
+    }
+
+    private func openAdditionalWindow() {
+        guard windows.count < Invocation.Limit.windows else { return }
+        let index = nextResizableIndex
+        nextResizableIndex += 1
+        let window = open(
+            index: index,
+            title: Design.titlePrefix,
+            size: Design.size,
+            style: [.titled, .closable, .resizable, .miniaturizable],
+            editable: invocation.editable
+        )
+        if invocation.editable {
+            window.makeKeyAndOrderFront(nil)
+        }
+    }
+
+    /// Standard Edit menu so Cmd+V routes to the active `NSTextView` during clipboard paste checks.
+    private func installEditMenu() {
+        let mainMenu = NSMenu()
+        let editContainer = NSMenuItem()
+        let editMenu = NSMenu(title: "Edit")
+        editMenu.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        editMenu.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        editContainer.submenu = editMenu
+        mainMenu.addItem(editContainer)
+        NSApp.mainMenu = mainMenu
     }
 
     private func installKeyRecorder(atPath path: String) {
@@ -150,7 +212,7 @@ private final class WindowHost: NSObject, NSApplicationDelegate {
         savePanel.orderFrontRegardless()
     }
 
-    private func open(index: Int, title: String, size: NSSize, style: NSWindow.StyleMask) -> NSWindow {
+    private func open(index: Int, title: String, size: NSSize, style: NSWindow.StyleMask, editable: Bool) -> NSWindow {
         let offset = CGFloat(index) * Design.cascade
         let origin = NSPoint(x: Design.origin.x + offset, y: Design.origin.y + offset)
         let window = NSWindow(contentRect: NSRect(origin: origin, size: size), styleMask: style, backing: .buffered, defer: false)
@@ -158,11 +220,20 @@ private final class WindowHost: NSObject, NSApplicationDelegate {
         // The host keeps each window in `windows`; AppKit must not free one a second time on close.
         window.isReleasedWhenClosed = false
         window.backgroundColor = Design.colors[index % Design.colors.count]
-        let label = NSTextField(labelWithString: "\(index + 1)")
-        label.font = .boldSystemFont(ofSize: Design.labelSize)
-        label.textColor = .white
-        label.translatesAutoresizingMaskIntoConstraints = false
-        if let content = window.contentView {
+        if editable {
+            let textView = NSTextView(frame: NSRect(origin: .zero, size: size))
+            textView.isEditable = true
+            textView.isSelectable = true
+            textView.isRichText = false
+            textView.autoresizingMask = [.width, .height]
+            window.contentView = textView
+            window.initialFirstResponder = textView
+            window.makeFirstResponder(textView)
+        } else if let content = window.contentView {
+            let label = NSTextField(labelWithString: "\(index + 1)")
+            label.font = .boldSystemFont(ofSize: Design.labelSize)
+            label.textColor = .white
+            label.translatesAutoresizingMaskIntoConstraints = false
             content.addSubview(label)
             NSLayoutConstraint.activate([
                 label.centerXAnchor.constraint(equalTo: content.centerXAnchor),

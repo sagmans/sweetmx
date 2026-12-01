@@ -1,0 +1,97 @@
+> create
+grid 0,0 workspaces 1 zoom 0
+tree @1*
+frame 1 0 0 1920 1080
+hidden -
+effects 2
+  frame 1 0 0 1920 1080
+  focus 1
+
+> create
+grid 0,0 workspaces 1 zoom 0
+tree @h(1 2*)
+frame 1 0 0 960 1080
+frame 2 960 0 960 1080
+hidden -
+effects 3
+  frame 1 0 0 960 1080
+  frame 2 960 0 960 1080
+  focus 2
+
+> goto 2
+grid 1,0 workspaces 2 zoom 0
+tree -
+hidden 1 2
+effects 2
+  hide 1
+  hide 2
+
+> create
+grid 1,0 workspaces 2 zoom 0
+tree @3*
+frame 3 0 0 1920 1080
+hidden 1 2
+effects 2
+  frame 3 0 0 1920 1080
+  focus 3
+
+> create
+grid 1,0 workspaces 2 zoom 0
+tree @h(3 4*)
+frame 3 0 0 960 1080
+frame 4 960 0 960 1080
+hidden 1 2
+effects 3
+  frame 3 0 0 960 1080
+  frame 4 960 0 960 1080
+  focus 4
+
+> zoom in
+grid 1,0 workspaces 2 zoom 1
+tree h(3 @4*)
+frame 4 0 0 1920 1080
+hidden 1 2 3
+effects 2
+  hide 3
+  frame 4 0 0 1920 1080
+
+> focused 1
+grid 0,0 workspaces 2 zoom 0
+tree @h(1* 2)
+frame 1 0 0 960 1080
+frame 2 960 0 960 1080
+hidden 3 4
+effects 3
+  hide 4
+  frame 1 0 0 960 1080
+  frame 2 960 0 960 1080
+
+> focused 3
+grid 1,0 workspaces 2 zoom 0
+tree @h(3* 4)
+frame 3 0 0 960 1080
+frame 4 960 0 960 1080
+hidden 1 2
+effects 4
+  hide 1
+  hide 2
+  frame 3 0 0 960 1080
+  frame 4 960 0 960 1080
+
+> goto 0 -1
+grid 0,-1 workspaces 3 zoom 0
+tree -
+hidden 1 2 3 4
+effects 2
+  hide 3
+  hide 4
+
+> focused 2
+grid 0,0 workspaces 2 zoom 0
+tree @h(1 2*)
+frame 1 0 0 960 1080
+frame 2 960 0 960 1080
+hidden 3 4
+effects 2
+  frame 1 0 0 960 1080
+  frame 2 960 0 960 1080

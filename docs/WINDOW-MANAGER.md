@@ -4,6 +4,27 @@ SweetMX includes a tiling window manager that sits beside app search and
 clipboard history. It is off by default; turn it on from the SweetMX menu bar
 menu.
 
+## Menu bar indicator, focus follow, and launcher integration
+
+When **Window Manager** is turned on:
+
+- **Menu bar indicator:** SweetMX shows the active workspace directly beside its
+  menu bar icon—its configured name (`1`–`10`, `W`, …) or `(x,y)` for unnamed
+  grid cells—and appends `z<depth>` when zoomed (`1 z2`, `(0,-1) z1`). Turning
+  the window manager off restores the icon-only menu bar item.
+- **Dropdown status:** The SweetMX menu displays the full status line, such as
+  `Workspace: 1 (0,0)` or `Workspace: 1 (0,0) z2`.
+- **Follow the focus:** Activating a managed window on another workspace (via
+  `Cmd+Tab`, the Dock, or an app activation) switches SweetMX to that workspace.
+- **App Search & Clipboard History:** Picking an already-running app in App
+  Search switches directly to the workspace holding its managed window; newly
+  launched apps join the current workspace. Pasting a clip from Clipboard
+  History while zoomed lands in the zoomed window without disturbing zoom state
+  or revealing hidden siblings.
+- **Safe restore:** Turning the window manager off, quitting SweetMX, `SIGTERM`,
+  or crash rescue restores every managed window across all workspaces and zoomed
+  views back onto screen.
+
 ## Configuration file
 
 SweetMX reads its window manager configuration from:

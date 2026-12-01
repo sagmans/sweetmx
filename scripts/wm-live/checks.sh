@@ -240,6 +240,30 @@ readonly LAUNCHER_SLACK_MS=5
 readonly TEXTEDIT=TextEdit
 readonly OTHER_MANAGER=AeroSpace
 readonly EVIDENCE_NAME=p2-tile-three.png
+readonly ZOOM_BEFORE_EVIDENCE=p4-zoom-before.png
+readonly ZOOM_AFTER_EVIDENCE=p4-zoom-after.png
+readonly GRID_SWITCH_PAIRS=10
+readonly CLIPBOARD_CAPTURE_SECONDS=1
+
+# ensure_textedit_aerospace: fails closed if AeroSpace is active unless opted in,
+# returning 0 with `other_manager=1` when floating TextEdit windows is permitted.
+other_manager=''
+ensure_textedit_aerospace() {
+	other_manager=''
+	if pgrep -x "$OTHER_MANAGER" >/dev/null && aerospace list-windows --all >/dev/null 2>&1; then
+		[[ "${WM_LIVE_USE_OTHER_MANAGER:-}" == 1 ]] ||
+			fail "$OTHER_MANAGER is running and would also move $TEXTEDIT's windows; set WM_LIVE_USE_OTHER_MANAGER=1 to let this check float those windows there" || return 1
+		other_manager=1
+	fi
+}
+
+float_in_aerospace() {
+	local pid=$1 window
+	[[ -n "$other_manager" ]] || return 0
+	for window in $(probe frames "$pid" | jq '.[].id'); do
+		aerospace layout floating --window-id "$window" >/dev/null || fail "$OTHER_MANAGER did not let go of window $window" || return 1
+	done
+}
 
 # start_textedit <expected_windows> <file...>: starts a fresh TextEdit copy
 # with the given files and waits for its windows. Sets `textedit_pid`.
@@ -264,24 +288,16 @@ start_textedit() {
 # windows too. The check tells that one to leave these three windows alone,
 # and only when it is allowed to: nothing else of that manager changes.
 check_tile_three() {
-	local pid file files=() window other_manager=''
+	local pid file files=()
 	# A manager that is switched off answers no command and moves no window.
-	if pgrep -x "$OTHER_MANAGER" >/dev/null && aerospace list-windows --all >/dev/null 2>&1; then
-		[[ "${WM_LIVE_USE_OTHER_MANAGER:-}" == 1 ]] ||
-			fail "$OTHER_MANAGER is running and would also move $TEXTEDIT's windows; set WM_LIVE_USE_OTHER_MANAGER=1 to let this check make its three windows float there" || return 1
-		other_manager=1
-	fi
+	ensure_textedit_aerospace || return 1
 	for file in one two three; do
 		printf 'SweetMX live check: %s\n' "$file" >"$scratch/$file.txt"
 		files+=("$scratch/$file.txt")
 	done
 	start_textedit 3 "${files[@]}" || return 1
 	pid=$textedit_pid
-	if [[ -n "$other_manager" ]]; then
-		for window in $(probe frames "$pid" | jq '.[].id'); do
-			aerospace layout floating --window-id "$window" >/dev/null || fail "$OTHER_MANAGER did not let go of window $window" || return 1
-		done
-	fi
+	float_in_aerospace "$pid" || return 1
 	wait_for "$START_SECONDS" frames_rest "$pid" || fail "the $TEXTEDIT windows did not come to rest" || return 1
 
 	start_app && tile "$pid" || return 1
@@ -683,4 +699,267 @@ check_hotkeys_timing() {
 	printf 'hotkey dispatch median: %s ms (limit: %s ms, n=%s)\n' "$median" "$HOTKEY_LATENCY_LIMIT_MS" "$HOTKEY_TIMING_SAMPLES"
 	jq -en --argjson median "$median" --argjson limit "$HOTKEY_LATENCY_LIMIT_MS" '$median >= 0 and $median < $limit' >/dev/null ||
 		fail "median hotkey dispatch latency $median ms exceeded $HOTKEY_LATENCY_LIMIT_MS ms" || return 1
+}
+
+# windows_hidden <pid> <window_id>...: verifies none of the listed windows has
+# at least VISIBLE_POINTS inside the tiling area (all are parked at the corner).
+windows_hidden() {
+	local pid=$1 real ids_json
+	shift
+	real=$(probe frames "$pid") || return 1
+	ids_json=$(printf '%s\n' "$@" | jq -s '.')
+	jq -e --argjson ids "$ids_json" --argjson need "$VISIBLE_POINTS" --slurpfile state "$scratch/screen.json" '
+		$state[0] as $screen
+		| all($ids[]; . as $id
+			| [$real[] | select(.id == $id)] as $seen
+			| ($seen | length) == 0
+			or ($seen[0].x + $need > $screen.x + $screen.width
+				or $seen[0].y + $need > $screen.y + $screen.height
+				or $seen[0].x + $seen[0].width < $screen.x + $need
+				or $seen[0].y + $seen[0].height < $screen.y + $need))
+	' --argjson real "$real" <<<'null' >/dev/null
+}
+
+# frames_match_subset <expected_frames_json> <pid>: verifies every window in
+# expected_frames_json still occupies that frame within FRAME_TOLERANCE.
+frames_match_subset() {
+	local expected=$1 pid=$2 real
+	real=$(probe frames "$pid") || return 1
+	jq -en --argjson expected "$expected" --argjson real "$real" --argjson tolerance "$FRAME_TOLERANCE" '
+		($expected | length) > 0
+		and all($expected[]; . as $want
+			| [$real[] | select(.id == $want.id)] as $seen
+			| ($seen | length) == 1
+			and ([$want.x - $seen[0].x, $want.y - $seen[0].y,
+				$want.width - $seen[0].width, $want.height - $seen[0].height]
+				| map(fabs) | max) <= $tolerance)
+	' >/dev/null
+}
+
+# open_helper_window <pid> <expected_total>: signals wm-windows to open one new
+# window and waits until SweetMX manages `expected_total` windows.
+open_helper_window() {
+	local pid=$1 expected_total=$2
+	kill -USR1 "$pid" || return 1
+	wait_for "$START_SECONDS" eval "query && [[ \$(jq '.windows | length' '$scratch/query.json') -eq $expected_total ]]" ||
+		fail "helper did not reach $expected_total managed windows"
+}
+
+# P4 Live 1: 3 windows on workspace 1 + 2 on workspace 2 across 20 switches.
+check_grid_switch() {
+	local ws1_frames ws2_frames i
+	local -a ws1_ids=() ws2_ids=()
+	start_windows --count 3 || return 1
+	start_app && tile "$window_pid" || return 1
+	[[ $(tiled_count) -eq 3 ]] || fail "expected 3 tiled windows on workspace 1, saw $(tiled_count)" || return 1
+	wait_for "$REACTION_SECONDS" frames_match "$window_pid" || fail 'workspace 1 initial frames did not match model' || return 1
+	fills_screen || fail 'workspace 1 windows do not fill the screen' || return 1
+	jq -e '.menuBarTitle == "1" and .menuWorkspaceLine == "Workspace: 1 (0,0)"' "$scratch/query.json" >/dev/null ||
+		fail "unexpected workspace 1 indicator: $(jq -c '{menuBarTitle, menuWorkspaceLine}' "$scratch/query.json")" || return 1
+	ws1_frames=$(probe frames "$window_pid") || return 1
+	while IFS= read -r id; do ws1_ids+=("$id"); done < <(jq -r '.[].id' <<<"$ws1_frames")
+
+	ctl 'do' goto 2 >"$scratch/query.json" || return 1
+	jq -e '.menuBarTitle == "2" and .menuWorkspaceLine == "Workspace: 2 (1,0)"' "$scratch/query.json" >/dev/null ||
+		fail "unexpected workspace 2 indicator: $(jq -c '{menuBarTitle, menuWorkspaceLine}' "$scratch/query.json")" || return 1
+	open_helper_window "$window_pid" 4 || return 1
+	open_helper_window "$window_pid" 5 || return 1
+	wait_for "$REACTION_SECONDS" eval "query && [[ \$(tiled_count) -eq 2 ]] && fills_screen && frames_match $window_pid" ||
+		fail 'workspace 2 did not tile 2 windows' || return 1
+	while IFS= read -r id; do ws2_ids+=("$id"); done < <(jq -r '.windows[] | select(.frame) | .id' "$scratch/query.json")
+	ws2_frames=$(probe frames "$window_pid" | jq --argjson ids "$(printf '%s\n' "${ws2_ids[@]}" | jq -s '.')" '[.[] | select(.id as $id | $ids | index($id))]')
+
+	# 20 workspace switches (10 round trips: 1 -> 2).
+	for i in $(seq "$GRID_SWITCH_PAIRS"); do
+		ctl 'do' goto 1 >"$scratch/query.json" || fail "switch to workspace 1 failed on pair $i" || return 1
+		[[ $(tiled_count) -eq 3 ]] || fail "workspace 1 had $(tiled_count) tiled windows on pair $i" || return 1
+		ctl 'do' goto 2 >"$scratch/query.json" || fail "switch to workspace 2 failed on pair $i" || return 1
+		[[ $(tiled_count) -eq 2 ]] || fail "workspace 2 had $(tiled_count) tiled windows on pair $i" || return 1
+	done
+
+	wait_for "$REACTION_SECONDS" frames_match "$window_pid" || fail 'workspace 2 frames drifted after 20 switches' || return 1
+	frames_match_subset "$ws2_frames" "$window_pid" || fail 'workspace 2 windows did not keep their frames' || return 1
+	windows_hidden "$window_pid" "${ws1_ids[@]}" || fail 'a workspace 1 window remained visible on workspace 2' || return 1
+	jq -e '.menuBarTitle == "2" and .menuWorkspaceLine == "Workspace: 2 (1,0)"' "$scratch/query.json" >/dev/null ||
+		fail 'menu bar indicator did not stay on workspace 2' || return 1
+
+	ctl 'do' goto 1 >"$scratch/query.json" || return 1
+	wait_for "$REACTION_SECONDS" frames_match "$window_pid" || fail 'workspace 1 frames drifted after returning' || return 1
+	frames_match_subset "$ws1_frames" "$window_pid" || fail 'workspace 1 windows did not keep their frames' || return 1
+	windows_hidden "$window_pid" "${ws2_ids[@]}" || fail 'a workspace 2 window remained visible on workspace 1' || return 1
+	jq -e '.menuBarTitle == "1" and .menuWorkspaceLine == "Workspace: 1 (0,0)"' "$scratch/query.json" >/dev/null ||
+		fail 'menu bar indicator did not return to workspace 1' || return 1
+}
+
+# P4 Live 2: zoom in, open 2 windows, zoom out -> real frames match P1 scenario 3.
+check_zoom_create() {
+	local screen_line sim_frames real_frames
+	start_windows --count 3 || return 1
+	start_app && tile "$window_pid" || return 1
+	ctl 'do' focus left >"$scratch/query.json" || return 1
+	wait_for "$REACTION_SECONDS" frames_match "$window_pid" || fail 'initial 3-window layout did not match model' || return 1
+	fills_screen || fail 'initial 3 windows do not fill screen' || return 1
+	mkdir -p "$evidence"
+	screencapture -x "$evidence/$ZOOM_BEFORE_EVIDENCE" || fail 'cannot capture zoom-before screenshot' || return 1
+	printf 'screenshot: %s\n' "$evidence/$ZOOM_BEFORE_EVIDENCE"
+
+	ctl 'do' zoom in >"$scratch/query.json" || return 1
+	[[ $(tiled_count) -eq 1 ]] || fail "zoom in left $(tiled_count) windows visible" || return 1
+	wait_for "$REACTION_SECONDS" frames_match "$window_pid" || fail 'zoomed window did not fill screen' || return 1
+	jq -e '.workspace.zoomDepth == 1 and .menuBarTitle == "1 z1" and .menuWorkspaceLine == "Workspace: 1 (0,0) z1"' "$scratch/query.json" >/dev/null ||
+		fail "unexpected zoom indicator: $(jq -c '{workspace, menuBarTitle, menuWorkspaceLine}' "$scratch/query.json")" || return 1
+	screencapture -x "$evidence/$ZOOM_AFTER_EVIDENCE" || fail 'cannot capture zoom-after screenshot' || return 1
+	printf 'screenshot: %s\n' "$evidence/$ZOOM_AFTER_EVIDENCE"
+
+	open_helper_window "$window_pid" 4 || return 1
+	open_helper_window "$window_pid" 5 || return 1
+	wait_for "$REACTION_SECONDS" eval "query && [[ \$(tiled_count) -eq 3 ]] && jq -e '.workspace.zoomDepth == 1' '$scratch/query.json' >/dev/null" ||
+		fail 'opening 2 windows while zoomed did not stay at zoom depth 1 with 3 visible windows' || return 1
+
+	ctl 'do' zoom out >"$scratch/query.json" || return 1
+	wait_for "$REACTION_SECONDS" eval "query && [[ \$(tiled_count) -eq 5 ]] && fills_screen && frames_match $window_pid" ||
+		fail 'zoom out did not restore all 5 windows matching model frames' || return 1
+	jq -e '.workspace.zoomDepth == 0 and .menuBarTitle == "1"' "$scratch/query.json" >/dev/null ||
+		fail 'zoom indicator did not clear after zoom out' || return 1
+
+	# Compare real WindowServer frames against `wm-sim` running P1 scenario 3 on this screen rect.
+	screen_line=$(jq -r '"\(.screen.x) \(.screen.y) \(.screen.width) \(.screen.height)"' "$scratch/query.json")
+	cat >"$scratch/p4-zoom.scn" <<EOF
+screen $screen_line
+create
+create
+create
+focus left
+zoom in
+create
+create
+zoom out
+EOF
+	sim_frames=$("$bin_dir/wm-sim" "$scratch/p4-zoom.scn" | awk '/^> zoom out$/{p=1; next} p && /^frame /{print $3,$4,$5,$6}' |
+		jq -Rs '[split("\n")[] | select(length > 0) | split(" ") | map(tonumber) | {x: .[0], y: .[1], width: .[2], height: .[3]}] | sort_by(.x, .y)')
+	real_frames=$(probe frames "$window_pid" | jq 'map({x, y, width, height}) | sort_by(.x, .y)')
+	jq -en --argjson sim "$sim_frames" --argjson real "$real_frames" --argjson tolerance "$FRAME_TOLERANCE" '
+		($sim | length) == 5 and ($real | length) == 5
+		and all(range(5); . as $i
+			| ([$sim[$i].x - $real[$i].x, $sim[$i].y - $real[$i].y,
+				$sim[$i].width - $real[$i].width, $sim[$i].height - $real[$i].height]
+				| map(fabs) | max) <= $tolerance)
+	' >/dev/null || fail "real frames after zoom out differed from wm-sim scenario 3: sim=$sim_frames real=$real_frames" || return 1
+}
+
+# P4 Live 3: grid move up into an empty cell, open a window, move down, move up -> window stays.
+check_grid_empty_cell() {
+	local new_id
+	start_windows --count 2 || return 1
+	start_app && tile "$window_pid" || return 1
+	ctl 'do' grid up >"$scratch/query.json" || return 1
+	jq -e '.workspace.x == 0 and .workspace.y == -1 and .workspace.name == null and .menuBarTitle == "(0,-1)" and .menuWorkspaceLine == "Workspace: (0,-1)"' "$scratch/query.json" >/dev/null ||
+		fail "unexpected unnamed cell state: $(jq -c '{workspace, menuBarTitle, menuWorkspaceLine}' "$scratch/query.json")" || return 1
+	[[ $(tiled_count) -eq 0 ]] || fail 'empty cell should have 0 tiled windows' || return 1
+
+	open_helper_window "$window_pid" 3 || return 1
+	wait_for "$REACTION_SECONDS" eval "query && [[ \$(tiled_count) -eq 1 ]] && fills_screen && frames_match $window_pid" ||
+		fail 'window opened in empty cell did not fill screen' || return 1
+	new_id=$(jq -r '.windows[] | select(.frame) | .id' "$scratch/query.json")
+
+	ctl 'do' grid down >"$scratch/query.json" || return 1
+	[[ $(tiled_count) -eq 2 ]] || fail 'moving back down did not restore 2 windows on (0,0)' || return 1
+	windows_hidden "$window_pid" "$new_id" || fail 'window in (0,-1) stayed visible on (0,0)' || return 1
+
+	ctl 'do' grid up >"$scratch/query.json" || return 1
+	wait_for "$REACTION_SECONDS" eval "query && [[ \$(tiled_count) -eq 1 ]] && fills_screen && frames_match $window_pid" ||
+		fail 'returning to (0,-1) did not restore the window' || return 1
+	jq -e --argjson id "$new_id" '[.windows[] | select(.frame) | .id] == [$id]' "$scratch/query.json" >/dev/null ||
+		fail 'different window appeared in (0,-1)' || return 1
+}
+
+# P4 Live 4: picking a running app on another workspace in App Search switches to its workspace.
+check_app_search_workspace() {
+	local pid
+	ensure_textedit_aerospace || return 1
+	printf 'SweetMX P4 app search check\n' >"$scratch/app-search.txt"
+	start_textedit 1 "$scratch/app-search.txt" || return 1
+	pid=$textedit_pid
+	force_kill_pids+=("$pid")
+	float_in_aerospace "$pid" || return 1
+	wait_for "$START_SECONDS" frames_rest "$pid" || fail "the $TEXTEDIT window did not come to rest" || return 1
+
+	start_app && tile "$pid" || return 1
+	jq -e '.launcherShortcuts.application == "Cmd+Space"' "$scratch/query.json" >/dev/null ||
+		fail "development build does not own Cmd+Space: $(jq -c '.launcherShortcuts' "$scratch/query.json")" || return 1
+	[[ $(tiled_count) -eq 1 ]] || fail "expected 1 tiled $TEXTEDIT window on workspace 1" || return 1
+
+	ctl 'do' goto 2 >"$scratch/query.json" || return 1
+	[[ $(tiled_count) -eq 0 ]] || fail "$TEXTEDIT remained tiled after switching to workspace 2" || return 1
+
+	probe key "$VK_SPACE" 'cmd' >/dev/null || return 1
+	wait_for "$REACTION_SECONDS" probe has-panel "$app_pid" || fail 'Cmd+Space did not open App Search' || return 1
+	probe type "$TEXTEDIT" || return 1
+	sleep "$REST_SECONDS"
+	probe key "$VK_RETURN" 'none' >/dev/null || return 1
+
+	wait_for "$START_SECONDS" eval "query && jq -e '.workspace.name == \"1\" and ([.windows[] | select(.frame)] | length == 1)' '$scratch/query.json' >/dev/null && frames_match $pid" ||
+		fail "picking running $TEXTEDIT in App Search did not switch back to workspace 1" || return 1
+}
+
+# P4 Live 5: pasting a clip from Clipboard History while zoomed lands in the zoomed window.
+check_clipboard_paste_zoomed() {
+	local zoomed_id marker sibling
+	local -a siblings=()
+	start_windows --count 3 --editable || return 1
+	start_app && tile "$window_pid" || return 1
+	jq -e '.launcherShortcuts.clipboard == "Opt+Space"' "$scratch/query.json" >/dev/null ||
+		fail "development build does not own Opt+Space: $(jq -c '.launcherShortcuts' "$scratch/query.json")" || return 1
+
+	ctl 'do' focus left >"$scratch/query.json" || return 1
+	ctl 'do' zoom in >"$scratch/query.json" || return 1
+	[[ $(tiled_count) -eq 1 ]] || fail 'zoom in did not leave 1 visible window' || return 1
+	zoomed_id=$(jq -r '.windows[] | select(.frame) | .id' "$scratch/query.json")
+	while IFS= read -r sibling; do siblings+=("$sibling"); done < <(jq -r '.windows[] | select(.frame == null) | .id' "$scratch/query.json")
+
+	marker="sweetmx-p4-zoom-paste-$$"
+	printf '%s' "$marker" | pbcopy
+	sleep "$CLIPBOARD_CAPTURE_SECONDS"
+
+	probe key "$VK_SPACE" 'opt' >/dev/null || return 1
+	wait_for "$REACTION_SECONDS" probe has-panel "$app_pid" || fail 'Opt+Space did not open Clipboard History while zoomed' || return 1
+	sleep "$REST_SECONDS"
+	probe key "$VK_RETURN" 'none' >/dev/null || return 1
+
+	wait_for "$START_SECONDS" eval "[[ \$(probe ax-text $window_pid $zoomed_id) == *'$marker'* ]]" ||
+		fail 'pasted clip did not land in the zoomed window (verify paste permission for the debug build)' || return 1
+	for sibling in "${siblings[@]}"; do
+		[[ -z "$(probe ax-text "$window_pid" "$sibling")" ]] || fail "hidden sibling $sibling unexpectedly received pasted text" || return 1
+	done
+	query || return 1
+	jq -e '.workspace.zoomDepth == 1 and .menuBarTitle == "1 z1"' "$scratch/query.json" >/dev/null ||
+		fail 'clipboard paste disturbed zoom state' || return 1
+	windows_hidden "$window_pid" "${siblings[@]}" || fail 'clipboard paste revealed hidden siblings' || return 1
+}
+
+# P4 Live 6: quitting SweetMX while zoomed on workspace 3 restores every window across all workspaces.
+check_quit_zoomed_restore() {
+	local original
+	start_windows --count 6 || return 1
+	original=$(probe frames "$window_pid") || return 1
+	start_app && tile "$window_pid" || return 1
+	[[ $(tiled_count) -eq 6 ]] || fail "expected 6 tiled windows, saw $(tiled_count)" || return 1
+
+	ctl 'do' send 2 >/dev/null || return 1
+	ctl 'do' send 2 >/dev/null || return 1
+	ctl 'do' send 3 >/dev/null || return 1
+	ctl 'do' send 3 >/dev/null || return 1
+	ctl 'do' send 3 >/dev/null || return 1
+	ctl 'do' goto 3 >"$scratch/query.json" || return 1
+	[[ $(tiled_count) -eq 3 ]] || fail "expected 3 windows on workspace 3, saw $(tiled_count)" || return 1
+	ctl 'do' zoom in >"$scratch/query.json" || return 1
+	[[ $(tiled_count) -eq 1 ]] || fail 'zoom in on workspace 3 did not leave 1 visible window' || return 1
+	jq -e '.workspace.name == "3" and .workspace.zoomDepth == 1 and .menuBarTitle == "3 z1" and (.workspaces | length == 3)' "$scratch/query.json" >/dev/null ||
+		fail "unexpected multi-workspace zoomed state: $(jq -c '{workspace, menuBarTitle, workspaces}' "$scratch/query.json")" || return 1
+	! all_on_screen "$window_pid" || fail 'expected hidden windows across workspaces before quitting' || return 1
+
+	kill -TERM "$app_pid"
+	wait_for "$START_SECONDS" eval "! kill -0 $app_pid 2>/dev/null" || fail 'SweetMX did not quit on SIGTERM' || return 1
+	all_on_screen "$window_pid" || fail 'at least one window remained hidden after quitting while zoomed on workspace 3' || return 1
+	frames_are "$original" "$window_pid" || fail 'quitting while zoomed did not restore every window to its original frame' || return 1
 }

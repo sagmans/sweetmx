@@ -100,6 +100,7 @@ final class PerformanceGateTests: XCTestCase {
         let timesWindows = environment[Environment.windows] == Environment.on
         if timesWindows {
             try measureWindowTiling()
+            try measureWorkspaceSwitch()
         }
         try writeResults(to: environment[Environment.results].map(URL.init(fileURLWithPath:)) ?? Self.defaultResultsURL)
 
@@ -327,9 +328,66 @@ final class PerformanceGateTests: XCTestCase {
         }
     }
 
+    /// Measures a full workspace switch hiding 10 real windows on workspace 1 and showing 10 real
+    /// windows on workspace 2, verifying every incoming window lands in its model frame.
+    private func measureWorkspaceSwitch() throws {
+        let display = try XCTUnwrap(Display.current(), "Timing workspace switches needs a display")
+        let perSide = PerformanceGate.workspaceSwitchWindowsPerSide
+        let total = perSide * 2
+        let helper = try WindowHelper(count: total)
+        defer { helper.stop() }
+        let engine = WindowEngine { _ in }
+        engine.start(
+            WindowEngine.Configuration(display: display, ownProcessID: ProcessInfo.processInfo.processIdentifier,
+                                       scope: [helper.processID], logSubsystem: Self.windowLogSubsystem),
+            applications: [WindowEngine.Application(processID: helper.processID, isRegular: false)]
+        )
+        defer { _ = engine.stopAndWait(timeout: Self.windowRestoreLimit) }
+        guard Self.isTiled(engine.snapshotAndWait(), count: total) else {
+            XCTFail("Cannot tile \(total) helper windows: unlock the screen and allow this terminal in Privacy & Security settings")
+            return
+        }
+        let targetWorkspace = Coord(x: 1, y: 0)
+        for _ in 0 ..< perSide {
+            _ = engine.performAndWait(.sendToWorkspace(targetWorkspace))
+        }
+        guard Self.isWorkspaceTiled(engine.snapshotAndWait(), visibleCount: perSide, totalCount: total) else {
+            XCTFail("Expected \(perSide) visible and \(perSide) hidden windows before timing workspace switches")
+            return
+        }
+        let median = Probe.medianMilliseconds(
+            prepare: {
+                _ = engine.performAndWait(.gotoWorkspace(.origin))
+            },
+            {
+                let snapshot = engine.performAndWait(.gotoWorkspace(targetWorkspace))
+                XCTAssertTrue(
+                    Self.isWorkspaceTiled(snapshot, visibleCount: perSide, totalCount: total),
+                    "Every window on the target workspace must be in its frame when the switch returns"
+                )
+            }
+        )
+        add(
+            PerformanceGate.workspaceSwitch.name,
+            .time,
+            "ms",
+            median,
+            "Workspace switch with \(perSide) real windows on each side, read back"
+        )
+    }
+
     /// True when every one of `count` windows has the frame the model gives it.
     private static func isTiled(_ snapshot: WindowEngine.Snapshot, count: Int) -> Bool {
-        snapshot.windows.count == count && snapshot.windows.allSatisfy { window in
+        isWorkspaceTiled(snapshot, visibleCount: count, totalCount: count)
+    }
+
+    /// True when `totalCount` windows are managed, `visibleCount` sit in their model frames, and
+    /// the remaining windows are hidden.
+    private static func isWorkspaceTiled(_ snapshot: WindowEngine.Snapshot, visibleCount: Int, totalCount: Int) -> Bool {
+        guard snapshot.windows.count == totalCount else { return false }
+        let visible = snapshot.windows.filter { $0.frame != nil }
+        guard visible.count == visibleCount else { return false }
+        return visible.allSatisfy { window in
             guard let frame = window.frame, let actual = window.actual else { return false }
             return zip([frame.x, frame.y, frame.width, frame.height], [actual.x, actual.y, actual.width, actual.height])
                 .allSatisfy { abs($0 - $1) <= windowFrameTolerance }
