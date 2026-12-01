@@ -1,6 +1,7 @@
 import AppKit
 import Carbon.HIToolbox
 import OSLog
+import WMCore
 
 enum HotkeyMode: String, CaseIterable {
     case application
@@ -12,6 +13,10 @@ enum HotkeyMode: String, CaseIterable {
 
     var fallbackPreset: HotkeyPreset {
         self == .application ? .commandF1 : .commandF2
+    }
+
+    var displayName: String {
+        self == .application ? "App Search" : "Clipboard History"
     }
 }
 
@@ -30,21 +35,45 @@ enum HotkeyPreset: String, CaseIterable {
     case controlOptionF1
     case controlOptionF2
 
-    var chord: (label: String, key: UInt32, modifiers: UInt32) {
+    /// Shared `WMCore.KeyChord` representation so launcher shortcuts and window manager bindings
+    /// enforce the exact same conflict rule.
+    var keyChord: KeyChord {
         switch self {
-        case .commandSpace: ("⌘Space", UInt32(kVK_Space), UInt32(cmdKey))
-        case .commandOptionV: ("⌥⌘V", UInt32(kVK_ANSI_V), UInt32(cmdKey | optionKey))
-        case .optionSpace: ("⌥Space", UInt32(kVK_Space), UInt32(optionKey))
-        case .controlSpace: ("⌃Space", UInt32(kVK_Space), UInt32(controlKey))
-        case .commandShiftSpace: ("⇧⌘Space", UInt32(kVK_Space), UInt32(cmdKey | shiftKey))
-        case .optionShiftSpace: ("⌥⇧Space", UInt32(kVK_Space), UInt32(optionKey | shiftKey))
-        case .controlOptionSpace: ("⌃⌥Space", UInt32(kVK_Space), UInt32(controlKey | optionKey))
-        case .controlShiftSpace: ("⌃⇧Space", UInt32(kVK_Space), UInt32(controlKey | shiftKey))
-        case .commandF1: ("⌘F1", UInt32(kVK_F1), UInt32(cmdKey))
-        case .commandF2: ("⌘F2", UInt32(kVK_F2), UInt32(cmdKey))
-        case .controlOptionF1: ("⌃⌥F1", UInt32(kVK_F1), UInt32(controlKey | optionKey))
-        case .controlOptionF2: ("⌃⌥F2", UInt32(kVK_F2), UInt32(controlKey | optionKey))
+        case .commandSpace: KeyChord(key: KeyNames.space, modifiers: .command)
+        case .commandOptionV: KeyChord(key: KeyNames.v, modifiers: [.command, .option])
+        case .optionSpace: KeyChord(key: KeyNames.space, modifiers: .option)
+        case .controlSpace: KeyChord(key: KeyNames.space, modifiers: .control)
+        case .commandShiftSpace: KeyChord(key: KeyNames.space, modifiers: [.command, .shift])
+        case .optionShiftSpace: KeyChord(key: KeyNames.space, modifiers: [.option, .shift])
+        case .controlOptionSpace: KeyChord(key: KeyNames.space, modifiers: [.control, .option])
+        case .controlShiftSpace: KeyChord(key: KeyNames.space, modifiers: [.control, .shift])
+        case .commandF1: KeyChord(key: KeyNames.f1, modifiers: .command)
+        case .commandF2: KeyChord(key: KeyNames.f2, modifiers: .command)
+        case .controlOptionF1: KeyChord(key: KeyNames.f1, modifiers: [.control, .option])
+        case .controlOptionF2: KeyChord(key: KeyNames.f2, modifiers: [.control, .option])
         }
+    }
+
+    var label: String {
+        switch self {
+        case .commandSpace: "⌘Space"
+        case .commandOptionV: "⌥⌘V"
+        case .optionSpace: "⌥Space"
+        case .controlSpace: "⌃Space"
+        case .commandShiftSpace: "⇧⌘Space"
+        case .optionShiftSpace: "⌥⇧Space"
+        case .controlOptionSpace: "⌃⌥Space"
+        case .controlShiftSpace: "⌃⇧Space"
+        case .commandF1: "⌘F1"
+        case .commandF2: "⌘F2"
+        case .controlOptionF1: "⌃⌥F1"
+        case .controlOptionF2: "⌃⌥F2"
+        }
+    }
+
+    var chord: (label: String, key: UInt32, modifiers: UInt32) {
+        let normalized = keyChord
+        return (label, normalized.key.carbonKeyCode, normalized.modifiers.rawValue)
     }
 }
 
@@ -59,6 +88,9 @@ final class HotkeyManager {
     private static let preferencePrefix = "GlobalShortcut."
     private let callback: (HotkeyMode) -> Void
     private let preferences: UserDefaults
+    /// Optional conflict check owned by another subsystem (such as the window manager); returns a
+    /// human-readable owner description when `chord` is already claimed.
+    var externalConflict: ((KeyChord) -> String?)?
     private var eventHandler: EventHandlerRef?
     private var active: [HotkeyMode: Registration] = [:]
     private var nextID: UInt32 = 1
@@ -80,6 +112,15 @@ final class HotkeyManager {
 
     func activePreset(for mode: HotkeyMode) -> HotkeyPreset? {
         active[mode]?.preset
+    }
+
+    /// Shortcuts currently reserved by App Search and Clipboard History so the window manager config
+    /// loader rejects any colliding binding with the exact owner name.
+    func reservedShortcuts() -> [ReservedShortcut] {
+        HotkeyMode.allCases.map { mode in
+            let preset = activePreset(for: mode) ?? preferredPreset(for: mode)
+            return ReservedShortcut(chord: preset.keyChord, owner: mode.displayName)
+        }
     }
 
     func start() {
@@ -115,6 +156,10 @@ final class HotkeyManager {
             return true
         }
         guard !active.values.contains(where: { $0.preset == preset }) else { return false }
+        if let conflict = externalConflict?(preset.keyChord) {
+            logger.notice("Global shortcut conflicts with \(conflict, privacy: .public) for \(mode.rawValue, privacy: .public)")
+            return false
+        }
 
         // Register the replacement first so a conflict leaves the working chord in place.
         let chord = preset.chord

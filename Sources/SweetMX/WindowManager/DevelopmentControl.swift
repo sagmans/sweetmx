@@ -36,11 +36,25 @@
         /// What `wmctl query` prints.
         private struct Report: Encodable {
             let status: String
+            /// Number of active Carbon hotkeys registered by the window manager.
+            let bindingsCount: Int
+            /// Present when the last config load or reload failed.
+            let configError: String?
+            /// The most recently dispatched window manager hotkey, for live key and latency checks.
+            let lastHotkey: ReportHotkey?
             /// The part of the display that tiled windows fill; absent while tiling is off.
             let screen: ReportFrame?
             /// The lines a scenario file expects for the same state.
             let state: [String]
             let windows: [ReportWindow]
+        }
+
+        /// Metadata captured synchronously when a window manager hotkey dispatches.
+        private struct ReportHotkey: Encodable {
+            let sequence: UInt64
+            let chord: String
+            let action: String
+            let dispatchedAtNs: UInt64
         }
 
         /// A rectangle in a `Report`, in the points the Accessibility API uses.
@@ -67,11 +81,23 @@
         private let exerciseLauncher: () -> Void
         private let logger = Logger(subsystem: LogSubsystem.name, category: "control-socket")
         private var socket: ControlSocket?
+        private var lastHotkey: ReportHotkey?
+        private var hotkeySequence: UInt64 = 0
 
         init(controller: WindowManagerController, exerciseLauncher: @escaping () -> Void) {
             self.controller = controller
             self.exerciseLauncher = exerciseLauncher
             controller.overrides.permissionWithdrawn = { DevelopmentFault.permissionWithdrawn }
+            controller.onHotkeyDispatched = { [weak self] chord, action, dispatchedAt in
+                guard let self else { return }
+                hotkeySequence &+= 1
+                lastHotkey = ReportHotkey(
+                    sequence: hotkeySequence,
+                    chord: chord.displayName,
+                    action: action.canonicalText,
+                    dispatchedAtNs: dispatchedAt
+                )
+            }
             do {
                 socket = try ControlSocket { [weak self] line in
                     await self?.answer(line) ?? .failed("SweetMX is quitting")
@@ -90,16 +116,36 @@
             case let .scope(processes): return setScope(processes)
             case .on: return await turnOn()
             case .off: return await turnOff()
+            case .reload: return await reload()
             case .launcher: return timeLauncher()
             case let .fault(fault): return act(out: fault)
             }
         }
 
         private func report() async -> ControlSocket.Reply {
-            guard let engine = controller.engine else { return encode(Report(status: statusText, screen: nil, state: [], windows: [])) }
+            guard let engine = controller.engine else {
+                return encode(Report(
+                    status: statusText,
+                    bindingsCount: controller.activeBindingsCount,
+                    configError: controller.lastConfigError,
+                    lastHotkey: lastHotkey,
+                    screen: nil,
+                    state: [],
+                    windows: []
+                ))
+            }
             return await encode(withCheckedContinuation { continuation in
                 engine.snapshot { continuation.resume(returning: $0) }
             })
+        }
+
+        private func reload() async -> ControlSocket.Reply {
+            switch controller.reloadConfig() {
+            case .applied:
+                await report()
+            case let .failed(message):
+                .failed(message)
+            }
         }
 
         private func run(_ text: String) async -> ControlSocket.Reply {
@@ -156,6 +202,9 @@
         private func encode(_ snapshot: WindowEngine.Snapshot) -> ControlSocket.Reply {
             encode(Report(
                 status: statusText,
+                bindingsCount: controller.activeBindingsCount,
+                configError: controller.lastConfigError,
+                lastHotkey: lastHotkey,
                 screen: (snapshot.state?.screen).map(ReportFrame.init),
                 state: snapshot.state.map(StateText.lines) ?? [],
                 windows: snapshot.windows.map {

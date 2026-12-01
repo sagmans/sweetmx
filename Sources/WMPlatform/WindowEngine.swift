@@ -139,6 +139,11 @@ public final class WindowEngine: @unchecked Sendable {
         queue.async { self.run?.moveTo(display) }
     }
 
+    /// Updates gaps after a live config reload and re-tiles visible windows to match.
+    public func setGaps(_ gaps: Gaps) {
+        queue.async { self.run?.setGaps(gaps) }
+    }
+
     /// Looks at every app again and gives every window its frame again. For the moments when
     /// apps could not be asked and sent no news: while the screen is locked, the system answers
     /// for no window.

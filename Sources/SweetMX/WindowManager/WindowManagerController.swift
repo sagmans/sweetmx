@@ -16,9 +16,16 @@ final class WindowManagerController {
         case needsPermission
     }
 
+    /// Outcome of a config load or reload attempt.
+    enum ConfigReloadOutcome: Equatable {
+        case applied(WMConfig)
+        case failed(String)
+    }
+
     /// A new key, not the one the first switch wrote: that switch did nothing, so a choice made
     /// with it was never a choice to have windows moved.
     static let preferenceKey = "WindowManager.tiling"
+    static let configFileName = "window-manager.toml"
 
     private enum Timing {
         /// How long quitting waits for windows to go back. A hung app must not keep SweetMX alive.
@@ -39,17 +46,41 @@ final class WindowManagerController {
         }
     }
 
+    /// The last config load or reload failure while tiling is on; nil when the active config is clean.
+    private(set) var lastConfigError: String? {
+        didSet {
+            guard lastConfigError != oldValue else { return }
+            onConfigErrorChange?(lastConfigError)
+        }
+    }
+
     /// Called on every change of `status`, so the menu always shows what is true.
     var onStatusChange: ((Status) -> Void)?
+    /// Called when a config error appears or clears, so the menu shows or hides the error line.
+    var onConfigErrorChange: ((String?) -> Void)?
+    /// Supplies SweetMX's active launcher shortcuts so colliding bindings are rejected with the owner name.
+    var reservedShortcuts: () -> [ReservedShortcut] = { ReservedShortcut.defaults }
+    /// Called immediately when a bound window manager hotkey fires, with the `CLOCK_UPTIME_RAW`
+    /// timestamp in nanoseconds captured before any window movement begins.
+    var onHotkeyDispatched: ((KeyChord, BindingAction, UInt64) -> Void)?
 
     private let preferences: UserDefaults
+    private let fileManager: FileManager
     private let logger = Logger(subsystem: LogSubsystem.name, category: "window-manager")
+    private let keyRegistry = KeyRegistry(logSubsystem: LogSubsystem.name)
     /// Read by the development control, which asks the engine for its state.
     private(set) var engine: WindowEngine?
+    /// Active validated config while tiling is on; nil while off or after a failed initial load.
+    private(set) var activeConfig: WMConfig?
     /// Counts the engines made, so a late message from an old one is not taken for the new one.
     private var engineCount = 0
     private var observers: [(center: NotificationCenter, token: NSObjectProtocol)] = []
     private var signalSources: [DispatchSourceSignal] = []
+
+    /// Number of window manager hotkeys currently registered with Carbon.
+    var activeBindingsCount: Int {
+        keyRegistry.activeTable.count
+    }
 
     /// What a check may change about the next start. A value with release defaults, so this
     /// type holds no code that exists in development builds only.
@@ -63,8 +94,47 @@ final class WindowManagerController {
 
     var overrides = Overrides()
 
-    init(preferences: UserDefaults = .standard) {
+    init(preferences: UserDefaults = .standard, fileManager: FileManager = .default) {
         self.preferences = preferences
+        self.fileManager = fileManager
+    }
+
+    /// Description of an active window manager binding for `chord`, or nil if unbound.
+    func activeBindingDescription(for chord: KeyChord) -> String? {
+        guard let action = keyRegistry.activeTable.action(for: chord) else { return nil }
+        return "Window Manager (\(action.canonicalText))"
+    }
+
+    /// Reloads `window-manager.toml` and atomically swaps the active bindings and gaps.
+    ///
+    /// On any parse, validation, conflict, or Carbon registration error, the previously active
+    /// bindings and gaps remain untouched and one error is recorded and returned.
+    @discardableResult
+    func reloadConfig() -> ConfigReloadOutcome {
+        guard let engine else {
+            return .failed("the window manager is off")
+        }
+        let loaded: WMConfig
+        switch loadConfigFromDisk() {
+        case let .applied(config):
+            loaded = config
+        case let .failed(message):
+            reportConfigError(message, operation: "reload")
+            return .failed(message)
+        }
+        do {
+            try keyRegistry.apply(loaded.bindings)
+        } catch {
+            reportConfigError(error.description, operation: "reload")
+            return .failed(error.description)
+        }
+        if loaded.gaps != activeConfig?.gaps {
+            engine.setGaps(loaded.gaps)
+        }
+        activeConfig = loaded
+        lastConfigError = nil
+        logger.info("Window manager config reloaded: bindings=\(loaded.bindings.count, privacy: .public)")
+        return .applied(loaded)
     }
 
     /// Starts tiling at launch when the user chose it earlier. It never asks for the permission:
@@ -112,11 +182,16 @@ final class WindowManagerController {
         }
         engineCount += 1
         let number = engineCount
+        let initialGaps = applyInitialConfig()
         let engine = WindowEngine { [weak self] cause in
             Task { @MainActor in self?.engineStopped(cause, number: number) }
         }
         self.engine = engine
-        engine.start(configuration(display: display), applications: NSWorkspace.shared.runningApplications.map(Self.application))
+        keyRegistry.onAction = { [weak self] chord, action in
+            let dispatchedAt = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
+            self?.handleHotkey(chord: chord, action: action, dispatchedAt: dispatchedAt)
+        }
+        engine.start(configuration(display: display, gaps: initialGaps), applications: NSWorkspace.shared.runningApplications.map(Self.application))
         observeApplications(engine)
         observeEndSignals()
         status = .on
@@ -143,6 +218,10 @@ final class WindowManagerController {
     }
 
     private func tearDown() {
+        keyRegistry.onAction = nil
+        keyRegistry.stop()
+        activeConfig = nil
+        lastConfigError = nil
         observers.forEach { $0.center.removeObserver($0.token) }
         observers = []
         signalSources.forEach { $0.cancel() }
@@ -151,12 +230,69 @@ final class WindowManagerController {
         engine = nil
     }
 
-    private func configuration(display: Display) -> WindowEngine.Configuration {
+    private func configuration(display: Display, gaps: Gaps) -> WindowEngine.Configuration {
         let withdrawn = overrides.permissionWithdrawn
         return WindowEngine.Configuration(
-            display: display, ownProcessID: ProcessInfo.processInfo.processIdentifier, scope: overrides.scope,
+            display: display, gaps: gaps, ownProcessID: ProcessInfo.processInfo.processIdentifier, scope: overrides.scope,
             isTrusted: { AXIsProcessTrusted() && !withdrawn() }, logSubsystem: LogSubsystem.name
         )
+    }
+
+    private func applyInitialConfig() -> Gaps {
+        switch loadConfigFromDisk() {
+        case let .applied(loaded):
+            do {
+                try keyRegistry.apply(loaded.bindings)
+                activeConfig = loaded
+                lastConfigError = nil
+                return loaded.gaps
+            } catch {
+                reportConfigError(error.description, operation: "start")
+                return .none
+            }
+        case let .failed(message):
+            reportConfigError(message, operation: "start")
+            return .none
+        }
+    }
+
+    private func handleHotkey(chord: KeyChord, action: BindingAction, dispatchedAt: UInt64) {
+        onHotkeyDispatched?(chord, action, dispatchedAt)
+        switch action {
+        case let .command(command):
+            engine?.perform(command) { _ in }
+        case .reloadConfig:
+            // Defer disk read and Carbon re-registration off the active Carbon event callback.
+            DispatchQueue.main.async { [weak self] in _ = self?.reloadConfig() }
+        }
+    }
+
+    private func loadConfigFromDisk() -> ConfigReloadOutcome {
+        let reserved = reservedShortcuts()
+        let url = configURL()
+        do {
+            switch try WMConfig.readFile(atPath: url.path, requireSafeOwnership: true) {
+            case .missing:
+                return try .applied(WMConfig.defaults(reserved: reserved))
+            case let .contents(text):
+                return try .applied(WMConfig.parse(text, reserved: reserved))
+            }
+        } catch {
+            return .failed("\(Self.configFileName):\(error.formatted)")
+        }
+    }
+
+    private func configURL() -> URL {
+        let appSupport = fileManager.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? fileManager.homeDirectoryForCurrentUser
+        return appSupport
+            .appendingPathComponent(AppDataLocation.folderName, isDirectory: true)
+            .appendingPathComponent(Self.configFileName)
+    }
+
+    private func reportConfigError(_ message: String, operation: String) {
+        lastConfigError = message
+        logger.error("Window manager config failed: operation=\(operation, privacy: .public) error=\(message, privacy: .private)")
     }
 
     private func isTrusted(prompt: Bool) -> Bool {

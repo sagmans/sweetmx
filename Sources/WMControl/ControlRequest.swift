@@ -20,6 +20,7 @@
         case scope(Set<Int32>?)
         case on
         case off
+        case reload
         case launcher
         case fault(Fault)
 
@@ -30,6 +31,7 @@
             static let noScope = "none"
             static let on = "on"
             static let off = "off"
+            static let reload = "reload"
             static let launcher = "launcher"
             static let fault = "fault"
         }
@@ -40,6 +42,7 @@
             "\(Word.run) <command>           one command, as a scenario file writes it (focus left, zoom in)",
             "\(Word.scope) <pid>... | \(Word.noScope)  manage only these processes, from the next `\(Word.on)`",
             "\(Word.on) | \(Word.off)               start or stop tiling, for this run of the app only",
+            "\(Word.reload)                 reload window-manager.toml and swap bindings atomically",
             "\(Word.launcher)               open and close the launcher; prints the time it took in ms",
             "\(Word.fault) \(Fault.allCases.map(\.rawValue).joined(separator: "|")) act out a withdrawn permission, or a crash",
         ]
@@ -58,6 +61,7 @@
                 self = .scope(Set(processes))
             case (Word.on, 0): self = .on
             case (Word.off, 0): self = .off
+            case (Word.reload, 0): self = .reload
             case (Word.launcher, 0): self = .launcher
             case (Word.fault, 1):
                 guard let fault = Fault(rawValue: arguments[0]) else { return nil }
@@ -80,6 +84,7 @@
             case let .scope(processes?): "\(Word.scope) \(processes.sorted().map(String.init).joined(separator: " "))"
             case .on: Word.on
             case .off: Word.off
+            case .reload: Word.reload
             case .launcher: Word.launcher
             case let .fault(fault): "\(Word.fault) \(fault.rawValue)"
             }

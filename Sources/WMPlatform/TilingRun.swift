@@ -558,6 +558,12 @@ final class TilingRun: @unchecked Sendable {
         tracked.filter { $0.value.placement == .hidden }.keys.sorted().forEach(hide)
     }
 
+    /// Applies updated gap spacing from a reloaded config to the active layout.
+    func setGaps(_ gaps: Gaps) {
+        configuration.gaps = gaps
+        step([.event(.gapsChanged(gaps))], raise: false)
+    }
+
     // MARK: - Answers
 
     func perform(_ command: Command) {

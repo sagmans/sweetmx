@@ -1,5 +1,6 @@
 import AppKit
 import OSLog
+import WMCore
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Menu bar artwork drawn from the SweetMX logo, so the status item reads as
@@ -114,15 +115,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             launcher?.prewarmAppIcons(applications: apps)
         }
 
-        // Initialize hotkey manager.
-        hotkeyManager = HotkeyManager { [weak self] mode in
+        // Initialize hotkey manager and share shortcut conflict ownership with the window manager.
+        let hotkeyManager = HotkeyManager { [weak self] mode in
             let searchMode: SearchMode = mode == .clipboard ? .clipboard : .applications
             self?.toggleWindow(mode: searchMode)
+        }
+        hotkeyManager.externalConflict = { [weak self] chord in
+            self?.windowManager.activeBindingDescription(for: chord)
+        }
+        self.hotkeyManager = hotkeyManager
+        windowManager.reservedShortcuts = { [weak hotkeyManager] in
+            hotkeyManager?.reservedShortcuts() ?? ReservedShortcut.defaults
         }
 
         // The menu must be available even if macOS rejects every global shortcut.
         installStatusMenu()
-        hotkeyManager?.start()
+        hotkeyManager.start()
         refreshShortcutMenu()
 
         // Last, and after the menu exists: tiling is the one service that can fail for a reason
@@ -170,6 +178,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Its own group: it is a third function beside app search and the clipboard history, not
         // a setting of either.
         menu.addItem(windowManagerMenu.item)
+        menu.addItem(windowManagerMenu.reloadItem)
+        menu.addItem(windowManagerMenu.configErrorItem)
         menu.addItem(windowManagerMenu.permissionItem)
         menu.addItem(.separator())
         menu.addItem(loginItemMenu.item)
@@ -278,15 +288,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc private func chooseShortcutFromMenu(_ item: NSMenuItem) {
         guard let choice = item.representedObject as? ShortcutChoice, let hotkeyManager else { return }
+        let conflict = windowManager.activeBindingDescription(for: choice.preset.keyChord)
         let chosen = hotkeyManager.choose(choice.preset, for: choice.mode)
         refreshShortcutMenu()
         guard !chosen else { return }
 
         // Present the conflict only after AppKit releases the menu's event tracking.
+        let detail = conflict.map { "Conflicts with \($0). \(MenuTitle.unavailableHelp)" } ?? MenuTitle.unavailableHelp
         DispatchQueue.main.async {
             let alert = NSAlert()
             alert.messageText = "\(MenuTitle.unavailable) — \(choice.preset.chord.label)"
-            alert.informativeText = MenuTitle.unavailableHelp
+            alert.informativeText = detail
             NSApp.activate()
             alert.runModal()
         }

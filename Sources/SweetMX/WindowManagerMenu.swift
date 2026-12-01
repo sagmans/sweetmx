@@ -9,6 +9,9 @@ final class WindowManagerMenu: NSObject {
     private enum Title {
         static let toggle = "Window Manager"
         static let help = "Tiles the windows on this desktop. Turn it off to get every window back as it was."
+        static let reload = "Reload Window Manager Config"
+        static let reloadHelp = "Reads window-manager.toml again and replaces active shortcuts if valid."
+        static let configError = "Window Manager Config Error"
         static let permission = "Window Manager Needs Permission…"
         /// Names the parent pane only: the permission sits under "Accessibility" on macOS 26 and
         /// under "Device Control & Data Access" on macOS 27.
@@ -20,6 +23,12 @@ final class WindowManagerMenu: NSObject {
 
     private let controller: WindowManagerController
     let item = NSMenuItem(title: Title.toggle, action: #selector(toggleEnabled), keyEquivalent: "")
+    /// Shown while tiling is on so the user can reload `window-manager.toml` even if its reload
+    /// hotkey is unbound or a broken initial config left no hotkeys registered.
+    let reloadItem = NSMenuItem(title: Title.reload, action: #selector(reloadConfig), keyEquivalent: "")
+    /// Informational line shown only when the last config load or reload failed; tooltip holds the
+    /// exact line number and reason.
+    let configErrorItem = NSMenuItem(title: Title.configError, action: nil, keyEquivalent: "")
     /// Shown only while tiling is wanted and not allowed, so the cause is in the menu the user
     /// opens to see why windows stopped moving.
     let permissionItem = NSMenuItem(title: Title.permission, action: #selector(openSettings), keyEquivalent: "")
@@ -29,10 +38,15 @@ final class WindowManagerMenu: NSObject {
         super.init()
         item.target = self
         item.toolTip = Title.help
+        reloadItem.target = self
+        reloadItem.toolTip = Title.reloadHelp
+        configErrorItem.isEnabled = false
         permissionItem.target = self
         permissionItem.toolTip = Title.permissionHelp
         controller.onStatusChange = { [weak self] in self?.show($0) }
+        controller.onConfigErrorChange = { [weak self] in self?.showConfigError($0) }
         show(controller.status)
+        showConfigError(controller.lastConfigError)
     }
 
     @objc private func toggleEnabled() {
@@ -40,6 +54,10 @@ final class WindowManagerMenu: NSObject {
         // while the permission is missing turns tiling off: the user must be able to take the
         // choice back without giving the permission first.
         controller.setEnabled(controller.status == .off, askForPermission: true)
+    }
+
+    @objc private func reloadConfig() {
+        _ = controller.reloadConfig()
     }
 
     @objc private func openSettings() {
@@ -54,6 +72,12 @@ final class WindowManagerMenu: NSObject {
         case .needsPermission: .mixed
         case .off: .off
         }
+        reloadItem.isHidden = status != .on
         permissionItem.isHidden = status != .needsPermission
+    }
+
+    private func showConfigError(_ error: String?) {
+        configErrorItem.isHidden = error == nil
+        configErrorItem.toolTip = error
     }
 }
