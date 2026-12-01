@@ -48,19 +48,13 @@ public extension WMState {
         }
         let presentation = presentation ?? Presentation(of: self)
         let frames = presentation.frames
+        let allWindows = Set(grid.cells.values.flatMap(\.windows))
         return found + WMState.frameViolations(frames, screen: screen, gaps: gaps)
-            + sizeViolations(frames) + visibilityViolations(presentation)
+            + sizeViolations(frames, held: allWindows) + visibilityViolations(presentation, allWindows: allWindows)
     }
 
-    private func visibilityViolations(_ presentation: Presentation) -> [Violation] {
-        let allWindows = Set(grid.cells.values.flatMap(\.windows))
-        let expectedVisible: Set<WindowID> = if let viewRoot = grid.currentWorkspace.viewRoot,
-                                                let view = grid.currentWorkspace.root?.find(viewRoot)
-        {
-            Set(view.windows)
-        } else {
-            []
-        }
+    private func visibilityViolations(_ presentation: Presentation, allWindows: Set<WindowID>) -> [Violation] {
+        let expectedVisible = Set(grid.currentWorkspace.visibleWindows)
         let visible = Set(presentation.frames.map(\.window))
         let hidden = Set(presentation.hidden)
         var found: [Violation] = []
@@ -76,8 +70,7 @@ public extension WMState {
         return found
     }
 
-    private func sizeViolations(_ frames: [WindowFrame]) -> [Violation] {
-        let held = Set(grid.cells.values.flatMap(\.windows))
+    private func sizeViolations(_ frames: [WindowFrame], held: Set<WindowID>) -> [Violation] {
         var found: [Violation] = []
         for (window, size) in minimumSizes {
             if !held.contains(window) {

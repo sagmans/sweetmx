@@ -75,6 +75,15 @@
             let zoomDepth: Int
             let indicator: String
             let menuLine: String
+
+            init(summary: WorkspaceSummary, workspaces: WorkspaceMap) {
+                name = workspaces.name(for: summary.coord)
+                x = summary.coord.x
+                y = summary.coord.y
+                zoomDepth = summary.zoomDepth
+                indicator = workspaces.menuBarLabel(for: summary)
+                menuLine = workspaces.menuStatusLine(for: summary)
+            }
         }
 
         /// One grid cell and its managed windows in a `Report`.
@@ -85,6 +94,15 @@
             let zoomDepth: Int
             let focus: UInt32?
             let windows: [UInt32]
+
+            init(coord: Coord, cell: Workspace, workspaces: WorkspaceMap) {
+                name = workspaces.name(for: coord)
+                x = coord.x
+                y = coord.y
+                zoomDepth = cell.zoomDepth
+                focus = cell.focusedWindow?.rawValue
+                windows = cell.windows.map(\.rawValue)
+            }
         }
 
         /// One grid coordinate pair in a `Report`.
@@ -196,8 +214,7 @@
         private func run(_ text: String) async -> ControlSocket.Reply {
             let command: Command
             do {
-                let workspaces = controller.activeConfig?.workspaces ?? .defaults
-                command = try CommandText.command(text, workspaces: workspaces)
+                command = try CommandText.command(text, workspaces: controller.activeWorkspaces)
             } catch {
                 return .failed(error.message)
             }
@@ -244,33 +261,11 @@
         }
 
         private func encode(snapshot: WindowEngine.Snapshot?) -> ControlSocket.Reply {
-            let workspaces = controller.activeConfig?.workspaces ?? .defaults
-            if let summary = snapshot?.state?.workspaceSummary {
-                controller.syncWorkspaceSummary(summary)
-            }
-            let currentWorkspace: ReportWorkspace? = snapshot?.state.map { state in
-                let summary = state.workspaceSummary
-                return ReportWorkspace(
-                    name: workspaces.name(for: summary.coord),
-                    x: summary.coord.x,
-                    y: summary.coord.y,
-                    zoomDepth: summary.zoomDepth,
-                    indicator: workspaces.menuBarLabel(for: summary),
-                    menuLine: workspaces.menuStatusLine(for: summary)
-                )
-            }
-            let workspaceCells: [ReportWorkspaceCell] = (snapshot?.state?.grid.cells ?? [:])
+            let workspaces = controller.activeWorkspaces
+            let currentWorkspace = snapshot?.state.map { ReportWorkspace(summary: $0.workspaceSummary, workspaces: workspaces) }
+            let workspaceCells = (snapshot?.state?.grid.cells ?? [:])
                 .sorted { ($0.key.y, $0.key.x) < ($1.key.y, $1.key.x) }
-                .map { coord, cell in
-                    ReportWorkspaceCell(
-                        name: workspaces.name(for: coord),
-                        x: coord.x,
-                        y: coord.y,
-                        zoomDepth: cell.zoomDepth,
-                        focus: cell.focusedWindow?.rawValue,
-                        windows: cell.windows.map(\.rawValue)
-                    )
-                }
+                .map { ReportWorkspaceCell(coord: $0.key, cell: $0.value, workspaces: workspaces) }
             let report = Report(
                 status: statusText,
                 bindingsCount: controller.activeBindingsCount,

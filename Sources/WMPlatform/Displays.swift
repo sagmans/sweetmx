@@ -78,6 +78,11 @@ public struct Display: Equatable, Sendable {
     /// when no part of it is on any display.
     static let hiddenInset = 1.0
 
+    /// True when `frame` rests at the hiding corner (within `tolerance`), away from the tiling area.
+    public func isHidden(_ frame: Rect, tolerance: Double) -> Bool {
+        hidingCorner.holds(frame, tolerance: tolerance)
+    }
+
     /// The displays as they are now. Nil while the Mac has no usable display, for example with
     /// the lid closed and no monitor.
     @MainActor

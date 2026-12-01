@@ -5,9 +5,11 @@ import WMCore
 // Accessibility API: does the window server still hold a window, and is the user dragging.
 
 /// What an app reported, reduced to what the engine does about it.
-enum WindowChange: Sendable {
-    /// A window opened, closed, was minimized, or the focus moved: look at the app's windows again.
+enum WindowChange: Equatable, Sendable {
+    /// A window opened, closed, was minimized, or the app was hidden/shown: reconcile its windows.
     case windows
+    /// The app changed which window holds keyboard or main focus; reconcile and follow focus.
+    case focus
     /// A window moved or changed size, by the user or by the app.
     case geometry
 }
@@ -25,6 +27,7 @@ final class ApplicationObserver {
         kAXApplicationHiddenNotification, kAXApplicationShownNotification,
         kAXWindowMovedNotification, kAXWindowResizedNotification,
     ]
+    private static let focusNotifications: Set = [kAXFocusedWindowChangedNotification, kAXMainWindowChangedNotification]
     private static let geometryNotifications: Set = [kAXWindowMovedNotification, kAXWindowResizedNotification]
     /// A closed window reports only to a listener on the window itself.
     private static let windowNotifications = [kAXUIElementDestroyedNotification]
@@ -50,7 +53,14 @@ final class ApplicationObserver {
         let error = AXObserverCreate(application.processID, { _, _, notification, context in
             guard let context else { return }
             let target = Unmanaged<Context>.fromOpaque(context).takeUnretainedValue()
-            let change: WindowChange = ApplicationObserver.geometryNotifications.contains(notification as String) ? .geometry : .windows
+            let name = notification as String
+            let change: WindowChange = if ApplicationObserver.geometryNotifications.contains(name) {
+                .geometry
+            } else if ApplicationObserver.focusNotifications.contains(name) {
+                .focus
+            } else {
+                .windows
+            }
             target.handler(target.processID, change)
         }, &created)
         guard error == .success, let created else { throw AccessibilityFailure(error) }

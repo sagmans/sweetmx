@@ -131,14 +131,9 @@ public final class WindowEngine: @unchecked Sendable {
         return done.wait(timeout: .now() + timeout) == .success
     }
 
-    /// An app started, was hidden, or was shown.
-    public func applicationChanged(_ application: Application) {
-        queue.async { self.run?.applicationChanged(application) }
-    }
-
-    /// An app explicitly became frontmost via macOS (such as Cmd+Tab or the Dock).
-    public func applicationActivated(_ application: Application) {
-        queue.async { self.run?.applicationActivated(application) }
+    /// An app started, was hidden, was shown, or (when `activated` is true) became frontmost.
+    public func applicationChanged(_ application: Application, activated: Bool = false) {
+        queue.async { self.run?.applicationChanged(application, activated: activated) }
     }
 
     /// Switches to the workspace holding a managed window of `processIDs` and focuses it.

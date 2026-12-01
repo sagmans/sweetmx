@@ -327,6 +327,33 @@ public struct WMState: Equatable, Sendable {
     public func workspaceCoord(of window: WindowID) -> Coord? {
         grid.cells.first { $0.value.root?.path(toWindow: window) != nil }?.key
     }
+
+    /// Picks the best managed window from `candidates` for an app-level focus jump (such as
+    /// choosing a running app in App Search): prefers the current workspace's focused window, then
+    /// a visible window on the current workspace, then any window on the current workspace, then
+    /// another workspace's focused window, and finally any managed candidate in deterministic grid
+    /// order.
+    public func preferredWindow(among candidates: Set<WindowID>) -> WindowID? {
+        guard !candidates.isEmpty else { return nil }
+        var best: (tier: Int, y: Int, x: Int, id: WindowID)?
+        for (coord, workspace) in grid.cells {
+            let isCurrent = coord == grid.current
+            let focused = workspace.focusedWindow
+            let visible: Set<WindowID> = isCurrent ? Set(workspace.visibleWindows) : []
+            for id in workspace.windows where candidates.contains(id) {
+                let tier = if isCurrent {
+                    id == focused ? 0 : (visible.contains(id) ? 1 : 2)
+                } else {
+                    id == focused ? 3 : 4
+                }
+                let rank = (tier: tier, y: coord.y, x: coord.x, id: id)
+                if best.map({ rank < $0 }) ?? true {
+                    best = rank
+                }
+            }
+        }
+        return best?.id
+    }
 }
 
 /// Compact description of the active grid cell and zoom depth passed from the engine to UI views.

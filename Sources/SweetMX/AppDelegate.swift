@@ -44,7 +44,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var statusItem: NSStatusItem?
     private let loginItemMenu = LoginItemMenu()
     private let windowManager = WindowManagerController()
-    private lazy var windowManagerMenu = WindowManagerMenu(controller: windowManager)
+    private lazy var windowManagerMenu = WindowManagerMenu(controller: windowManager) { [weak self] in
+        self?.updateStatusButton()
+    }
+
     #if DEBUG
         /// Lets `wmctl` drive this build; see `DevelopmentControl`.
         private var developmentControl: DevelopmentControl?
@@ -52,7 +55,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let pasteRelaunch = PasteRelaunchMenu()
     private let statusBadge = StatusBadgeView()
     private var needsPasteRelaunch = false
-    private var workspaceIndicator: WindowManagerController.WorkspaceIndicator?
 
     private let logger = Logger(
         subsystem: LogSubsystem.name,
@@ -161,9 +163,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 }
             )
         #endif
-        windowManager.onWorkspaceIndicatorChange = { [weak self] indicator in
-            self?.updateWorkspaceIndicator(indicator)
-        }
         windowManager.startIfChosen()
     }
 
@@ -178,14 +177,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func installStatusMenu() {
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-        if let button = item.button {
-            if let icon = statusIconImage() {
-                button.image = icon
-            } else {
-                button.title = MenuTitle.app
-            }
-            button.setAccessibilityLabel(MenuTitle.app)
-            button.toolTip = MenuTitle.app
+        if let button = item.button, let icon = statusIconImage() {
+            button.image = icon
         }
 
         let menu = NSMenu(title: MenuTitle.app)
@@ -228,24 +221,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         updateStatusButton()
     }
 
-    /// Keeps the menu bar indicator and dropdown workspace row aligned with the live engine state.
-    private func updateWorkspaceIndicator(_ indicator: WindowManagerController.WorkspaceIndicator?) {
-        workspaceIndicator = indicator
-        windowManagerMenu.showWorkspace(indicator)
-        updateStatusButton()
-    }
-
     /// Renders either the icon-only launcher mark (WM off) or icon plus crisp workspace label (WM on).
     private func updateStatusButton() {
         guard let button = statusItem?.button else { return }
+        let indicator = windowManager.workspaceIndicator
         if button.image != nil {
-            button.imagePosition = workspaceIndicator == nil ? .imageOnly : .imageLeading
-            button.title = workspaceIndicator?.menuBarLabel ?? ""
+            button.imagePosition = indicator == nil ? .imageOnly : .imageLeading
+            button.title = indicator?.menuBarLabel ?? ""
         } else {
-            button.title = workspaceIndicator.map { "\(MenuTitle.app) \($0.menuBarLabel)" } ?? MenuTitle.app
+            button.title = indicator.map { "\(MenuTitle.app) \($0.menuBarLabel)" } ?? MenuTitle.app
         }
         let base = needsPasteRelaunch ? MenuTitle.appNeedsRelaunch : MenuTitle.app
-        let label = workspaceIndicator.map { "\(base) — \($0.menuStatusLine)" } ?? base
+        let label = indicator.map { "\(base) — \($0.menuStatusLine)" } ?? base
         button.setAccessibilityLabel(label)
         button.toolTip = label
     }

@@ -35,7 +35,7 @@ final class WindowManagerMenu: NSObject {
     /// opens to see why windows stopped moving.
     let permissionItem = NSMenuItem(title: Title.permission, action: #selector(openSettings), keyEquivalent: "")
 
-    init(controller: WindowManagerController) {
+    init(controller: WindowManagerController, onWorkspaceChange: @escaping () -> Void = {}) {
         self.controller = controller
         super.init()
         item.target = self
@@ -48,15 +48,13 @@ final class WindowManagerMenu: NSObject {
         permissionItem.toolTip = Title.permissionHelp
         controller.onStatusChange = { [weak self] in self?.show($0) }
         controller.onConfigErrorChange = { [weak self] in self?.showConfigError($0) }
+        controller.onWorkspaceIndicatorChange = { [weak self] indicator in
+            self?.showWorkspace(indicator)
+            onWorkspaceChange()
+        }
         show(controller.status)
         showConfigError(controller.lastConfigError)
         showWorkspace(controller.workspaceIndicator)
-    }
-
-    /// Updates the dropdown workspace status item; hidden when tiling is off.
-    func showWorkspace(_ indicator: WindowManagerController.WorkspaceIndicator?) {
-        workspaceItem.isHidden = indicator == nil
-        workspaceItem.title = indicator?.menuStatusLine ?? ""
     }
 
     @objc private func toggleEnabled() {
@@ -89,5 +87,11 @@ final class WindowManagerMenu: NSObject {
     private func showConfigError(_ error: String?) {
         configErrorItem.isHidden = error == nil
         configErrorItem.toolTip = error
+    }
+
+    /// Updates the dropdown workspace status item; hidden when tiling is off.
+    private func showWorkspace(_ indicator: WindowManagerController.WorkspaceIndicator?) {
+        workspaceItem.isHidden = indicator == nil
+        workspaceItem.title = indicator?.menuStatusLine ?? ""
     }
 }

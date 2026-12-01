@@ -230,12 +230,20 @@ public extension Workspace {
         root?.windows ?? []
     }
 
+    /// Windows inside the current zoomed view in layout traversal order.
+    var visibleWindows: [WindowID] {
+        guard let root, let viewRoot, let view = root.find(viewRoot) else { return [] }
+        return view.windows
+    }
+
     /// How many times the user has zoomed in: the number of levels between the root and the view.
     var zoomDepth: Int {
         guard let root, let viewRoot else { return 0 }
         return root.path(to: viewRoot)?.count ?? 0
     }
+}
 
+extension Workspace {
     /// Takes the node at `path` out of the tree and repairs the workspace around the hole. A split
     /// left with no child goes too, and a split left with one child gives its place to that
     /// child, so a removal never leaves an empty box on the screen. The view is repaired in the
@@ -243,7 +251,7 @@ public extension Workspace {
     ///
     /// It works by path, not by name, because a move puts a copy of the window node at its new
     /// place first and then removes the old one, and both carry the same name for that moment.
-    internal mutating func detach(at nodePath: NodePath) -> Removal {
+    mutating func detach(at nodePath: NodePath) -> Removal {
         guard var tree = root else { return .faulted }
         var path = nodePath
         while let index = path.popLast() {
@@ -288,7 +296,7 @@ public extension Workspace {
 
     /// The window node next to a hole: the sibling before it, or the one after it when the hole
     /// was first, so the focus stays where the user was looking.
-    internal func leaf(beside detachment: Detachment) -> NodeID? {
+    func leaf(beside detachment: Detachment) -> NodeID? {
         guard let heir = root?.node(at: detachment.heirPath) else { return nil }
         let before = detachment.gap > 0
         var neighbor = heir

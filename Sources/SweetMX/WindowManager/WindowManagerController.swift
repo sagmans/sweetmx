@@ -3,6 +3,20 @@ import OSLog
 import WMCore
 import WMPlatform
 
+/// Resolves a single `Bool` continuation at most once between an engine callback and a timeout.
+private final class FocusSwitchRace {
+    private var continuation: CheckedContinuation<Bool, Never>?
+
+    init(_ continuation: CheckedContinuation<Bool, Never>) {
+        self.continuation = continuation
+    }
+
+    func resolve(_ handled: Bool) {
+        continuation?.resume(returning: handled)
+        continuation = nil
+    }
+}
+
 /// Owns the window manager inside the app: it starts and stops the engine, tells it which apps
 /// run and where the display is, and keeps the user's choice.
 ///
@@ -24,8 +38,6 @@ final class WindowManagerController {
 
     /// Formatted workspace status rendered in the macOS menu bar and SweetMX dropdown menu.
     struct WorkspaceIndicator: Equatable {
-        let summary: WorkspaceSummary
-        let name: String?
         let menuBarLabel: String
         let menuStatusLine: String
     }
@@ -43,6 +55,9 @@ final class WindowManagerController {
     private enum Timing {
         /// How long quitting waits for windows to go back. A hung app must not keep SweetMX alive.
         static let restoreLimit: DispatchTimeInterval = .seconds(2)
+        /// Upper bound on waiting for the engine queue to focus an already-running app from
+        /// App Search, so a slow window never stalls launcher selection.
+        static let focusSwitchLimit: Duration = .milliseconds(500)
     }
 
     /// The signals that ask a process to end. The default action ends it at once, with hidden
@@ -106,6 +121,11 @@ final class WindowManagerController {
         keyRegistry.activeTable.count
     }
 
+    /// Active workspace name/coordinate mapping, falling back to built-in defaults before load.
+    var activeWorkspaces: WorkspaceMap {
+        activeConfig?.workspaces ?? .defaults
+    }
+
     /// What a check may change about the next start. A value with release defaults, so this
     /// type holds no code that exists in development builds only.
     struct Overrides {
@@ -150,24 +170,49 @@ final class WindowManagerController {
     }
 
     /// Switches to the workspace holding a managed window of a running app at `bundlePath`.
-    /// Returns `false` when tiling is off or the app owns no managed window, so App Search falls
-    /// back to launching or opening a window on the current workspace.
+    /// Returns `false` when tiling is off, the app owns no managed window, or the engine queue
+    /// does not answer within `Timing.focusSwitchLimit`, so App Search falls back cleanly.
     func focusRunningApplication(atBundlePath bundlePath: String) async -> Bool {
         guard status == .on, let engine else { return false }
-        // Resolve links on both sides so symlinked paths match the exact bundle chosen in search.
-        let wanted = URL(fileURLWithPath: bundlePath).resolvingSymlinksInPath().standardizedFileURL
+        let ownProcessID = ProcessInfo.processInfo.processIdentifier
+        let scope = overrides.scope
+        // Compare normalized resolved paths (not URLs): symlinked bundles like Safari differ in
+        // `hasDirectoryPath` between `URL(fileURLWithPath:)` and `NSRunningApplication.bundleURL`.
+        let wantedPath = URL(fileURLWithPath: bundlePath, isDirectory: true)
+            .resolvingSymlinksInPath()
+            .standardizedFileURL
+            .path
         let processIDs = Set(NSWorkspace.shared.runningApplications.compactMap { app -> pid_t? in
+            let pid = app.processIdentifier
             guard !app.isTerminated,
-                  app.bundleURL?.resolvingSymlinksInPath().standardizedFileURL == wanted
+                  pid != ownProcessID,
+                  scope?.contains(pid) ?? (app.activationPolicy == .regular),
+                  app.bundleURL?.resolvingSymlinksInPath().standardizedFileURL.path == wantedPath
             else { return nil }
-            return app.processIdentifier
+            return pid
         })
         guard !processIDs.isEmpty else { return false }
-        return await withCheckedContinuation { continuation in
+        return await focusWithTimeout(engine: engine, processIDs: processIDs)
+    }
+
+    private func focusWithTimeout(engine: WindowEngine, processIDs: Set<pid_t>) async -> Bool {
+        var timer: Task<Void, Never>?
+        let handled = await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
+            let race = FocusSwitchRace(continuation)
+            timer = Task {
+                do {
+                    try await Task.sleep(for: Timing.focusSwitchLimit)
+                } catch {
+                    return
+                }
+                race.resolve(false)
+            }
             engine.focusApplication(processIDs: processIDs) { handled in
-                continuation.resume(returning: handled)
+                Task { @MainActor in race.resolve(handled) }
             }
         }
+        timer?.cancel()
+        return handled
     }
 
     /// Starts tiling at launch when the user chose it earlier. It never asks for the permission:
@@ -260,13 +305,6 @@ final class WindowManagerController {
         }
     }
 
-    /// Applies a fresh engine snapshot's workspace summary immediately on the main actor.
-    func syncWorkspaceSummary(_ summary: WorkspaceSummary) {
-        guard status == .on, engine != nil else { return }
-        currentWorkspaceSummary = summary
-        refreshWorkspaceIndicator()
-    }
-
     private func workspaceSummaryChanged(_ summary: WorkspaceSummary, number: Int) {
         guard engine != nil, number == engineCount else { return }
         currentWorkspaceSummary = summary
@@ -278,10 +316,8 @@ final class WindowManagerController {
             workspaceIndicator = nil
             return
         }
-        let workspaces = activeConfig?.workspaces ?? .defaults
+        let workspaces = activeWorkspaces
         workspaceIndicator = WorkspaceIndicator(
-            summary: summary,
-            name: workspaces.name(for: summary.coord),
             menuBarLabel: workspaces.menuBarLabel(for: summary),
             menuStatusLine: workspaces.menuStatusLine(for: summary)
         )
@@ -381,16 +417,14 @@ final class WindowManagerController {
         let changes = [
             NSWorkspace.didLaunchApplicationNotification,
             NSWorkspace.didHideApplicationNotification, NSWorkspace.didUnhideApplicationNotification,
+            NSWorkspace.didActivateApplicationNotification,
         ]
         for name in changes {
+            let activated = name == NSWorkspace.didActivateApplicationNotification
             observe(name, in: workspace) { notification in
                 guard let running = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication else { return }
-                engine.applicationChanged(Self.application(running))
+                engine.applicationChanged(Self.application(running), activated: activated)
             }
-        }
-        observe(NSWorkspace.didActivateApplicationNotification, in: workspace) { notification in
-            guard let running = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication else { return }
-            engine.applicationActivated(Self.application(running))
         }
         observe(NSWorkspace.didTerminateApplicationNotification, in: workspace) { notification in
             guard let running = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication else { return }
