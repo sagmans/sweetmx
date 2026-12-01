@@ -282,11 +282,12 @@ check_tile_and_restore() {
 	original=$(probe frames "$window_pid")
 	start_app && tile "$window_pid" || return 1
 	[[ $(tiled_count) -eq 3 ]] || fail "the model tiles $(tiled_count) windows, not 3" || return 1
-	wait_for "$REACTION_SECONDS" frames_match "$window_pid" || fail 'the real frames are not the frames of wmctl query' || return 1
-	fills_screen || fail 'three windows do not fill the screen' || return 1
-	# The engine learns a smallest size a moment after the first frames.
-	wait_for "$REACTION_SECONDS" eval "query && jq -e '[.windows[] | select(.frame.width >= 900)] | length == 1' '$scratch/query.json' >/dev/null && frames_match $window_pid" ||
+	# The engine learns a smallest size a moment after the first frames, and the
+	# layout changes then, so the model is read again on each try.
+	wait_for "$REACTION_SECONDS" eval "query && jq -e '[.windows[] | select(.frame.width >= 900)] | length == 1' '$scratch/query.json' >/dev/null" ||
 		fail 'the window that takes no less than 900 points did not get them' || return 1
+	wait_for "$REACTION_SECONDS" eval "query && frames_match $window_pid" || fail 'the real frames are not the frames of wmctl query' || return 1
+	fills_screen || fail 'three windows do not fill the screen' || return 1
 	ctl off || return 1
 	frames_are "$original" "$window_pid" || fail 'turning tiling off did not give every window back as it was' || return 1
 }
