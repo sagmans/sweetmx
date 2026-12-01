@@ -1,0 +1,4 @@
+# Custom [workspaces] without [bindings] must report the [workspaces] header line
+# when a workspace referenced by built-in default bindings is omitted.
+[workspaces]
+work = [0, 0]

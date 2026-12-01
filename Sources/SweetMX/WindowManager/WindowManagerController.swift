@@ -27,6 +27,11 @@ final class WindowManagerController {
     static let preferenceKey = "WindowManager.tiling"
     static let configFileName = "window-manager.toml"
 
+    private enum ConfigOperation: String {
+        case start
+        case reload
+    }
+
     private enum Timing {
         /// How long quitting waits for windows to go back. A hung app must not keep SweetMX alive.
         static let restoreLimit: DispatchTimeInterval = .seconds(2)
@@ -114,7 +119,7 @@ final class WindowManagerController {
             return .failed("the window manager is off")
         }
         let previousGaps = activeConfig?.gaps ?? .none
-        let outcome = applyConfigFromDisk(operation: "reload")
+        let outcome = applyConfigFromDisk(operation: .reload)
         if case let .applied(loaded) = outcome, loaded.gaps != previousGaps {
             engine.setGaps(loaded.gaps)
         }
@@ -166,7 +171,7 @@ final class WindowManagerController {
         }
         engineCount += 1
         let number = engineCount
-        let initialGaps: Gaps = if case let .applied(loaded) = applyConfigFromDisk(operation: "start") {
+        let initialGaps: Gaps = if case let .applied(loaded) = applyConfigFromDisk(operation: .start) {
             loaded.gaps
         } else {
             .none
@@ -225,7 +230,7 @@ final class WindowManagerController {
         )
     }
 
-    private func applyConfigFromDisk(operation: String) -> ConfigReloadOutcome {
+    private func applyConfigFromDisk(operation: ConfigOperation) -> ConfigReloadOutcome {
         let loaded: WMConfig
         do {
             loaded = try loadConfigFromDisk()
@@ -242,7 +247,7 @@ final class WindowManagerController {
         }
         activeConfig = loaded
         lastConfigError = nil
-        logger.info("Window manager config applied: operation=\(operation, privacy: .public) bindings=\(loaded.bindings.count, privacy: .public)")
+        logger.info("Window manager config applied: operation=\(operation.rawValue, privacy: .public) bindings=\(loaded.bindings.count, privacy: .public)")
         return .applied(loaded)
     }
 
@@ -274,9 +279,9 @@ final class WindowManagerController {
             .appendingPathComponent(Self.configFileName)
     }
 
-    private func reportConfigError(_ message: String, operation: String) {
+    private func reportConfigError(_ message: String, operation: ConfigOperation) {
         lastConfigError = message
-        logger.error("Window manager config failed: operation=\(operation, privacy: .public) error=\(message, privacy: .private)")
+        logger.error("Window manager config failed: operation=\(operation.rawValue, privacy: .public) error=\(message, privacy: .private)")
     }
 
     private func isTrusted(prompt: Bool) -> Bool {

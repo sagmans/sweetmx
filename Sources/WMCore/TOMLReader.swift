@@ -92,9 +92,7 @@ enum TOMLReader {
         static let doubleQuote: Unicode.Scalar = "\""
         static let singleQuote: Unicode.Scalar = "'"
         static let backslash: Unicode.Scalar = "\\"
-        static let underscore: Unicode.Scalar = "_"
         static let plus: Unicode.Scalar = "+"
-        static let minus: Unicode.Scalar = "-"
         static let zero: Unicode.Scalar = "0"
         static let shortUnicodeDigits = 4
         static let longUnicodeDigits = 8
@@ -413,7 +411,7 @@ enum TOMLReader {
     private static func parseNumber(_ token: String, line: Int) throws(ConfigError) -> TOMLDocument.Value {
         let scalars = Array(token.unicodeScalars)
         var index = 0
-        if scalars.first == Scalar.plus || scalars.first == Scalar.minus {
+        if scalars.first == Scalar.plus || scalars.first == ASCIIScalar.hyphen {
             index = 1
         }
         guard index < scalars.count else {
@@ -460,7 +458,7 @@ enum TOMLReader {
         let expSplit = splitOnce(scalars, where: { $0 == "e" || $0 == "E" })
         let mantissa = expSplit.before
         if let exponent = expSplit.after {
-            let expDigits = (exponent.first == Scalar.plus || exponent.first == Scalar.minus) ? exponent.dropFirst() : exponent
+            let expDigits = (exponent.first == Scalar.plus || exponent.first == ASCIIScalar.hyphen) ? exponent.dropFirst() : exponent
             guard isValidDigitRun(expDigits) else { return false }
         }
         let dotSplit = splitOnce(mantissa, where: { $0 == Scalar.dot })
@@ -484,7 +482,7 @@ enum TOMLReader {
         guard !scalars.isEmpty else { return false }
         var previousWasUnderscore = true
         for scalar in scalars {
-            if scalar == Scalar.underscore {
+            if scalar == ASCIIScalar.underscore {
                 guard !previousWasUnderscore else { return false }
                 previousWasUnderscore = true
             } else if ASCIIScalar.isDigit(scalar) {

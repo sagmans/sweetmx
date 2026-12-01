@@ -1,3 +1,3 @@
-# Escaped terminal control characters must be sanitized in diagnostics.
+# Escaped C0, C1, and Unicode line-separator controls must be sanitized in diagnostics.
 [bindings]
-"ctrl+opt+h" = "\u001b[31mboom"
+"ctrl+opt+\u001b\u009b\u2028x" = "grid left"

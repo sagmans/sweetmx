@@ -18,6 +18,7 @@ readonly POLL_SECONDS=0.05
 # cannot leave them on the screen.
 readonly WINDOW_LIFETIME=300
 readonly SIMULATED_HOME=home
+readonly WM_CONFIG_RELPATH='Library/Application Support/SweetMX/window-manager.toml'
 # The name of the setting that the menu switch saves (`preferenceKey` in
 # WindowManagerController.swift), plus launcher shortcut overrides so live
 # checks stay independent of the user's saved UserDefaults.
@@ -470,7 +471,6 @@ check_timing() {
 }
 
 # P3 hotkey live verification constants (ANSI virtual key codes from Events.h).
-readonly WM_CONFIG_RELPATH='Library/Application Support/SweetMX/window-manager.toml'
 readonly DEFAULT_BINDING_COUNT=69
 readonly HOTKEY_LATENCY_LIMIT_MS=5.0
 readonly HOTKEY_TIMING_SAMPLES=25

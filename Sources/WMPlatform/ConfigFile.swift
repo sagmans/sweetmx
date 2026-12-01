@@ -12,6 +12,9 @@ import WMCore
 /// Reads `window-manager.toml` safely from disk, returning `nil` only when no file or link exists.
 public enum ConfigFile {
     public static func read(atPath path: String, maxBytes: Int = WMConfig.Limit.fileBytes) throws(ConfigError) -> String? {
+        guard (0 ..< Int.max).contains(maxBytes) else {
+            throw ConfigError(message: "invalid config size limit")
+        }
         let descriptor = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC)
         if descriptor < 0 {
             if errno == ENOENT {

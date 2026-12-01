@@ -96,7 +96,7 @@ public enum BindingAction: Equatable, Sendable {
 
     /// Parses one action string from a config file, resolving named workspaces via `workspaces`.
     public static func parse(_ text: String, workspaces: WorkspaceMap) throws(TextSyntaxError) -> BindingAction {
-        var words = Words(text.split(omittingEmptySubsequences: true, whereSeparator: \.isWhitespace)[...])
+        var words = Words(text)
         if words.peek == Keyword.reload {
             _ = try words.next("a command")
             let target = try String(words.next("'\(Keyword.config)'"))
@@ -129,13 +129,6 @@ public struct BindingTable: Equatable, Sendable {
         let action: String
         /// Nil for built-in defaults so a conflict never fabricates a bogus file line number.
         let line: Int?
-    }
-
-    /// Distinguishes shortcut conflicts from workspace-resolution failures so `WMConfig` never
-    /// misattributes a reserved launcher shortcut collision to a custom `[workspaces]` section.
-    enum BuildFailure: Error, Sendable {
-        case config(ConfigError)
-        case missingWorkspace(ConfigError)
     }
 
     public static let empty = BindingTable(entries: [])
@@ -203,18 +196,24 @@ public struct BindingTable: Equatable, Sendable {
         actionsByChord[chord]
     }
 
+    /// First default workspace name required by `defaultDefinitions` that is absent from
+    /// `workspaces`, or `nil` when every default workspace exists.
+    static func missingDefaultWorkspace(in workspaces: WorkspaceMap) -> String? {
+        WorkspaceMap.defaults.entries.first { workspaces.coord(for: $0.name) == nil }?.name
+    }
+
     /// Validates raw binding entries against the fixed key table, active workspaces, duplicate
     /// chords, and SweetMX's reserved launcher shortcuts.
     static func build(
         from rawEntries: [RawEntry],
         workspaces: WorkspaceMap,
         reserved: [ReservedShortcut] = ReservedShortcut.defaults
-    ) throws(BuildFailure) -> BindingTable {
+    ) throws(ConfigError) -> BindingTable {
         guard rawEntries.count <= Limit.maxBindings else {
-            throw .config(ConfigError(
+            throw ConfigError(
                 line: rawEntries[Limit.maxBindings].line,
                 message: "config exceeds maximum of \(Limit.maxBindings) bindings"
-            ))
+            )
         }
         let reservedByChord = Dictionary(reserved.map { ($0.chord, $0.owner) }, uniquingKeysWith: { first, _ in first })
         var seenLines: [KeyChord: Int?] = [:]
@@ -226,24 +225,20 @@ public struct BindingTable: Equatable, Sendable {
             do {
                 chord = try KeyChord.parse(raw.key)
             } catch {
-                throw .config(ConfigError(line: raw.line, message: error.message))
+                throw ConfigError(line: raw.line, message: error.message)
             }
             if let owner = reservedByChord[chord] {
-                throw .config(ConfigError(line: raw.line, message: "key binding '\(chord.displayName)' conflicts with \(owner)"))
+                throw ConfigError(line: raw.line, message: "key binding '\(chord.displayName)' conflicts with \(owner)")
             }
             if let firstLine = seenLines[chord] {
                 let firstDetail = firstLine.map { " (first bound on line \($0))" } ?? ""
-                throw .config(ConfigError(line: raw.line, message: "duplicate key binding '\(chord.displayName)'\(firstDetail)"))
+                throw ConfigError(line: raw.line, message: "duplicate key binding '\(chord.displayName)'\(firstDetail)")
             }
             let action: BindingAction
             do {
                 action = try BindingAction.parse(raw.action, workspaces: workspaces)
             } catch {
-                let configError = ConfigError(line: raw.line, message: error.message)
-                if error.message.hasPrefix("unknown workspace '") {
-                    throw .missingWorkspace(configError)
-                }
-                throw .config(configError)
+                throw ConfigError(line: raw.line, message: error.message)
             }
             seenLines[chord] = raw.line
             bindings.append(Binding(chord: chord, action: action))
@@ -256,7 +251,7 @@ public struct BindingTable: Equatable, Sendable {
     static func buildDefaults(
         workspaces: WorkspaceMap = .defaults,
         reserved: [ReservedShortcut] = ReservedShortcut.defaults
-    ) throws(BuildFailure) -> BindingTable {
+    ) throws(ConfigError) -> BindingTable {
         let raw = defaultDefinitions.map { RawEntry(key: $0.key, action: $0.action, line: nil) }
         return try build(from: raw, workspaces: workspaces, reserved: reserved)
     }

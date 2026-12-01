@@ -39,6 +39,12 @@ public final class KeyRegistry {
         let reference: EventHotKeyRef
     }
 
+    private enum UnregisterOperation: String {
+        case stop
+        case rollback
+        case removeObsolete = "remove-obsolete"
+    }
+
     /// Distinct from `HotkeyManager` (`'ABOX'`), so both handlers coexist on the app event target
     /// and pass non-matching events through via `eventNotHandledErr`.
     private static let signature: OSType = 0x5357_4D4B
@@ -90,7 +96,7 @@ public final class KeyRegistry {
     /// all previously bound keys pass straight through to other applications again.
     public func stop() {
         for (chord, registration) in registrations {
-            unregister(registration.reference, chord: chord, operation: "stop")
+            unregister(registration.reference, chord: chord, operation: .stop)
         }
         registrations.removeAll()
         chordByID.removeAll()
@@ -118,7 +124,7 @@ public final class KeyRegistry {
             )
             guard status == noErr, let reference else {
                 for (addedChord, registration) in added {
-                    unregister(registration.reference, chord: addedChord, operation: "rollback")
+                    unregister(registration.reference, chord: addedChord, operation: .rollback)
                 }
                 if registrations.isEmpty {
                     removeHandlerIfInstalled()
@@ -136,14 +142,14 @@ public final class KeyRegistry {
         for chord in obsolete {
             guard let old = registrations.removeValue(forKey: chord) else { continue }
             chordByID.removeValue(forKey: old.id)
-            unregister(old.reference, chord: chord, operation: "remove-obsolete")
+            unregister(old.reference, chord: chord, operation: .removeObsolete)
         }
     }
 
-    private func unregister(_ reference: EventHotKeyRef, chord: KeyChord, operation: String) {
+    private func unregister(_ reference: EventHotKeyRef, chord: KeyChord, operation: UnregisterOperation) {
         let status = UnregisterEventHotKey(reference)
         if status != noErr {
-            logger.error("Failed to unregister shortcut: operation=\(operation, privacy: .public) chord=\(chord.displayName, privacy: .public) status=\(status, privacy: .public)")
+            logger.error("Failed to unregister shortcut: operation=\(operation.rawValue, privacy: .public) chord=\(chord.displayName, privacy: .public) status=\(status, privacy: .public)")
         }
     }
 

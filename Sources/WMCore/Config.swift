@@ -182,14 +182,7 @@ public struct WMConfig: Equatable, Sendable {
             }
             rawEntries.append(BindingTable.RawEntry(key: entry.key, action: actionText, line: entry.line))
         }
-        do {
-            return try BindingTable.build(from: rawEntries, workspaces: workspaces, reserved: reserved)
-        } catch {
-            switch error {
-            case let .config(configError), let .missingWorkspace(configError):
-                throw configError
-            }
-        }
+        return try BindingTable.build(from: rawEntries, workspaces: workspaces, reserved: reserved)
     }
 
     private static func defaultBindings(
@@ -197,21 +190,12 @@ public struct WMConfig: Equatable, Sendable {
         workspacesLine: Int?,
         reserved: [ReservedShortcut]
     ) throws(ConfigError) -> BindingTable {
-        do {
-            return try BindingTable.buildDefaults(workspaces: workspaces, reserved: reserved)
-        } catch {
-            switch error {
-            case let .missingWorkspace(configError):
-                if let workspacesLine {
-                    throw ConfigError(
-                        line: workspacesLine,
-                        message: "default bindings incompatible with custom [\(SectionName.workspaces)] (\(configError.message)); define [\(SectionName.bindings)] explicitly"
-                    )
-                }
-                throw configError
-            case let .config(configError):
-                throw configError
-            }
+        if let workspacesLine, let missing = BindingTable.missingDefaultWorkspace(in: workspaces) {
+            throw ConfigError(
+                line: workspacesLine,
+                message: "default bindings incompatible with custom [\(SectionName.workspaces)] (unknown workspace '\(missing)'); define [\(SectionName.bindings)] explicitly"
+            )
         }
+        return try BindingTable.buildDefaults(workspaces: workspaces, reserved: reserved)
     }
 }

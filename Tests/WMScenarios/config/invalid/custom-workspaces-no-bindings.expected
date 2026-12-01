@@ -1,0 +1,1 @@
+wm-sim: Tests/WMScenarios/config/invalid/custom-workspaces-no-bindings.toml:3: default bindings incompatible with custom [workspaces] (unknown workspace '1'); define [bindings] explicitly

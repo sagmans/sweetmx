@@ -49,7 +49,7 @@ readonly EXPECTED_SUFFIX=.expected
 # run fails when one is missing, so deleting a file cannot make it pass.
 readonly REQUIRED_SCENARIOS=(three-way-split zoom-in zoom-create deep-zoom grid-walk destroy-zoomed zoom-out-at-root)
 # Config error cases required by the window manager plan (P3) and parser hardening.
-readonly REQUIRED_INVALID_CONFIGS=(unknown-command duplicate-key duplicate-key-alias conflict-app-search conflict-clipboard unknown-key raw-keycode int-min-coord trailing-text control-escape)
+readonly REQUIRED_INVALID_CONFIGS=(unknown-command duplicate-key duplicate-key-alias conflict-app-search conflict-clipboard unknown-key raw-keycode int-min-coord trailing-text control-escape custom-workspaces-no-bindings)
 # Random inputs in the property runs, and the lines clean runs print.
 readonly FUZZ_STEPS=100000
 readonly FUZZ_LINE="^fuzz ok: steps=${FUZZ_STEPS} seed=[0-9]+ rules=[1-9][0-9]* .*\$"

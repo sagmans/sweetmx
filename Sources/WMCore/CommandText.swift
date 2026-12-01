@@ -39,21 +39,22 @@ public enum CommandText {
     /// Reads one whole command, such as `resize left 0.1`. When `workspaces` is supplied, `goto`
     /// and `send` accept either a named workspace (`goto W`) or bounded `x y` coordinates.
     public static func command(_ text: String, workspaces: WorkspaceMap? = nil) throws(TextSyntaxError) -> Command {
-        var words = Words(text.split(omittingEmptySubsequences: true, whereSeparator: \.isWhitespace)[...])
+        var words = Words(text)
         return try parse(&words, workspaces: workspaces)
     }
 
     /// Reads one whole command from an already-tokenized `Words` stream.
     static func parse(_ words: inout Words, workspaces: WorkspaceMap? = nil) throws(TextSyntaxError) -> Command {
         let keyword = try String(words.next("a command"))
+        let command: Command
         if let workspaces, keyword == "goto" || keyword == "send" {
             let target = try parseWorkspaceTarget(&words, workspaces: workspaces)
-            return keyword == "goto" ? .gotoWorkspace(target) : .sendToWorkspace(target)
-        }
-        guard let read = readers[keyword] else {
+            command = keyword == "goto" ? .gotoWorkspace(target) : .sendToWorkspace(target)
+        } else if let read = readers[keyword] {
+            command = try read(&words)
+        } else {
             throw TextSyntaxError(message: "unknown command '\(keyword)'")
         }
-        let command = try read(&words)
         try words.end()
         return command
     }
@@ -88,7 +89,6 @@ public enum CommandText {
         }
         let x = try words.integer()
         let y = try words.integer()
-        try words.end()
         guard WorkspaceMap.Limit.coordinateRange.contains(x), WorkspaceMap.Limit.coordinateRange.contains(y) else {
             throw TextSyntaxError(message: "workspace coordinate (\(x), \(y)) is out of range")
         }
@@ -112,6 +112,10 @@ public struct Words {
 
     public init(_ words: ArraySlice<Substring>) {
         remaining = words
+    }
+
+    public init(_ text: String) {
+        self.init(text.split(omittingEmptySubsequences: true, whereSeparator: \.isWhitespace)[...])
     }
 
     public var peek: String? {

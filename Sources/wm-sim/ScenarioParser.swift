@@ -82,7 +82,7 @@ enum ScenarioParser {
     }
 
     private static func action(_ line: String) throws(TextSyntaxError) -> ScenarioLine.Action {
-        var words = Words(line.split(omittingEmptySubsequences: true, whereSeparator: \.isWhitespace)[...])
+        var words = Words(line)
         switch words.peek {
         case gapsKeyword:
             _ = try words.next("a keyword")
