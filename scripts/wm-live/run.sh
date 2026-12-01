@@ -16,8 +16,14 @@ readonly REQUIRED_TOOLS=(jq perl swiftc screencapture)
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 readonly here
-# shellcheck source=scripts/wm-live/checks.sh
-. "$here/checks.sh"
+# shellcheck source=scripts/wm-live/lib.sh
+. "$here/lib.sh"
+# shellcheck source=scripts/wm-live/checks-tiling.sh
+. "$here/checks-tiling.sh"
+# shellcheck source=scripts/wm-live/checks-hotkeys.sh
+. "$here/checks-hotkeys.sh"
+# shellcheck source=scripts/wm-live/checks-workspaces.sh
+. "$here/checks-workspaces.sh"
 
 for tool in "${REQUIRED_TOOLS[@]}"; do
 	command -v "$tool" >/dev/null 2>&1 || {

@@ -67,24 +67,16 @@ private func frames(of processes: Set<Int>) -> [[String: Any]] {
 }
 
 private func close(window: CGWindowID, of process: pid_t) {
-    var value: CFTypeRef?
-    let application = AXUIElementCreateApplication(process)
-    guard AXUIElementCopyAttributeValue(application, kAXWindowsAttribute as CFString, &value) == .success,
-          let windows = value as? [AXUIElement]
-    else { fail("cannot list the windows of process \(process); is the screen locked, or the terminal not allowed?") }
-    for element in windows {
-        var number: CGWindowID = 0
-        guard copyWindowNumber(element, &number) == .success, number == window else { continue }
-        var button: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(element, kAXCloseButtonAttribute as CFString, &button) == .success, let button,
-              CFGetTypeID(button) == AXUIElementGetTypeID()
-        else { fail("window \(window) has no close button") }
-        // The type check above is what makes this cast safe.
-        let error = AXUIElementPerformAction(unsafeDowncast(button, to: AXUIElement.self), kAXPressAction as CFString)
-        guard error == .success else { fail("the close button of window \(window) refused: \(error.rawValue)") }
-        return
+    guard let element = windowElement(id: window, of: process) else {
+        fail("cannot find accessible window \(window) of process \(process); is the screen locked, or the terminal not allowed?")
     }
-    fail("process \(process) has no window \(window)")
+    var button: CFTypeRef?
+    guard AXUIElementCopyAttributeValue(element, kAXCloseButtonAttribute as CFString, &button) == .success, let button,
+          CFGetTypeID(button) == AXUIElementGetTypeID()
+    else { fail("window \(window) has no close button") }
+    // The type check above is what makes this cast safe.
+    let error = AXUIElementPerformAction(unsafeDowncast(button, to: AXUIElement.self), kAXPressAction as CFString)
+    guard error == .success else { fail("the close button of window \(window) refused: \(error.rawValue)") }
 }
 
 private func parseFlags(_ raw: String) -> CGEventFlags? {

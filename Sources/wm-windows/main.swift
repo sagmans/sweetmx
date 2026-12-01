@@ -107,7 +107,6 @@ private final class WindowHost: NSObject, NSApplicationDelegate {
     private lazy var savePanel = NSSavePanel()
     private var keyMonitor: Any?
     private var openSignal: DispatchSourceSignal?
-    private var nextResizableIndex = 0
 
     init(invocation: Invocation) {
         self.invocation = invocation
@@ -126,7 +125,6 @@ private final class WindowHost: NSObject, NSApplicationDelegate {
             if let width = limited {
                 window.contentMinSize = NSSize(width: width, height: Design.fixedSize.height)
             }
-            nextResizableIndex += 1
         }
         for index in 0 ..< invocation.fixed {
             _ = open(index: invocation.count + index, title: Design.fixedTitlePrefix, size: Design.fixedSize, style: [.titled, .closable], editable: false)
@@ -134,9 +132,7 @@ private final class WindowHost: NSObject, NSApplicationDelegate {
         if let logPath = invocation.recordKeysPath {
             installKeyRecorder(atPath: logPath)
         } else if invocation.editable {
-            NSApp.setActivationPolicy(.regular)
-            NSApp.activate()
-            windows.first?.makeKeyAndOrderFront(nil)
+            activateRegularApp()
         }
         installOpenWindowSignal()
         FileHandle.standardOutput.write(Data("\(Design.readyPrefix)\(ProcessInfo.processInfo.processIdentifier)\n".utf8))
@@ -162,10 +158,8 @@ private final class WindowHost: NSObject, NSApplicationDelegate {
 
     private func openAdditionalWindow() {
         guard windows.count < Invocation.Limit.windows else { return }
-        let index = nextResizableIndex
-        nextResizableIndex += 1
         let window = open(
-            index: index,
+            index: windows.count,
             title: Design.titlePrefix,
             size: Design.size,
             style: [.titled, .closable, .resizable, .miniaturizable],
@@ -188,12 +182,17 @@ private final class WindowHost: NSObject, NSApplicationDelegate {
         NSApp.mainMenu = mainMenu
     }
 
-    private func installKeyRecorder(atPath path: String) {
-        FileManager.default.createFile(atPath: path, contents: Data())
-        let url = URL(fileURLWithPath: path)
+    /// Promotes the helper to a regular app and focuses its first window for keyboard/paste checks.
+    private func activateRegularApp() {
         NSApp.setActivationPolicy(.regular)
         NSApp.activate()
         windows.first?.makeKeyAndOrderFront(nil)
+    }
+
+    private func installKeyRecorder(atPath path: String) {
+        FileManager.default.createFile(atPath: path, contents: Data())
+        let url = URL(fileURLWithPath: path)
+        activateRegularApp()
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
             let flags = event.modifierFlags.intersection([.command, .option, .control, .shift]).rawValue
             let line = "\(event.keyCode):\(flags)\n"
