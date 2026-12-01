@@ -1,0 +1,4 @@
+# Two workspaces cannot occupy the same grid cell.
+[workspaces]
+"1" = [0, 0]
+W = [0, 0]

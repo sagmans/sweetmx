@@ -1,0 +1,3 @@
+# Binding Opt+Space while Clipboard History owns it must name the conflict.
+[bindings]
+"Option+Space" = "zoom in"

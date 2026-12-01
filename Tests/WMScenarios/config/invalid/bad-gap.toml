@@ -1,0 +1,3 @@
+# Negative gaps are rejected with line number.
+[gaps]
+inner = -4

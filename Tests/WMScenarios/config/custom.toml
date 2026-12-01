@@ -1,0 +1,27 @@
+# Custom config exercising aliases, literal strings, Turkish-QWERTY letters,
+# bare function keys, raw grid coordinates, and resize commands.
+[gaps]
+inner = 8
+outer = 12.5
+
+[workspaces]
+"1" = [0, 0]
+E = [1, 0]
+T = [2, 0]
+W = [0, 1]
+
+[bindings]
+"Control+Option+Left" = "focus left"
+"Alt+Control+Right" = "focus right"
+"ctrl+opt+equal" = "zoom in"
+"ctrl+opt+minus" = "zoom out"
+'ctrl+opt+\' = "split horizontal"
+"ctrl+opt+enter" = "split vertical"
+"ctrl+opt+shift+left" = "resize left 0.1"
+"Command+1" = "goto 1"
+"opt+e" = "goto E"
+"opt+shift+t" = "send T"
+"opt+w" = "goto W"
+"ctrl+opt+0" = "goto 2 -1"
+"ctrl+opt+shift+0" = "send -3 4"
+"f13" = "reload config"

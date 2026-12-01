@@ -1,0 +1,3 @@
+# Key names outside the fixed KeyNames table must be rejected with line number.
+[bindings]
+"ctrl+opt+hyperkey" = "focus left"

@@ -1,0 +1,1 @@
+wm-sim: Tests/WMScenarios/config/invalid/unknown-section.toml:2: unknown section '[mystery]'

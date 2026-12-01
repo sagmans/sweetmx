@@ -1,0 +1,1 @@
+wm-sim: Tests/WMScenarios/config/invalid/missing-modifier.toml:3: key binding 'A' needs at least one of cmd, opt, or ctrl

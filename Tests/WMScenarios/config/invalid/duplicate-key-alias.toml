@@ -1,0 +1,5 @@
+# Equivalent chord spellings must be detected as duplicates naming both lines.
+[bindings]
+"ctrl+opt+h" = "grid left"
+"ctrl+opt+l" = "grid right"
+"Option+Control+H" = "focus left"

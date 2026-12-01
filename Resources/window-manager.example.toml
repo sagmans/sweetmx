@@ -1,0 +1,143 @@
+# SweetMX Window Manager example configuration.
+#
+# Copy this file to:
+#   ~/Library/Application Support/SweetMX/window-manager.toml
+#
+# Reload changes without restarting SweetMX via Ctrl+Opt+R (or "Reload Window
+# Manager Config" in the SweetMX menu). A broken config is rejected with its
+# line number and leaves the currently active shortcuts untouched.
+#
+# Keyboard layout notes:
+# - Turkish-QWERTY-PC uses Option+E (€), Option+N (~), Option+Q (@), and
+#   Option+T (₺) for common programming symbols, and Option+H/J/K/L may be used
+#   for directional navigation. The default letter workspaces below omit E, N,
+#   Q, T, C, F, H, J, K, and L so typing is unaffected. You can still bind any
+#   letter explicitly in [workspaces] and [bindings].
+# - macOS binds Cmd+Shift+3, Cmd+Shift+4, and Cmd+Shift+5 to Screenshot tools
+#   by default. Disable those shortcuts in System Settings or rebind send keys
+#   below if you use workspaces 3, 4, or 5.
+# - SweetMX reserves your active App Search (default Cmd+Space) and Clipboard
+#   History (default Opt+Space) shortcuts; binding either here is rejected.
+
+[gaps]
+# Space between neighboring windows and around the display edge, in points.
+inner = 0
+outer = 0
+
+[workspaces]
+# Map each workspace name to a unique [x, y] cell on the 2D workspace grid.
+# Numbered workspaces sit along row 0: (0, 0) through (9, 0).
+"1" = [0, 0]
+"2" = [1, 0]
+"3" = [2, 0]
+"4" = [3, 0]
+"5" = [4, 0]
+"6" = [5, 0]
+"7" = [6, 0]
+"8" = [7, 0]
+"9" = [8, 0]
+"10" = [9, 0]
+
+# Letter workspaces sit along row 1 (safe defaults for Turkish-QWERTY-PC).
+A = [0, 1]
+B = [1, 1]
+D = [2, 1]
+G = [3, 1]
+I = [4, 1]
+M = [5, 1]
+O = [6, 1]
+P = [7, 1]
+R = [8, 1]
+S = [9, 1]
+U = [10, 1]
+V = [11, 1]
+W = [12, 1]
+X = [13, 1]
+Y = [14, 1]
+Z = [15, 1]
+
+[bindings]
+# Move across the workspace grid
+"ctrl+opt+h" = "grid left"
+"ctrl+opt+j" = "grid down"
+"ctrl+opt+k" = "grid up"
+"ctrl+opt+l" = "grid right"
+
+# Zoom in and out of the focused node
+"ctrl+opt+=" = "zoom in"
+"ctrl+opt+-" = "zoom out"
+
+# Move focus inside the current view
+"ctrl+opt+left" = "focus left"
+"ctrl+opt+right" = "focus right"
+"ctrl+opt+up" = "focus up"
+"ctrl+opt+down" = "focus down"
+
+# Move the focused window through the tree
+"ctrl+opt+shift+h" = "move left"
+"ctrl+opt+shift+j" = "move down"
+"ctrl+opt+shift+k" = "move up"
+"ctrl+opt+shift+l" = "move right"
+
+# Split the focused window horizontally or vertically
+"ctrl+opt+\\" = "split horizontal"
+"ctrl+opt+return" = "split vertical"
+
+# Reload this config file atomically
+"ctrl+opt+r" = "reload config"
+
+# Jump to and send windows to numbered workspaces (Cmd+1..9 -> 1..9, Cmd+0 -> 10)
+"cmd+1" = "goto 1"
+"cmd+shift+1" = "send 1"
+"cmd+2" = "goto 2"
+"cmd+shift+2" = "send 2"
+"cmd+3" = "goto 3"
+"cmd+shift+3" = "send 3"
+"cmd+4" = "goto 4"
+"cmd+shift+4" = "send 4"
+"cmd+5" = "goto 5"
+"cmd+shift+5" = "send 5"
+"cmd+6" = "goto 6"
+"cmd+shift+6" = "send 6"
+"cmd+7" = "goto 7"
+"cmd+shift+7" = "send 7"
+"cmd+8" = "goto 8"
+"cmd+shift+8" = "send 8"
+"cmd+9" = "goto 9"
+"cmd+shift+9" = "send 9"
+"cmd+0" = "goto 10"
+"cmd+shift+0" = "send 10"
+
+# Jump to and send windows to letter workspaces
+"opt+a" = "goto A"
+"opt+shift+a" = "send A"
+"opt+b" = "goto B"
+"opt+shift+b" = "send B"
+"opt+d" = "goto D"
+"opt+shift+d" = "send D"
+"opt+g" = "goto G"
+"opt+shift+g" = "send G"
+"opt+i" = "goto I"
+"opt+shift+i" = "send I"
+"opt+m" = "goto M"
+"opt+shift+m" = "send M"
+"opt+o" = "goto O"
+"opt+shift+o" = "send O"
+"opt+p" = "goto P"
+"opt+shift+p" = "send P"
+"opt+r" = "goto R"
+"opt+shift+r" = "send R"
+"opt+s" = "goto S"
+"opt+shift+s" = "send S"
+"opt+u" = "goto U"
+"opt+shift+u" = "send U"
+"opt+v" = "goto V"
+"opt+shift+v" = "send V"
+"opt+w" = "goto W"
+"opt+shift+w" = "send W"
+"opt+x" = "goto X"
+"opt+shift+x" = "send X"
+"opt+y" = "goto Y"
+"opt+shift+y" = "send Y"
+"opt+z" = "goto Z"
+"opt+shift+z" = "send Z"

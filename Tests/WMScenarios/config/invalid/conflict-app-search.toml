@@ -1,0 +1,3 @@
+# Binding Cmd+Space while App Search owns it must name the conflict.
+[bindings]
+"cmd+space" = "focus left"

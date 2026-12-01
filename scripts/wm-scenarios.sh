@@ -38,14 +38,22 @@ readonly EXIT_UNAVAILABLE=69
 readonly SCENARIO_DIR=Tests/WMScenarios
 # Files the model must refuse; each has the one error line it must print.
 readonly INVALID_DIR="$SCENARIO_DIR/invalid"
+readonly CONFIG_DIR="$SCENARIO_DIR/config"
+readonly INVALID_CONFIG_DIR="$CONFIG_DIR/invalid"
+readonly EXAMPLE_CONFIG=Resources/window-manager.example.toml
 readonly SCENARIO_SUFFIX=.scn
+readonly CONFIG_SUFFIX=.toml
 readonly EXPECTED_SUFFIX=.expected
 # The scenarios that the window manager plan names as proof of the model. The
 # run fails when one is missing, so deleting a file cannot make it pass.
 readonly REQUIRED_SCENARIOS=(three-way-split zoom-in zoom-create deep-zoom grid-walk destroy-zoomed zoom-out-at-root)
-# Random inputs in the property run, and the line a clean run prints.
+# Config error cases required by the window manager plan (P3).
+readonly REQUIRED_INVALID_CONFIGS=(unknown-command duplicate-key duplicate-key-alias conflict-app-search conflict-clipboard unknown-key raw-keycode)
+# Random inputs in the property runs, and the lines clean runs print.
 readonly FUZZ_STEPS=100000
 readonly FUZZ_LINE="^fuzz ok: steps=${FUZZ_STEPS} seed=[0-9]+ rules=[1-9][0-9]* .*\$"
+readonly CONFIG_FUZZ_STEPS=10000
+readonly CONFIG_FUZZ_LINE="^config fuzz ok: steps=${CONFIG_FUZZ_STEPS} seed=[0-9]+ accepted=[1-9][0-9]* rejected=[1-9][0-9]*\$"
 
 if ! command -v timeout >/dev/null 2>&1; then
 	printf '❌ wm-scenarios: timeout is not installed\n' >&2
@@ -168,6 +176,28 @@ scenario_files() {
 	done
 }
 
+# config_files <folder> <exit> <stream>: runs every TOML config scenario file
+# in a folder through `wm-sim --check-config`.
+config_files() {
+	local folder=$1 expected=$2 stream=$3 file base found=0
+	for file in "$folder"/*"$CONFIG_SUFFIX"; do
+		[[ -f "$file" ]] || continue
+		found=$((found + 1))
+		base=${file%"$CONFIG_SUFFIX"}
+		if [[ ! -f "$base$EXPECTED_SUFFIX" ]]; then
+			fail "$file has no ${base##*/}$EXPECTED_SUFFIX"
+		else
+			scenario_exact "$file" "$expected" "$stream" "$base$EXPECTED_SUFFIX" "$SIMULATOR" --check-config "$file"
+		fi
+	done
+	[[ "$found" -gt 0 ]] || fail "no config file in $folder"
+	for file in "$folder"/*"$EXPECTED_SUFFIX"; do
+		[[ -f "$file" ]] || continue
+		[[ "${file##*/}" == "defaults$EXPECTED_SUFFIX" ]] && continue
+		[[ -f "${file%"$EXPECTED_SUFFIX"}$CONFIG_SUFFIX" ]] || fail "$file has no config file"
+	done
+}
+
 scenario "$SIMULATOR --version prints the version" "$RUN_SECONDS" "$EXIT_OK" "$VERSION_LINE" "$EMPTY" "$SIMULATOR" --version
 # A tool that ignored a bad command line would let a later scenario pass
 # without running it.
@@ -175,14 +205,27 @@ scenario "$SIMULATOR rejects no argument" "$RUN_SECONDS" "$EXIT_USAGE" "$EMPTY" 
 scenario "$SIMULATOR rejects an unknown flag" "$RUN_SECONDS" "$EXIT_USAGE" "$EMPTY" "$USAGE_LINE" "$SIMULATOR" --no-such-flag
 scenario "$SIMULATOR rejects an extra argument" "$RUN_SECONDS" "$EXIT_USAGE" "$EMPTY" "$USAGE_LINE" "$SIMULATOR" --version extra
 scenario "$SIMULATOR rejects a missing scenario file" "$RUN_SECONDS" "$EXIT_NO_INPUT" "$EMPTY" "${SIMULATOR}: .*: cannot read the file" "$SIMULATOR" "$SCENARIO_DIR/no-such-file$SCENARIO_SUFFIX"
+scenario "$SIMULATOR rejects a missing config file" "$RUN_SECONDS" "$EXIT_NO_INPUT" "$EMPTY" "${SIMULATOR}: .*: cannot read the file" "$SIMULATOR" --check-config "$CONFIG_DIR/no-such-file$CONFIG_SUFFIX"
 scenario "$SIMULATOR rejects a property run of no steps" "$RUN_SECONDS" "$EXIT_USAGE" "$EMPTY" "$USAGE_LINE" "$SIMULATOR" --fuzz 0
 scenario "$SIMULATOR rejects a seed that is not a number" "$RUN_SECONDS" "$EXIT_USAGE" "$EMPTY" "$USAGE_LINE" "$SIMULATOR" --fuzz 10 --seed x
+scenario "$SIMULATOR rejects a config fuzz run of no steps" "$RUN_SECONDS" "$EXIT_USAGE" "$EMPTY" "$USAGE_LINE" "$SIMULATOR" --fuzz-config 0
 
 for name in "${REQUIRED_SCENARIOS[@]}"; do
 	[[ -f "$SCENARIO_DIR/$name$SCENARIO_SUFFIX" ]] || fail "required scenario $name is missing"
 done
 scenario_files "$SCENARIO_DIR" "$EXIT_OK" stdout
 scenario_files "$INVALID_DIR" "$EXIT_DATA" stderr
+
+# Config validation scenarios: built-in defaults, shipped example config, valid
+# custom configs, required error cases, and seeded parser fuzzing.
+for name in "${REQUIRED_INVALID_CONFIGS[@]}"; do
+	[[ -f "$INVALID_CONFIG_DIR/$name$CONFIG_SUFFIX" ]] || fail "required invalid config $name is missing"
+done
+scenario_exact "$SIMULATOR --check-defaults matches defaults.expected" "$EXIT_OK" stdout "$CONFIG_DIR/defaults$EXPECTED_SUFFIX" "$SIMULATOR" --check-defaults
+scenario_exact "$EXAMPLE_CONFIG matches defaults.expected" "$EXIT_OK" stdout "$CONFIG_DIR/defaults$EXPECTED_SUFFIX" "$SIMULATOR" --check-config "$EXAMPLE_CONFIG"
+config_files "$CONFIG_DIR" "$EXIT_OK" stdout
+config_files "$INVALID_CONFIG_DIR" "$EXIT_DATA" stderr
+scenario "$SIMULATOR --fuzz-config $CONFIG_FUZZ_STEPS keeps every config rule" "$RUN_SECONDS" "$EXIT_OK" "$CONFIG_FUZZ_LINE" "$EMPTY" "$SIMULATOR" --fuzz-config "$CONFIG_FUZZ_STEPS"
 
 # Random inputs with the rules of a sound state checked after each one. The
 # seed is fixed, so the run is the same on every machine and a failure can be

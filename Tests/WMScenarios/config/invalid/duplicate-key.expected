@@ -1,0 +1,1 @@
+wm-sim: Tests/WMScenarios/config/invalid/duplicate-key.toml:5: duplicate key binding 'Ctrl+Opt+H' (first bound on line 3)

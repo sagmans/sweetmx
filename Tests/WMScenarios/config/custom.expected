@@ -1,0 +1,19 @@
+gaps 8 12.5
+workspace 1 0,0
+workspace E 1,0
+workspace T 2,0
+workspace W 0,1
+bind Ctrl+Opt+Left -> focus left
+bind Ctrl+Opt+Right -> focus right
+bind Ctrl+Opt+= -> zoom in
+bind Ctrl+Opt+- -> zoom out
+bind Ctrl+Opt+\ -> split horizontal
+bind Ctrl+Opt+Return -> split vertical
+bind Ctrl+Opt+Shift+Left -> resize left 0.1
+bind Cmd+1 -> goto 0 0
+bind Opt+E -> goto 1 0
+bind Opt+Shift+T -> send 2 0
+bind Opt+W -> goto 0 1
+bind Ctrl+Opt+0 -> goto 2 -1
+bind Ctrl+Opt+Shift+0 -> send -3 4
+bind F13 -> reload config

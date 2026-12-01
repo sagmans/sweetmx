@@ -1,0 +1,1 @@
+wm-sim: Tests/WMScenarios/config/invalid/unknown-command.toml:4: unknown command 'fly'

@@ -1,13 +1,15 @@
 # AGENTS.md
 
 SweetMX: a macOS launcher (app search and clipboard history) in Swift. See
-`README.md` and `docs/TESTING.md`.
+`README.md`, `docs/TESTING.md`, and `docs/WINDOW-MANAGER.md`.
 
 ## Targets
 
 `Package.swift` holds the app and the window manager. The window manager is off
 by default; its switch is in the SweetMX menu. On, it tiles the windows of the
-apps in the Dock on one screen, and it needs the permission to control the Mac.
+apps in the Dock on one screen, loads bindings from
+`~/Library/Application Support/SweetMX/window-manager.toml` (falling back to
+built-in defaults), and needs the permission to control the Mac.
 
 | Target       | Holds                                                                         | May import                       |
 | ------------ | ----------------------------------------------------------------------------- | -------------------------------- |

@@ -1,0 +1,4 @@
+# Partial config overriding only gaps keeps the default workspaces and bindings.
+[gaps]
+inner = 6
+outer = 10

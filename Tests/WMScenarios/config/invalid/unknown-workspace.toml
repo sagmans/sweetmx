@@ -1,0 +1,6 @@
+# Referencing an undefined workspace name must fail with line number.
+[workspaces]
+"1" = [0, 0]
+
+[bindings]
+"opt+z" = "goto Z"

@@ -8,6 +8,11 @@ import Foundation
 // Usage: probe locked                 exit 0 when the screen is unlocked
 //        probe frames <pid>...        the on-screen windows of the processes, as JSON
 //        probe close <pid> <window>   press the close button of one window
+//        probe key <keycode> <mods>   post synthetic key press and print CLOCK_UPTIME_RAW ns
+//        probe type <text>            post synthetic unbound ASCII text keystrokes
+//        probe activate <pid>         bring the process to the front via Accessibility
+//        probe ax-text <pid>          print the first AXTextArea value of the process
+//        probe has-panel <pid>        exit 0 when the process shows a panel >= 200x100 pt
 
 private enum Exit {
     static let usage: Int32 = 64
@@ -18,6 +23,10 @@ private enum Exit {
 private let lockedKey = "CGSSessionScreenIsLocked"
 /// Normal windows are on layer 0; menus, the Dock and overlays are on other layers.
 private let normalLayer = 0
+private let panelMinimumWidth = 200.0
+private let panelMinimumHeight = 100.0
+private let keystrokePauseMicros: useconds_t = 3_000
+private let maxAccessibilityDepth = 12
 
 /// The private call that names the window behind an Accessibility element; see
 /// `Sources/WMPlatform/Accessibility.swift`.
@@ -71,6 +80,95 @@ private func close(window: CGWindowID, of process: pid_t) {
     fail("process \(process) has no window \(window)")
 }
 
+private func parseFlags(_ raw: String) -> CGEventFlags? {
+    if raw == "none" {
+        return []
+    }
+    var flags: CGEventFlags = []
+    for part in raw.split(separator: ",") {
+        switch part {
+        case "ctrl": flags.insert(.maskControl)
+        case "opt": flags.insert(.maskAlternate)
+        case "cmd": flags.insert(.maskCommand)
+        case "shift": flags.insert(.maskShift)
+        default: return nil
+        }
+    }
+    return flags
+}
+
+private func postKey(code: CGKeyCode, flags: CGEventFlags) -> UInt64 {
+    guard let source = CGEventSource(stateID: .hidSystemState),
+          let down = CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: true),
+          let up = CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: false)
+    else { fail("cannot create synthetic keyboard event") }
+    down.flags = flags
+    up.flags = flags
+    let timestamp = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
+    down.post(tap: .cghidEventTap)
+    up.post(tap: .cghidEventTap)
+    return timestamp
+}
+
+private func typeText(_ text: String) {
+    guard let source = CGEventSource(stateID: .hidSystemState) else {
+        fail("cannot create event source for typing")
+    }
+    for unit in text.utf16 {
+        var character = unit
+        guard let down = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: true),
+              let up = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: false)
+        else { fail("cannot create synthetic character event") }
+        down.keyboardSetUnicodeString(stringLength: 1, unicodeString: &character)
+        up.keyboardSetUnicodeString(stringLength: 1, unicodeString: &character)
+        down.post(tap: .cghidEventTap)
+        up.post(tap: .cghidEventTap)
+        usleep(keystrokePauseMicros)
+    }
+}
+
+private func activate(process: pid_t) {
+    let application = AXUIElementCreateApplication(process)
+    let error = AXUIElementSetAttributeValue(application, kAXFrontmostAttribute as CFString, kCFBooleanTrue)
+    guard error == .success else { fail("cannot activate process \(process): \(error.rawValue)") }
+}
+
+private func findTextArea(in element: AXUIElement, depth: Int) -> String? {
+    guard depth <= maxAccessibilityDepth else { return nil }
+    var roleRef: CFTypeRef?
+    if AXUIElementCopyAttributeValue(element, kAXRoleAttribute as CFString, &roleRef) == .success,
+       roleRef as? String == kAXTextAreaRole
+    {
+        var valueRef: CFTypeRef?
+        if AXUIElementCopyAttributeValue(element, kAXValueAttribute as CFString, &valueRef) == .success,
+           let text = valueRef as? String
+        {
+            return text
+        }
+    }
+    var childrenRef: CFTypeRef?
+    guard AXUIElementCopyAttributeValue(element, kAXChildrenAttribute as CFString, &childrenRef) == .success,
+          let children = childrenRef as? [AXUIElement]
+    else { return nil }
+    for child in children {
+        if let found = findTextArea(in: child, depth: depth + 1) {
+            return found
+        }
+    }
+    return nil
+}
+
+private func hasPanel(process: Int) -> Bool {
+    let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+    return windows.contains { window in
+        guard window[kCGWindowOwnerPID as String] as? Int == process,
+              let alpha = window[kCGWindowAlpha as String] as? Double, alpha > 0,
+              let bounds = window[kCGWindowBounds as String] as? [String: Double]
+        else { return false }
+        return (bounds["Width"] ?? 0) >= panelMinimumWidth && (bounds["Height"] ?? 0) >= panelMinimumHeight
+    }
+}
+
 private let arguments = Array(CommandLine.arguments.dropFirst())
 switch arguments.first {
 case "locked" where arguments.count == 1:
@@ -83,6 +181,25 @@ case "frames" where arguments.count > 1:
 case "close" where arguments.count == 3:
     guard let process = pid_t(arguments[1]), let window = CGWindowID(arguments[2]) else { fail("a process ID and a window are numbers", Exit.usage) }
     close(window: window, of: process)
+case "key" where arguments.count == 3:
+    guard let code = CGKeyCode(arguments[1]), let flags = parseFlags(arguments[2]) else {
+        fail("expected numeric keycode and modifier list (ctrl,opt,cmd,shift or none)", Exit.usage)
+    }
+    let timestamp = postKey(code: code, flags: flags)
+    FileHandle.standardOutput.write(Data("\(timestamp)\n".utf8))
+case "type" where arguments.count == 2:
+    typeText(arguments[1])
+case "activate" where arguments.count == 2:
+    guard let process = pid_t(arguments[1]) else { fail("a process ID is a number", Exit.usage) }
+    activate(process: process)
+case "ax-text" where arguments.count == 2:
+    guard let process = pid_t(arguments[1]) else { fail("a process ID is a number", Exit.usage) }
+    let app = AXUIElementCreateApplication(process)
+    guard let text = findTextArea(in: app, depth: 0) else { fail("no AXTextArea found for process \(process)") }
+    FileHandle.standardOutput.write(Data(text.utf8))
+case "has-panel" where arguments.count == 2:
+    guard let process = Int(arguments[1]) else { fail("a process ID is a number", Exit.usage) }
+    exit(hasPanel(process: process) ? 0 : Exit.failed)
 default:
-    fail("usage: probe locked | frames <pid>... | close <pid> <window>", Exit.usage)
+    fail("usage: probe locked | frames <pid>... | close <pid> <window> | key <code> <mods> | type <text> | activate <pid> | ax-text <pid> | has-panel <pid>", Exit.usage)
 }

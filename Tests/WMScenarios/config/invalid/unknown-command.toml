@@ -1,0 +1,4 @@
+# Unknown command on line 4 must be rejected with its line number.
+[bindings]
+"ctrl+opt+h" = "grid left"
+"ctrl+opt+l" = "fly away"

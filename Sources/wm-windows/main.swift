@@ -11,7 +11,7 @@ import AppKit
 private struct Invocation {
     static let toolName = "wm-windows"
     static let usage = "usage: \(toolName) [--count <1-\(Limit.windows)>] [--fixed <0-\(Limit.windows)>] [--min-width <points>] "
-        + "[--save-dialog <seconds>] [--lifetime <seconds>]"
+        + "[--save-dialog <seconds>] [--record-keys <path>] [--lifetime <seconds>]"
 
     enum Limit {
         /// More windows than any check opens; it only stops a typing mistake from filling the screen.
@@ -31,6 +31,9 @@ private struct Invocation {
     /// A Save dialog of the system opens after this long, as a window of its own. A window
     /// manager must leave it floating and keep the layout as it is.
     var saveDialogDelay: Double?
+    /// When set, focuses the first window and logs every local key-down received to this file so
+    /// a live check can prove that keys reach apps when the window manager is off.
+    var recordKeysPath: String?
     /// The process ends by itself after this long, so a check that fails half way cannot leave
     /// windows on the screen for good.
     var lifetime = 300.0
@@ -54,6 +57,9 @@ private struct Invocation {
             case "--save-dialog":
                 guard let seconds = Double(value), Limit.dialogDelay.contains(seconds) else { return nil }
                 invocation.saveDialogDelay = seconds
+            case "--record-keys":
+                guard !value.isEmpty else { return nil }
+                invocation.recordKeysPath = value
             case "--lifetime":
                 guard let seconds = Double(value), Limit.lifetime.contains(seconds) else { return nil }
                 invocation.lifetime = seconds
@@ -88,6 +94,7 @@ private final class WindowHost: NSObject, NSApplicationDelegate {
     private let invocation: Invocation
     private var windows: [NSWindow] = []
     private lazy var savePanel = NSSavePanel()
+    private var keyMonitor: Any?
 
     init(invocation: Invocation) {
         self.invocation = invocation
@@ -107,12 +114,33 @@ private final class WindowHost: NSObject, NSApplicationDelegate {
         for index in 0 ..< invocation.fixed {
             _ = open(index: invocation.count + index, title: Design.fixedTitlePrefix, size: Design.fixedSize, style: [.titled, .closable])
         }
+        if let logPath = invocation.recordKeysPath {
+            installKeyRecorder(atPath: logPath)
+        }
         FileHandle.standardOutput.write(Data("\(Design.readyPrefix)\(ProcessInfo.processInfo.processIdentifier)\n".utf8))
         Timer.scheduledTimer(withTimeInterval: invocation.lifetime, repeats: false) { _ in exit(EXIT_SUCCESS) }
         if let delay = invocation.saveDialogDelay {
             Timer.scheduledTimer(withTimeInterval: delay, repeats: false) { [weak self] _ in
                 MainActor.assumeIsolated { self?.openSaveDialog() }
             }
+        }
+    }
+
+    private func installKeyRecorder(atPath path: String) {
+        FileManager.default.createFile(atPath: path, contents: Data())
+        let url = URL(fileURLWithPath: path)
+        NSApp.setActivationPolicy(.regular)
+        NSApp.activate()
+        windows.first?.makeKeyAndOrderFront(nil)
+        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+            let flags = event.modifierFlags.intersection([.command, .option, .control, .shift]).rawValue
+            let line = "\(event.keyCode):\(flags)\n"
+            if let handle = try? FileHandle(forWritingTo: url) {
+                defer { try? handle.close() }
+                _ = try? handle.seekToEnd()
+                try? handle.write(contentsOf: Data(line.utf8))
+            }
+            return nil
         }
     }
 

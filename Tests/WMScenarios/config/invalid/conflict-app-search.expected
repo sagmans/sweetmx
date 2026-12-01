@@ -1,0 +1,1 @@
+wm-sim: Tests/WMScenarios/config/invalid/conflict-app-search.toml:3: key binding 'Cmd+Space' conflicts with App Search

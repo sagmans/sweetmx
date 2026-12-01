@@ -1,0 +1,3 @@
+# Typing keys require at least one of cmd, opt, or ctrl.
+[bindings]
+"a" = "focus left"

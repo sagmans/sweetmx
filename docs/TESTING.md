@@ -209,21 +209,27 @@ exit status with the expected result. The checks are in
 make wm-scenarios
 ```
 
-| Scenario                                    | Passes when                                   |
-| ------------------------------------------- | --------------------------------------------- |
-| `wm-sim --version`                          | It prints `wm-sim` and the model version.     |
-| `wm-sim` with no argument                   | It prints the usage text and exits 64.        |
-| `wm-sim` with an unknown flag               | It prints the usage text and exits 64.        |
-| `wm-sim --version` with an extra argument   | It prints the usage text and exits 64.        |
-| `wm-sim` with a file that does not exist    | It says it cannot read the file and exits 66. |
-| `wm-sim --fuzz 0`, or a seed of `x`         | It prints the usage text and exits 64.        |
-| Each file in `Tests/WMScenarios/`           | The output equals its `.expected` file.       |
-| Each file in `Tests/WMScenarios/invalid/`   | It prints the one expected error, exits 65.   |
-| `wm-sim --fuzz 100000`                      | Every rule holds after each random input.     |
-| `wmctl` with no request                     | It prints the usage text and exits 64.        |
-| `wmctl` with a request it does not know     | It prints the usage text and exits 64.        |
-| `wmctl query` with no build listening       | It says no build listens and exits 69.        |
-| `wmctl` with a socket path that is too long | It refuses the path and exits 64.             |
+| Scenario                                         | Passes when                                            |
+| ------------------------------------------------ | ------------------------------------------------------ |
+| `wm-sim --version`                               | It prints `wm-sim` and the model version.              |
+| `wm-sim` with no argument                        | It prints the usage text and exits 64.                 |
+| `wm-sim` with an unknown flag                    | It prints the usage text and exits 64.                 |
+| `wm-sim --version` with an extra argument        | It prints the usage text and exits 64.                 |
+| `wm-sim` with a file that does not exist         | It says it cannot read the file and exits 66.          |
+| `wm-sim --fuzz 0`, or a seed of `x`              | It prints the usage text and exits 64.                 |
+| `wm-sim --fuzz-config 0`                         | It prints the usage text and exits 64.                 |
+| Each file in `Tests/WMScenarios/`                | The output equals its `.expected` file.                |
+| Each file in `Tests/WMScenarios/invalid/`        | It prints the one expected error, exits 65.            |
+| `wm-sim --check-defaults`                        | Every default binding parses and matches expected.     |
+| `wm-sim --check-config` on example TOML          | Example config matches built-in defaults identically.  |
+| Each file in `Tests/WMScenarios/config/`         | Parsed summary matches its `.expected` file.           |
+| Each file in `Tests/WMScenarios/config/invalid/` | It prints the expected line-numbered error, exits 65.  |
+| `wm-sim --fuzz-config 10000`                     | Random/adversarial TOML never crashes or breaks rules. |
+| `wm-sim --fuzz 100000`                           | Every rule holds after each random input.              |
+| `wmctl` with no request                          | It prints the usage text and exits 64.                 |
+| `wmctl` with a request it does not know          | It prints the usage text and exits 64.                 |
+| `wmctl query` with no build listening            | It says no build listens and exits 69.                 |
+| `wmctl` with a socket path that is too long      | It refuses the path and exits 64.                      |
 
 The model version is `WMVersion.current` in `Sources/WMCore`. It is apart from
 the app version in `Resources/Info.plist`.
@@ -369,6 +375,7 @@ the socket has mode 0600, and the build refuses a caller with another user ID.
 | `wmctl do <command>`                       | Runs one model command (as in a scenario file), then `query`. |
 | `wmctl scope <pid>...`, `wmctl scope none` | Limits tiling to these processes, or removes the limit.       |
 | `wmctl on`, `wmctl off`                    | Turns tiling on or off for this run; the setting stays.       |
+| `wmctl reload`                             | Reloads `window-manager.toml` and swaps bindings atomically.  |
 | `wmctl launcher`                           | Opens and closes the launcher; prints the time in ms.         |
 | `wmctl fault permission`                   | Acts out a withdrawn permission.                              |
 | `wmctl fault crash`                        | Makes the build crash, to prove that hidden windows return.   |
@@ -397,20 +404,26 @@ processes with `wmctl scope`, gives the build a home folder of its own, starts
 it with tiling off whatever setting is saved, and ends each process by its ID.
 No check moves a window that it did not open.
 
-| Check              | Passes when                                                                                                                                  |
-| ------------------ | -------------------------------------------------------------------------------------------------------------------------------------------- |
-| `tile_three`       | Three TextEdit windows tile within 2 pt of `wmctl query`; closing the middle one makes the other two fill the screen. Writes the screenshot. |
-| `tile_and_restore` | Helper windows tile, a window keeps its smallest width, and `wmctl off` gives each window its first frame.                                   |
-| `float`            | A Save dialog, a fixed-size window and the launcher leave the layout as it was.                                                              |
-| `app_killed`       | After SIGKILL to an app with a tiled window, the gap closes within 1 s.                                                                      |
-| `sigterm`          | After SIGTERM to SweetMX, each hidden window is on the screen.                                                                               |
-| `crash`            | After a crash of SweetMX, each hidden window is on the screen.                                                                               |
-| `permission`       | Tiling stops, the status names the cause, and the launcher opens.                                                                            |
-| `stopped_app`      | With a tiled app stopped (SIGSTOP), the launcher opens as fast as before.                                                                    |
-| `stranded`         | A window left hidden at a stop, because its app was stopped, returns to its first frame when the app runs again.                             |
-| `stranded_restart` | The same with tiling started again in between: the next stop gives each window its first frame, not the corner.                              |
-| `release_program`  | The release program holds no control socket code; a development build fails the same check.                                                  |
-| `timing`           | `make benchmark-windows` passes; see [PERFORMANCE.md](PERFORMANCE.md).                                                                       |
+| Check                  | Passes when                                                                                                                                  |
+| ---------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| `tile_three`           | Three TextEdit windows tile within 2 pt of `wmctl query`; closing the middle one makes the other two fill the screen. Writes the screenshot. |
+| `tile_and_restore`     | Helper windows tile, a window keeps its smallest width, and `wmctl off` gives each window its first frame.                                   |
+| `float`                | A Save dialog, a fixed-size window and the launcher leave the layout as it was.                                                              |
+| `app_killed`           | After SIGKILL to an app with a tiled window, the gap closes within 1 s.                                                                      |
+| `sigterm`              | After SIGTERM to SweetMX, each hidden window is on the screen.                                                                               |
+| `crash`                | After a crash of SweetMX, each hidden window is on the screen.                                                                               |
+| `permission`           | Tiling stops, the status names the cause, and the launcher opens.                                                                            |
+| `stopped_app`          | With a tiled app stopped (SIGSTOP), the launcher opens as fast as before.                                                                    |
+| `stranded`             | A window left hidden at a stop, because its app was stopped, returns to its first frame when the app runs again.                             |
+| `stranded_restart`     | The same with tiling started again in between: the next stop gives each window its first frame, not the corner.                              |
+| `release_program`      | The release program holds no control socket code; a development build fails the same check.                                                  |
+| `timing`               | `make benchmark-windows` passes; see [PERFORMANCE.md](PERFORMANCE.md).                                                                       |
+| `hotkeys_defaults`     | Synthetic key events for default bindings update state and `lastHotkey` in `wmctl query`.                                                    |
+| `hotkeys_reload`       | Broken config reload reports one line-numbered error and keeps old bindings; valid reload swaps atomically.                                  |
+| `hotkeys_unbound_text` | 200 unbound characters typed into TextEdit all arrive untouched.                                                                             |
+| `hotkeys_switch_off`   | `Cmd+1` is intercepted while tiling is on, and reaches the focused app after `wmctl off`.                                                    |
+| `hotkeys_launcher`     | `Cmd+Space` and `Opt+Space` still open App Search and Clipboard History while tiling is on.                                                  |
+| `hotkeys_timing`       | Median latency from synthetic key press to command dispatch (no window moves) is under 5 ms.                                                 |
 
 `tile_three` uses TextEdit, which another window manager would also move. When
 AeroSpace runs, the check stops unless `WM_LIVE_USE_OTHER_MANAGER=1` lets it

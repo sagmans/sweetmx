@@ -1,0 +1,3 @@
+# Raw virtual key codes are never accepted in config files.
+[bindings]
+"ctrl+opt+0x31" = "focus left"

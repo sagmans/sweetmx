@@ -1,0 +1,1 @@
+wm-sim: Tests/WMScenarios/config/invalid/conflict-clipboard.toml:3: key binding 'Opt+Space' conflicts with Clipboard History

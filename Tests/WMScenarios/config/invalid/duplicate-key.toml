@@ -1,0 +1,5 @@
+# Duplicate key combination must name both lines (line 3 and line 5).
+[bindings]
+"ctrl+opt+h" = "grid left"
+"ctrl+opt+l" = "grid right"
+"ctrl+opt+h" = "focus left"

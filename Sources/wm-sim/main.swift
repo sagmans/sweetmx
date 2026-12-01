@@ -17,14 +17,21 @@ private enum Invocation {
     static let toolName = "wm-sim"
     static let versionFlag = "--version"
     static let fuzzFlag = "--fuzz"
+    static let fuzzConfigFlag = "--fuzz-config"
+    static let checkConfigFlag = "--check-config"
+    static let checkDefaultsFlag = "--check-defaults"
     static let seedFlag = "--seed"
     /// A scenario file may not start with this, so a mistyped flag is never read as a file name.
     static let flagPrefix = "-"
-    static let usage = "usage: \(toolName) \(versionFlag) | <scenario-file> | \(fuzzFlag) <steps> [\(seedFlag) <number>]"
+    static let usage = "usage: \(toolName) \(versionFlag) | <scenario-file> | \(checkConfigFlag) <config-file> "
+        + "| \(checkDefaultsFlag) | \(fuzzFlag) <steps> [\(seedFlag) <number>] | \(fuzzConfigFlag) <steps> [\(seedFlag) <number>]"
 
     case version
     case scenario(path: String)
+    case checkConfig(path: String)
+    case checkDefaults
     case fuzz(steps: Int, seed: UInt64)
+    case fuzzConfig(steps: Int, seed: UInt64)
 
     /// Anything but a known form is nil and fails with the usage text: a scenario check must never
     /// pass because the tool ignored an argument it did not understand.
@@ -32,13 +39,22 @@ private enum Invocation {
         switch arguments.count {
         case 1 where arguments[0] == versionFlag:
             return .version
+        case 1 where arguments[0] == checkDefaultsFlag:
+            return .checkDefaults
         case 1 where !arguments[0].hasPrefix(flagPrefix) && !arguments[0].isEmpty:
             return .scenario(path: arguments[0])
+        case 2 where arguments[0] == checkConfigFlag && !arguments[1].isEmpty:
+            return .checkConfig(path: arguments[1])
         case 2 where arguments[0] == fuzzFlag:
             return Fuzzer.stepCount(arguments[1]).map { .fuzz(steps: $0, seed: Fuzzer.defaultSeed) }
+        case 2 where arguments[0] == fuzzConfigFlag:
+            return ConfigCheck.stepCount(arguments[1]).map { .fuzzConfig(steps: $0, seed: Fuzzer.defaultSeed) }
         case 4 where arguments[0] == fuzzFlag && arguments[2] == seedFlag:
             guard let steps = Fuzzer.stepCount(arguments[1]), let seed = UInt64(arguments[3]) else { return nil }
             return .fuzz(steps: steps, seed: seed)
+        case 4 where arguments[0] == fuzzConfigFlag && arguments[2] == seedFlag:
+            guard let steps = ConfigCheck.stepCount(arguments[1]), let seed = UInt64(arguments[3]) else { return nil }
+            return .fuzzConfig(steps: steps, seed: seed)
         default:
             return nil
         }
@@ -48,7 +64,10 @@ private enum Invocation {
         switch self {
         case .version: "\(Invocation.toolName) \(WMVersion.current)\n"
         case let .scenario(path): try ScenarioFile.run(path: path)
+        case let .checkConfig(path): try ConfigCheck.checkFile(path: path)
+        case .checkDefaults: try ConfigCheck.checkDefaults()
         case let .fuzz(steps, seed): try Fuzzer.run(steps: steps, seed: seed)
+        case let .fuzzConfig(steps, seed): try ConfigCheck.fuzz(steps: steps, seed: seed)
         }
     }
 }
