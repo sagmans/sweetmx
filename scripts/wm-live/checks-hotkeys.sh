@@ -19,9 +19,6 @@ readonly VK_2=19
 readonly VK_EQUAL=24
 readonly VK_MINUS=27
 readonly VK_BACKSLASH=42
-readonly VK_RETURN=36
-readonly VK_SPACE=49
-readonly VK_ESCAPE=53
 readonly VK_LEFT=123
 readonly VK_RIGHT=124
 readonly UNBOUND_TEXT_LENGTH=200
@@ -178,19 +175,11 @@ check_hotkeys_launcher() {
 	jq -e '.launcherShortcuts.application == "Cmd+Space" and .launcherShortcuts.clipboard == "Opt+Space"' "$scratch/query.json" >/dev/null ||
 		fail "development build does not own Cmd+Space/Opt+Space (another launcher or SweetMX copy holds them): $(jq -c '.launcherShortcuts' "$scratch/query.json")" || return 1
 
-	probe key "$VK_SPACE" 'cmd' >/dev/null || return 1
-	wait_for "$REACTION_SECONDS" probe has-panel "$app_pid" ||
-		fail 'Cmd+Space did not open App Search with the window manager on' || return 1
-	probe key "$VK_ESCAPE" 'none' >/dev/null || return 1
-	wait_for "$REACTION_SECONDS" eval "! probe has-panel $app_pid" ||
-		fail 'Escape did not close App Search' || return 1
+	open_launcher 'cmd' 'App Search (Cmd+Space)' || return 1
+	dismiss_launcher 'App Search' || return 1
 
-	probe key "$VK_SPACE" 'opt' >/dev/null || return 1
-	wait_for "$REACTION_SECONDS" probe has-panel "$app_pid" ||
-		fail 'Opt+Space did not open Clipboard History with the window manager on' || return 1
-	probe key "$VK_ESCAPE" 'none' >/dev/null || return 1
-	wait_for "$REACTION_SECONDS" eval "! probe has-panel $app_pid" ||
-		fail 'Escape did not close Clipboard History' || return 1
+	open_launcher 'opt' 'Clipboard History (Opt+Space)' || return 1
+	dismiss_launcher 'Clipboard History' || return 1
 }
 
 # P3 Timing: key press to command dispatch median must be under 5 ms (no window moves).

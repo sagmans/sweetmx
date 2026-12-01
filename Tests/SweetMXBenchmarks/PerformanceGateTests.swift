@@ -324,15 +324,17 @@ final class PerformanceGateTests: XCTestCase {
 
     /// Measures a full workspace switch hiding 10 real windows on workspace 1 and showing 10 real
     /// windows on workspace 2, verifying every incoming window lands in its model frame and every
-    /// outgoing window moves to the hiding corner.
+    /// outgoing window moves to the hiding corner. Uses two 10-window helpers so no single
+    /// workspace ever has to tile 20 horizontal columns on narrower displays.
     private func measureWorkspaceSwitch() throws {
         let perSide = PerformanceGate.workspaceSwitchWindowsPerSide
         let total = perSide * 2
-        try withTiledHelper(count: total) { engine, display in
+        let secondHelper = try WindowHelper(count: perSide)
+        defer { secondHelper.stop() }
+        try withTiledHelper(count: perSide, extraScope: [secondHelper.processID]) { engine, display in
             let targetWorkspace = Coord(x: 1, y: 0)
-            for _ in 0 ..< perSide {
-                _ = engine.performAndWait(.sendToWorkspace(targetWorkspace))
-            }
+            _ = engine.performAndWait(.gotoWorkspace(targetWorkspace))
+            engine.applicationChanged(WindowEngine.Application(processID: secondHelper.processID, isRegular: false))
             guard Self.isWorkspaceTiled(engine.snapshotAndWait(), visibleCount: perSide, totalCount: total, display: display) else {
                 XCTFail("Expected \(perSide) visible and \(perSide) hidden windows before timing workspace switches")
                 return
@@ -361,14 +363,14 @@ final class PerformanceGateTests: XCTestCase {
 
     /// Opens `count` helper windows, tiles them under an isolated engine, runs `body`, and tears
     /// both down cleanly.
-    private func withTiledHelper(count: Int, _ body: (WindowEngine, Display) throws -> Void) throws {
+    private func withTiledHelper(count: Int, extraScope: Set<pid_t> = [], _ body: (WindowEngine, Display) throws -> Void) throws {
         let display = try XCTUnwrap(Display.current(), "Timing windows needs a display")
         let helper = try WindowHelper(count: count)
         defer { helper.stop() }
         let engine = WindowEngine { _ in }
         engine.start(
             WindowEngine.Configuration(display: display, ownProcessID: ProcessInfo.processInfo.processIdentifier,
-                                       scope: [helper.processID], logSubsystem: Self.windowLogSubsystem),
+                                       scope: extraScope.union([helper.processID]), logSubsystem: Self.windowLogSubsystem),
             applications: [WindowEngine.Application(processID: helper.processID, isRegular: false)]
         )
         defer { _ = engine.stopAndWait(timeout: Self.windowRestoreLimit) }

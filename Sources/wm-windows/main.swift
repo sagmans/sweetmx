@@ -121,13 +121,13 @@ private final class WindowHost: NSObject, NSApplicationDelegate {
             // limit grows at the first resize, and no check could then get its first frame back.
             let limited = index == 0 ? invocation.minimumWidth : nil
             let size = NSSize(width: max(Design.size.width, limited ?? 0), height: Design.size.height)
-            let window = open(index: index, title: Design.titlePrefix, size: size, style: [.titled, .closable, .resizable, .miniaturizable], editable: invocation.editable)
+            let window = open(title: Design.titlePrefix, size: size, style: [.titled, .closable, .resizable, .miniaturizable], editable: invocation.editable)
             if let width = limited {
                 window.contentMinSize = NSSize(width: width, height: Design.fixedSize.height)
             }
         }
-        for index in 0 ..< invocation.fixed {
-            _ = open(index: invocation.count + index, title: Design.fixedTitlePrefix, size: Design.fixedSize, style: [.titled, .closable], editable: false)
+        for _ in 0 ..< invocation.fixed {
+            _ = open(title: Design.fixedTitlePrefix, size: Design.fixedSize, style: [.titled, .closable], editable: false)
         }
         if let logPath = invocation.recordKeysPath {
             installKeyRecorder(atPath: logPath)
@@ -159,7 +159,6 @@ private final class WindowHost: NSObject, NSApplicationDelegate {
     private func openAdditionalWindow() {
         guard windows.count < Invocation.Limit.windows else { return }
         let window = open(
-            index: windows.count,
             title: Design.titlePrefix,
             size: Design.size,
             style: [.titled, .closable, .resizable, .miniaturizable],
@@ -211,7 +210,8 @@ private final class WindowHost: NSObject, NSApplicationDelegate {
         savePanel.orderFrontRegardless()
     }
 
-    private func open(index: Int, title: String, size: NSSize, style: NSWindow.StyleMask, editable: Bool) -> NSWindow {
+    private func open(title: String, size: NSSize, style: NSWindow.StyleMask, editable: Bool) -> NSWindow {
+        let index = windows.count
         let offset = CGFloat(index) * Design.cascade
         let origin = NSPoint(x: Design.origin.x + offset, y: Design.origin.y + offset)
         let window = NSWindow(contentRect: NSRect(origin: origin, size: size), styleMask: style, backing: .buffered, defer: false)

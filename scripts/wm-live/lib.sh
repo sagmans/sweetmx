@@ -33,9 +33,13 @@ readonly APP_CACHE_RELPATH='Library/Application Support/SweetMX/applications_cac
 readonly TILING_SETTING=WindowManager.tiling
 readonly APP_SHORTCUT_SETTING=GlobalShortcut.application
 readonly CLIPBOARD_SHORTCUT_SETTING=GlobalShortcut.clipboard
+readonly CLIPBOARD_PAUSED_SETTING=ClipboardCapturePaused
 readonly SOCKET_FOLDER=sock
 readonly SOCKET_FOLDER_MODE=700
 readonly VISIBLE_POINTS=40
+readonly VK_RETURN=36
+readonly VK_SPACE=49
+readonly VK_ESCAPE=53
 readonly TEXTEDIT=TextEdit
 readonly OTHER_MANAGER=AeroSpace
 readonly DEFAULT_EVIDENCE=.build/wm-live/evidence
@@ -111,6 +115,7 @@ start_app() {
 		"-$TILING_SETTING" NO \
 		"-$APP_SHORTCUT_SETTING" commandSpace \
 		"-$CLIPBOARD_SHORTCUT_SETTING" optionSpace \
+		"-$CLIPBOARD_PAUSED_SETTING" NO \
 		>>"$scratch/app.log" 2>&1 &
 	app_pid=$!
 	started_pids+=("$app_pid")
@@ -310,6 +315,30 @@ save_screenshot() {
 	mkdir -p "$evidence"
 	screencapture -x "$evidence/$name" || fail "cannot take screenshot $name" || return 1
 	printf 'screenshot: %s\n' "$evidence/$name"
+}
+
+# open_launcher <mods> <label>: presses <mods>+Space and waits for SweetMX's launcher panel.
+open_launcher() {
+	local mods=$1 label=$2
+	probe key "$VK_SPACE" "$mods" >/dev/null || return 1
+	wait_for "$REACTION_SECONDS" probe has-panel "$app_pid" ||
+		fail "$label did not open"
+}
+
+# dismiss_launcher <label>: presses Escape and waits for SweetMX's launcher panel to close.
+dismiss_launcher() {
+	local label=$1
+	probe key "$VK_ESCAPE" 'none' >/dev/null || return 1
+	wait_for "$REACTION_SECONDS" eval "! probe has-panel $app_pid" ||
+		fail "Escape did not close $label"
+}
+
+# submit_launcher <label>: presses Return and waits for SweetMX's launcher panel to close.
+submit_launcher() {
+	local label=$1
+	probe key "$VK_RETURN" 'none' >/dev/null || return 1
+	wait_for "$REACTION_SECONDS" eval "! probe has-panel $app_pid" ||
+		fail "$label did not close after Return"
 }
 
 # other_manager_active: succeeds when AeroSpace is running and answering.

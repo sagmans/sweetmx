@@ -9,8 +9,6 @@ readonly ZOOM_BEFORE_EVIDENCE=p4-zoom-before.png
 readonly ZOOM_AFTER_EVIDENCE=p4-zoom-after.png
 readonly GRID_SWITCH_PAIRS=10
 readonly CLIPBOARD_CAPTURE_SECONDS=1
-readonly WS_VK_RETURN=36
-readonly WS_VK_SPACE=49
 
 # P4 Live 1: 3 windows on workspace 1 + 2 on workspace 2 across 20 switches.
 check_grid_switch() {
@@ -161,14 +159,10 @@ check_app_search_workspace() {
 	expect_indicator '2' 'Workspace: 2 (1,0)' || return 1
 	[[ $(tiled_count) -eq 0 ]] || fail "$TEXTEDIT remained tiled after switching to workspace 2" || return 1
 
-	probe key "$WS_VK_SPACE" 'cmd' >/dev/null || return 1
-	wait_for "$REACTION_SECONDS" probe has-panel "$app_pid" || fail 'Cmd+Space did not open App Search' || return 1
+	open_launcher 'cmd' 'App Search' || return 1
 	probe type "$TEXTEDIT" || return 1
 	sleep "$REST_SECONDS"
-	probe key "$WS_VK_RETURN" 'none' >/dev/null || return 1
-
-	wait_for "$REACTION_SECONDS" eval "! probe has-panel $app_pid" ||
-		fail 'App Search did not close after picking running app' || return 1
+	submit_launcher 'App Search' || return 1
 	wait_for "$START_SECONDS" eval "query && jq -e '.workspace.name == \"1\" and ([.windows[] | select(.frame)] | length == 1)' '$scratch/query.json' >/dev/null && frames_match $pid" ||
 		fail "picking running $TEXTEDIT in App Search did not switch back to workspace 1" || return 1
 	expect_indicator '1' 'Workspace: 1 (0,0)' || return 1
@@ -204,13 +198,9 @@ check_clipboard_paste_zoomed() {
 	printf '%s' "$marker" | pbcopy
 	sleep "$CLIPBOARD_CAPTURE_SECONDS"
 
-	probe key "$WS_VK_SPACE" 'opt' >/dev/null || return 1
-	wait_for "$REACTION_SECONDS" probe has-panel "$app_pid" || fail 'Opt+Space did not open Clipboard History while zoomed' || return 1
+	open_launcher 'opt' 'Clipboard History' || return 1
 	sleep "$REST_SECONDS"
-	probe key "$WS_VK_RETURN" 'none' >/dev/null || return 1
-
-	wait_for "$REACTION_SECONDS" eval "! probe has-panel $app_pid" ||
-		fail 'Clipboard History did not close after pasting' || return 1
+	submit_launcher 'Clipboard History' || return 1
 	wait_for "$START_SECONDS" eval "[[ \$(probe ax-text $window_pid $zoomed_id) == *'$marker'* ]]" ||
 		fail 'pasted clip did not land in the zoomed window (verify paste permission for the debug build)' || return 1
 	for sibling in "${siblings[@]}"; do
