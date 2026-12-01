@@ -17,6 +17,11 @@ final class LauncherModelTests: XCTestCase {
     var searchService: SearchService!
     var clipboardManager: ClipboardManager!
 
+    override static func setUp() {
+        super.setUp()
+        OverlayScrollBars.pin()
+    }
+
     override func setUp() async throws {
         try await super.setUp()
 

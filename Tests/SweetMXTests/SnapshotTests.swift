@@ -122,6 +122,11 @@ final class SnapshotTests: XCTestCase {
         let contentType = "text"
     }
 
+    override static func setUp() {
+        super.setUp()
+        OverlayScrollBars.pin()
+    }
+
     override func setUpWithError() throws {
         try super.setUpWithError()
         // Skip in CI - snapshot rendering differs between environments (fonts, antialiasing, etc.)

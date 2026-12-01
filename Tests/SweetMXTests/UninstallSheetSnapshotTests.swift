@@ -42,6 +42,11 @@ final class UninstallSheetSnapshotTests: XCTestCase {
         return value == "1" || value == "true" ? .all : nil
     }
 
+    override static func setUp() {
+        super.setUp()
+        OverlayScrollBars.pin()
+    }
+
     override func setUp() async throws {
         try await super.setUp()
         try XCTSkipIf(

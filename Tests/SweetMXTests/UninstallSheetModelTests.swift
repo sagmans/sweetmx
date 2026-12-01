@@ -25,6 +25,11 @@ final class UninstallSheetModelTests: XCTestCase {
 
     private var world: UninstallSheetFixture!
 
+    override static func setUp() {
+        super.setUp()
+        OverlayScrollBars.pin()
+    }
+
     override func setUp() async throws {
         try await super.setUp()
         world = UninstallSheetFixture()

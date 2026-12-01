@@ -46,6 +46,11 @@ final class AccessibilityTests: XCTestCase {
     var clipboardManager: ClipboardManager!
     var window: NSWindow?
 
+    override static func setUp() {
+        super.setUp()
+        OverlayScrollBars.pin()
+    }
+
     /// Async, like the other main-actor suites: a synchronous override cannot touch main-actor state under
     /// strict concurrency without a data-race error.
     override func setUp() async throws {
