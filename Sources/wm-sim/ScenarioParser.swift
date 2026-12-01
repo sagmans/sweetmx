@@ -111,17 +111,19 @@ enum ScenarioParser {
     }
 
     private static func step(_ words: inout Words) throws(TextSyntaxError) -> ScenarioStep {
-        let keyword = try String(words.next("an input"))
-        let step: ScenarioStep
-        if let readEvent = events[keyword] {
-            step = try readEvent(&words)
-        } else if let readCommand = CommandText.readers[keyword] {
-            step = try .input(.command(readCommand(&words)))
-        } else {
-            throw TextSyntaxError(message: "unknown input '\(keyword)'")
+        guard let keyword = words.peek else {
+            throw TextSyntaxError(message: "expected an input")
         }
-        try words.end()
-        return step
+        if let readEvent = events[keyword] {
+            _ = try words.next("an input")
+            let step = try readEvent(&words)
+            try words.end()
+            return step
+        }
+        if CommandText.readers[keyword] != nil {
+            return try .input(.command(CommandText.parse(&words, workspaces: .defaults)))
+        }
+        throw TextSyntaxError(message: "unknown input '\(keyword)'")
     }
 
     private static func count(_ action: ScenarioLine.Action, isFirst: Bool, into totals: inout (steps: Int, windows: Int)) throws(TextSyntaxError) {

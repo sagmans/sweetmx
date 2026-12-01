@@ -20,6 +20,9 @@ public enum StateRule: String, CaseIterable, Sendable {
     /// A size limit names a window the model holds and is a real size, and while the view has
     /// room every visible window has at least its smallest size.
     case smallestSize = "smallest-size"
+    /// Every window across all workspaces is either visible inside the current view or hidden;
+    /// no window on an inactive workspace or outside `viewRoot` may appear on screen.
+    case workspaceVisibility = "workspace-visibility"
 }
 
 /// One broken rule, with enough detail to find the node or window.
@@ -43,8 +46,34 @@ public extension WMState {
             found += workspace.brokenReferences().map { Violation(rule: .references, detail: "\(coord): \($0)") }
             found += (workspace.root?.brokenSplits() ?? []).map { Violation(rule: .splitShape, detail: "\(coord): \($0)") }
         }
-        let frames = (presentation ?? Presentation(of: self)).frames
-        return found + WMState.frameViolations(frames, screen: screen, gaps: gaps) + sizeViolations(frames)
+        let presentation = presentation ?? Presentation(of: self)
+        let frames = presentation.frames
+        return found + WMState.frameViolations(frames, screen: screen, gaps: gaps)
+            + sizeViolations(frames) + visibilityViolations(presentation)
+    }
+
+    private func visibilityViolations(_ presentation: Presentation) -> [Violation] {
+        let allWindows = Set(grid.cells.values.flatMap(\.windows))
+        let expectedVisible: Set<WindowID> = if let viewRoot = grid.currentWorkspace.viewRoot,
+                                                let view = grid.currentWorkspace.root?.find(viewRoot)
+        {
+            Set(view.windows)
+        } else {
+            []
+        }
+        let visible = Set(presentation.frames.map(\.window))
+        let hidden = Set(presentation.hidden)
+        var found: [Violation] = []
+        if !visible.isDisjoint(with: hidden) {
+            found.append(Violation(rule: .workspaceVisibility, detail: "a window appears in both frames and hidden"))
+        }
+        if visible != expectedVisible {
+            found.append(Violation(rule: .workspaceVisibility, detail: "visible frames do not match the current workspace view"))
+        }
+        if hidden != allWindows.subtracting(expectedVisible) {
+            found.append(Violation(rule: .workspaceVisibility, detail: "hidden windows do not cover every window outside the current view"))
+        }
+        return found
     }
 
     private func sizeViolations(_ frames: [WindowFrame]) -> [Violation] {
@@ -224,7 +253,16 @@ private enum BrokenExample {
         (.smallestSize, limited(state(Workspace(root: leaf(1, node: 1), viewRoot: NodeID(1), focus: NodeID(1))), window: 1, Size(width: 1, height: 1)).violations()),
         (.smallestSize, limited(state(row([leaf(1, node: 1), leaf(2, node: 2)]), screen: roomy), window: 1, wide)
             .violations(presentation: Presentation(frames: [WindowFrame(window: WindowID(1), frame: narrow), WindowFrame(window: WindowID(2), frame: beside)]))),
+        // A window on another workspace leaking onto screen, and a hidden window omitted from `hidden`.
+        (.workspaceVisibility, twoWorkspaces.violations(presentation: Presentation(frames: [WindowFrame(window: WindowID(1), frame: half), WindowFrame(window: WindowID(2), frame: half)]))),
+        (.workspaceVisibility, twoWorkspaces.violations(presentation: Presentation(frames: [WindowFrame(window: WindowID(1), frame: screen)], hidden: []))),
     ]
+
+    /// Two workspaces holding one window each, to test visibility partitioning across cells.
+    private static let twoWorkspaces = state(
+        Workspace(root: leaf(1, node: 1), viewRoot: NodeID(1), focus: NodeID(1)),
+        extra: [Coord(x: 1, y: 0): Workspace(root: leaf(2, node: 2), viewRoot: NodeID(2), focus: NodeID(2))]
+    )
 
     /// A screen with room for `wide` and one window of the smallest size beside it.
     private static let roomy = Rect(x: 0, y: 0, width: 1000, height: 100)

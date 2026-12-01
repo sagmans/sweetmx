@@ -65,6 +65,26 @@ public struct WorkspaceMap: Equatable, Sendable {
         namesByCoord[coord]
     }
 
+    /// Minimal label for the menu bar beside the SweetMX icon, such as `1`, `W`, `(0,-1)`, or `1 z2`.
+    public func menuBarLabel(for summary: WorkspaceSummary) -> String {
+        let base = name(for: summary.coord) ?? Self.formatCoord(summary.coord)
+        return summary.zoomDepth > 0 ? "\(base) z\(summary.zoomDepth)" : base
+    }
+
+    /// Full status line for the SweetMX dropdown menu, such as `Workspace: 1 (0,0) z2`.
+    public func menuStatusLine(for summary: WorkspaceSummary) -> String {
+        let cell = Self.formatCoord(summary.coord)
+        let zoom = summary.zoomDepth > 0 ? " z\(summary.zoomDepth)" : ""
+        if let name = name(for: summary.coord) {
+            return "Workspace: \(name) \(cell)\(zoom)"
+        }
+        return "Workspace: \(cell)\(zoom)"
+    }
+
+    private static func formatCoord(_ coord: Coord) -> String {
+        "(\(coord.x),\(coord.y))"
+    }
+
     /// Validates that a workspace name is non-empty ASCII `[A-Za-z0-9_-]` within the length limit,
     /// so `goto <name>` is always a single unambiguous token.
     public static func isValidName(_ name: String) -> Bool {

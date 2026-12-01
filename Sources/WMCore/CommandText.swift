@@ -44,7 +44,7 @@ public enum CommandText {
     }
 
     /// Reads one whole command from an already-tokenized `Words` stream.
-    static func parse(_ words: inout Words, workspaces: WorkspaceMap? = nil) throws(TextSyntaxError) -> Command {
+    public static func parse(_ words: inout Words, workspaces: WorkspaceMap? = nil) throws(TextSyntaxError) -> Command {
         let keyword = try String(words.next("a command"))
         let command: Command
         if let workspaces, keyword == "goto" || keyword == "send" {

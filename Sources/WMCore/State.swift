@@ -317,6 +317,27 @@ public struct WMState: Equatable, Sendable {
     public func minimumSize(of window: WindowID) -> Size {
         minimumSizes[window] ?? .smallestWindow
     }
+
+    /// Current grid cell and zoom depth for UI indicators such as the menu bar and status menu.
+    public var workspaceSummary: WorkspaceSummary {
+        WorkspaceSummary(coord: grid.current, zoomDepth: grid.currentWorkspace.zoomDepth)
+    }
+
+    /// The grid cell currently holding `window`, or nil when the model does not manage it.
+    public func workspaceCoord(of window: WindowID) -> Coord? {
+        grid.cells.first { $0.value.root?.path(toWindow: window) != nil }?.key
+    }
+}
+
+/// Compact description of the active grid cell and zoom depth passed from the engine to UI views.
+public struct WorkspaceSummary: Equatable, Sendable {
+    public let coord: Coord
+    public let zoomDepth: Int
+
+    public init(coord: Coord, zoomDepth: Int) {
+        self.coord = coord
+        self.zoomDepth = max(0, zoomDepth)
+    }
 }
 
 /// What the user asks for with a key or a gesture.

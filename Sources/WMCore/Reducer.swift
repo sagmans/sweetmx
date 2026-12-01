@@ -44,17 +44,17 @@ extension WMState {
         case let .created(window):
             // A window the model already holds is reported twice by a fault of the platform
             // layer; a second node for it would break every rule after.
-            guard coord(of: window) == nil else { return }
+            guard workspaceCoord(of: window) == nil else { return }
             let leaf = Node.window(window, id: nodeIDs.make())
             editCurrent { workspace, ids in workspace.insert(leaf, ids: &ids) }
         case let .destroyed(window):
-            guard let coord = coord(of: window) else { return }
+            guard let coord = workspaceCoord(of: window) else { return }
             edit(coord) { workspace, _ in _ = workspace.remove(window) }
             // The limit belonged to the real window, and its number can name another one later.
             minimumSizes[window] = nil
         case let .focused(window):
             // The view follows the focus: a window that an app brings forward must be on screen.
-            guard let coord = coord(of: window) else { return }
+            guard let coord = workspaceCoord(of: window) else { return }
             show(coord)
             edit(coord) { workspace, _ in workspace.followFocus(to: window) }
         case let .displayChanged(rect):
@@ -63,16 +63,12 @@ extension WMState {
         case let .minimumSize(window, size):
             // Only for a window the model holds, so the map cannot grow from reports about
             // strangers. The newest report replaces the older one: an app can change its limit.
-            guard coord(of: window) != nil else { return }
+            guard workspaceCoord(of: window) != nil else { return }
             let limit = size.raised(to: .smallestWindow)
             minimumSizes[window] = limit == .smallestWindow ? nil : limit
         case let .gapsChanged(newGaps):
             gaps = newGaps
         }
-    }
-
-    private func coord(of window: WindowID) -> Coord? {
-        grid.cells.first { $0.value.root?.path(toWindow: window) != nil }?.key
     }
 
     private mutating func editCurrent(_ body: (inout Workspace, inout NodeIDSource) -> Void) {

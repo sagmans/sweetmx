@@ -218,18 +218,20 @@ enum Removal {
     case faulted
 }
 
-extension Workspace {
+public extension Workspace {
+    /// Focused window inside this workspace, or nil when the workspace is empty.
     var focusedWindow: WindowID? {
         guard let root, let focus else { return nil }
         return root.find(focus)?.window
     }
 
+    /// Every window in this workspace in layout traversal order.
     var windows: [WindowID] {
         root?.windows ?? []
     }
 
     /// How many times the user has zoomed in: the number of levels between the root and the view.
-    public var zoomDepth: Int {
+    var zoomDepth: Int {
         guard let root, let viewRoot else { return 0 }
         return root.path(to: viewRoot)?.count ?? 0
     }
@@ -241,7 +243,7 @@ extension Workspace {
     ///
     /// It works by path, not by name, because a move puts a copy of the window node at its new
     /// place first and then removes the old one, and both carry the same name for that moment.
-    mutating func detach(at nodePath: NodePath) -> Removal {
+    internal mutating func detach(at nodePath: NodePath) -> Removal {
         guard var tree = root else { return .faulted }
         var path = nodePath
         while let index = path.popLast() {
@@ -286,7 +288,7 @@ extension Workspace {
 
     /// The window node next to a hole: the sibling before it, or the one after it when the hole
     /// was first, so the focus stays where the user was looking.
-    func leaf(beside detachment: Detachment) -> NodeID? {
+    internal func leaf(beside detachment: Detachment) -> NodeID? {
         guard let heir = root?.node(at: detachment.heirPath) else { return nil }
         let before = detachment.gap > 0
         var neighbor = heir
