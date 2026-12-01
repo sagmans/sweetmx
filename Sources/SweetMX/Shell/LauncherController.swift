@@ -141,6 +141,12 @@ final class LauncherController: NSObject, NSWindowDelegate {
         model.setSearchService(service)
     }
 
+    /// Wires App Search activation into the window manager so picking an app that already owns a
+    /// managed window on another workspace jumps straight to that workspace.
+    func setFocusRunningAppHandler(_ handler: @escaping (String) async -> Bool) {
+        model.apps.onFocusRunningApp = handler
+    }
+
     /// Applies the clipboard history once it has loaded.
     func setClipboardManager(_ manager: ClipboardManager) {
         model.setClipboardManager(manager)

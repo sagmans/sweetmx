@@ -22,6 +22,14 @@ final class WindowManagerController {
         case failed(String)
     }
 
+    /// Formatted workspace status rendered in the macOS menu bar and SweetMX dropdown menu.
+    struct WorkspaceIndicator: Equatable {
+        let summary: WorkspaceSummary
+        let name: String?
+        let menuBarLabel: String
+        let menuStatusLine: String
+    }
+
     /// A new key, not the one the first switch wrote: that switch did nothing, so a choice made
     /// with it was never a choice to have windows moved.
     static let preferenceKey = "WindowManager.tiling"
@@ -59,10 +67,20 @@ final class WindowManagerController {
         }
     }
 
+    /// Active workspace indicator while tiling is on; nil while tiling is off.
+    private(set) var workspaceIndicator: WorkspaceIndicator? {
+        didSet {
+            guard workspaceIndicator != oldValue else { return }
+            onWorkspaceIndicatorChange?(workspaceIndicator)
+        }
+    }
+
     /// Called on every change of `status`, so the menu always shows what is true.
     var onStatusChange: ((Status) -> Void)?
     /// Called when a config error appears or clears, so the menu shows or hides the error line.
     var onConfigErrorChange: ((String?) -> Void)?
+    /// Called whenever the menu bar / dropdown workspace indicator changes or clears.
+    var onWorkspaceIndicatorChange: ((WorkspaceIndicator?) -> Void)?
     /// Supplies SweetMX's active launcher shortcuts so colliding bindings are rejected with the owner name.
     var reservedShortcuts: () -> [ReservedShortcut] = { ReservedShortcut.defaults }
     /// Called immediately when a bound window manager hotkey fires, before any window movement begins.
@@ -76,6 +94,8 @@ final class WindowManagerController {
     private(set) var engine: WindowEngine?
     /// Active validated config while tiling is on; nil while off or after a failed initial load.
     private(set) var activeConfig: WMConfig?
+    /// Latest grid cell and zoom depth reported by the running engine.
+    private var currentWorkspaceSummary: WorkspaceSummary?
     /// Counts the engines made, so a late message from an old one is not taken for the new one.
     private var engineCount = 0
     private var observers: [(center: NotificationCenter, token: NSObjectProtocol)] = []
@@ -120,10 +140,34 @@ final class WindowManagerController {
         }
         let previousGaps = activeConfig?.gaps ?? .none
         let outcome = applyConfigFromDisk(operation: .reload)
-        if case let .applied(loaded) = outcome, loaded.gaps != previousGaps {
-            engine.setGaps(loaded.gaps)
+        if case let .applied(loaded) = outcome {
+            if loaded.gaps != previousGaps {
+                engine.setGaps(loaded.gaps)
+            }
+            refreshWorkspaceIndicator()
         }
         return outcome
+    }
+
+    /// Switches to the workspace holding a managed window of a running app at `bundlePath`.
+    /// Returns `false` when tiling is off or the app owns no managed window, so App Search falls
+    /// back to launching or opening a window on the current workspace.
+    func focusRunningApplication(atBundlePath bundlePath: String) async -> Bool {
+        guard status == .on, let engine else { return false }
+        // Resolve links on both sides so symlinked paths match the exact bundle chosen in search.
+        let wanted = URL(fileURLWithPath: bundlePath).resolvingSymlinksInPath().standardizedFileURL
+        let processIDs = Set(NSWorkspace.shared.runningApplications.compactMap { app -> pid_t? in
+            guard !app.isTerminated,
+                  app.bundleURL?.resolvingSymlinksInPath().standardizedFileURL == wanted
+            else { return nil }
+            return app.processIdentifier
+        })
+        guard !processIDs.isEmpty else { return false }
+        return await withCheckedContinuation { continuation in
+            engine.focusApplication(processIDs: processIDs) { handled in
+                continuation.resume(returning: handled)
+            }
+        }
     }
 
     /// Starts tiling at launch when the user chose it earlier. It never asks for the permission:
@@ -176,9 +220,14 @@ final class WindowManagerController {
         } else {
             .none
         }
-        let engine = WindowEngine { [weak self] cause in
-            Task { @MainActor in self?.engineStopped(cause, number: number) }
-        }
+        let engine = WindowEngine(
+            onStop: { [weak self] cause in
+                Task { @MainActor in self?.engineStopped(cause, number: number) }
+            },
+            onWorkspaceChange: { [weak self] summary in
+                Task { @MainActor in self?.workspaceSummaryChanged(summary, number: number) }
+            }
+        )
         self.engine = engine
         keyRegistry.onAction = { [weak self] chord, action in
             self?.handleHotkey(chord: chord, action: action)
@@ -186,7 +235,9 @@ final class WindowManagerController {
         engine.start(configuration(display: display, gaps: initialGaps), applications: NSWorkspace.shared.runningApplications.map(Self.application))
         observeApplications(engine)
         observeEndSignals()
+        currentWorkspaceSummary = WorkspaceSummary(coord: .origin, zoomDepth: 0)
         status = .on
+        refreshWorkspaceIndicator()
     }
 
     private func stop(whenStopped: @escaping @Sendable () -> Void) {
@@ -209,11 +260,40 @@ final class WindowManagerController {
         }
     }
 
+    /// Applies a fresh engine snapshot's workspace summary immediately on the main actor.
+    func syncWorkspaceSummary(_ summary: WorkspaceSummary) {
+        guard status == .on, engine != nil else { return }
+        currentWorkspaceSummary = summary
+        refreshWorkspaceIndicator()
+    }
+
+    private func workspaceSummaryChanged(_ summary: WorkspaceSummary, number: Int) {
+        guard engine != nil, number == engineCount else { return }
+        currentWorkspaceSummary = summary
+        refreshWorkspaceIndicator()
+    }
+
+    private func refreshWorkspaceIndicator() {
+        guard status == .on, let summary = currentWorkspaceSummary else {
+            workspaceIndicator = nil
+            return
+        }
+        let workspaces = activeConfig?.workspaces ?? .defaults
+        workspaceIndicator = WorkspaceIndicator(
+            summary: summary,
+            name: workspaces.name(for: summary.coord),
+            menuBarLabel: workspaces.menuBarLabel(for: summary),
+            menuStatusLine: workspaces.menuStatusLine(for: summary)
+        )
+    }
+
     private func tearDown() {
         keyRegistry.onAction = nil
         keyRegistry.stop()
         activeConfig = nil
         lastConfigError = nil
+        currentWorkspaceSummary = nil
+        workspaceIndicator = nil
         observers.forEach { $0.center.removeObserver($0.token) }
         observers = []
         signalSources.forEach { $0.cancel() }
@@ -299,7 +379,7 @@ final class WindowManagerController {
     private func observeApplications(_ engine: WindowEngine) {
         let workspace = NSWorkspace.shared.notificationCenter
         let changes = [
-            NSWorkspace.didLaunchApplicationNotification, NSWorkspace.didActivateApplicationNotification,
+            NSWorkspace.didLaunchApplicationNotification,
             NSWorkspace.didHideApplicationNotification, NSWorkspace.didUnhideApplicationNotification,
         ]
         for name in changes {
@@ -307,6 +387,10 @@ final class WindowManagerController {
                 guard let running = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication else { return }
                 engine.applicationChanged(Self.application(running))
             }
+        }
+        observe(NSWorkspace.didActivateApplicationNotification, in: workspace) { notification in
+            guard let running = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication else { return }
+            engine.applicationActivated(Self.application(running))
         }
         observe(NSWorkspace.didTerminateApplicationNotification, in: workspace) { notification in
             guard let running = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication else { return }

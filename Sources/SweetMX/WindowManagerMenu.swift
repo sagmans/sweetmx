@@ -23,6 +23,8 @@ final class WindowManagerMenu: NSObject {
 
     private let controller: WindowManagerController
     let item = NSMenuItem(title: Title.toggle, action: #selector(toggleEnabled), keyEquivalent: "")
+    /// Informational line showing the active workspace name, grid cell, and zoom depth while on.
+    let workspaceItem = NSMenuItem(title: "", action: nil, keyEquivalent: "")
     /// Shown while tiling is on so the user can reload `window-manager.toml` even if its reload
     /// hotkey is unbound or a broken initial config left no hotkeys registered.
     let reloadItem = NSMenuItem(title: Title.reload, action: #selector(reloadConfig), keyEquivalent: "")
@@ -38,6 +40,7 @@ final class WindowManagerMenu: NSObject {
         super.init()
         item.target = self
         item.toolTip = Title.help
+        workspaceItem.isEnabled = false
         reloadItem.target = self
         reloadItem.toolTip = Title.reloadHelp
         configErrorItem.isEnabled = false
@@ -47,6 +50,13 @@ final class WindowManagerMenu: NSObject {
         controller.onConfigErrorChange = { [weak self] in self?.showConfigError($0) }
         show(controller.status)
         showConfigError(controller.lastConfigError)
+        showWorkspace(controller.workspaceIndicator)
+    }
+
+    /// Updates the dropdown workspace status item; hidden when tiling is off.
+    func showWorkspace(_ indicator: WindowManagerController.WorkspaceIndicator?) {
+        workspaceItem.isHidden = indicator == nil
+        workspaceItem.title = indicator?.menuStatusLine ?? ""
     }
 
     @objc private func toggleEnabled() {

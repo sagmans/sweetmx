@@ -64,10 +64,16 @@ struct AccessibleApplication {
         return elements.compactMap(AccessibleWindow.init(element:))
     }
 
-    /// The window that has the keyboard inside this app.
+    /// The window that has the keyboard inside this app, falling back to its main window when
+    /// macOS has not yet reported a focused window immediately after activation.
     func focusedWindow() throws(AccessibilityFailure) -> WindowID? {
-        guard let window: AXUIElement = try Accessibility.value(element, kAXFocusedWindowAttribute) else { return nil }
-        return AccessibleWindow(element: window)?.id
+        if let window: AXUIElement = try Accessibility.value(element, kAXFocusedWindowAttribute),
+           let id = AccessibleWindow(element: window)?.id
+        {
+            return id
+        }
+        guard let main: AXUIElement = try Accessibility.value(element, kAXMainWindowAttribute) else { return nil }
+        return AccessibleWindow(element: main)?.id
     }
 
     /// The app that has the keyboard, asked of the system and not of AppKit, so the answer needs
@@ -185,7 +191,9 @@ struct AccessibleWindow {
         let error = AXUIElementPerformAction(element, kAXRaiseAction as CFString)
         guard error == .success else { throw AccessibilityFailure(error) }
         let main = AXUIElementSetAttributeValue(element, kAXMainAttribute as CFString, kCFBooleanTrue)
-        guard main == .success else { throw AccessibilityFailure(main) }
+        // Some non-native toolkits refuse setting AXMain even after AXRaise succeeds; still allow
+        // the caller to activate the app while propagating stalls, denials, and closed windows.
+        guard main == .success || main == .attributeUnsupported else { throw AccessibilityFailure(main) }
     }
 }
 

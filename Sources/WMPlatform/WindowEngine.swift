@@ -82,6 +82,7 @@ public final class WindowEngine: @unchecked Sendable {
 
     private let queue = WindowEngine.sharedQueue
     private let onStop: @Sendable (StopCause) -> Void
+    private let onWorkspaceChange: @Sendable (WorkspaceSummary) -> Void
     private var logger = Logger(.disabled)
     /// The run of tiling that is on; nil while tiling is off.
     private var run: TilingRun?
@@ -89,9 +90,13 @@ public final class WindowEngine: @unchecked Sendable {
     /// The answer of the run that is on to "may SweetMX still control this Mac".
     private var isTrusted: @Sendable () -> Bool = { false }
 
-    /// `onStop` runs on the engine's queue when the engine stops by itself; it must not block.
-    public init(onStop: @escaping @Sendable (StopCause) -> Void) {
+    /// `onStop` and `onWorkspaceChange` run on the engine's queue and must not block.
+    public init(
+        onStop: @escaping @Sendable (StopCause) -> Void,
+        onWorkspaceChange: @escaping @Sendable (WorkspaceSummary) -> Void = { _ in }
+    ) {
         self.onStop = onStop
+        self.onWorkspaceChange = onWorkspaceChange
     }
 
     // MARK: - Calls from outside, safe from any thread
@@ -126,9 +131,20 @@ public final class WindowEngine: @unchecked Sendable {
         return done.wait(timeout: .now() + timeout) == .success
     }
 
-    /// An app started, came to the front, or was hidden or shown.
+    /// An app started, was hidden, or was shown.
     public func applicationChanged(_ application: Application) {
         queue.async { self.run?.applicationChanged(application) }
+    }
+
+    /// An app explicitly became frontmost via macOS (such as Cmd+Tab or the Dock).
+    public func applicationActivated(_ application: Application) {
+        queue.async { self.run?.applicationActivated(application) }
+    }
+
+    /// Switches to the workspace holding a managed window of `processIDs` and focuses it.
+    /// `completion` runs on the engine's queue with `true` when a managed window was focused.
+    public func focusApplication(processIDs: Set<pid_t>, completion: @escaping @Sendable (Bool) -> Void) {
+        queue.async { completion(self.run?.focusApplication(processIDs: processIDs) ?? false) }
     }
 
     public func applicationTerminated(_ processID: pid_t) {
@@ -191,7 +207,13 @@ public final class WindowEngine: @unchecked Sendable {
         CrashRescue.install()
         // Before the run looks: a window that goes back now is found where it belongs.
         StrandedWindows.retry()
-        let run = TilingRun(configuration, queue: queue, logger: logger) { [weak self] in self?.checkTrust() }
+        let run = TilingRun(
+            configuration,
+            queue: queue,
+            logger: logger,
+            onPermissionDoubt: { [weak self] in self?.checkTrust() },
+            onWorkspaceChange: onWorkspaceChange
+        )
         self.run = run
         run.start(with: running)
         watchTrust(configuration.isTrusted)

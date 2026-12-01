@@ -42,8 +42,16 @@
             let configError: String?
             /// Currently registered App Search and Clipboard History chords, for live checks.
             let launcherShortcuts: [String: String]
+            /// Live title currently shown on SweetMX's menu bar button.
+            let menuBarTitle: String?
+            /// Live workspace line shown inside SweetMX's dropdown menu, or nil while off.
+            let menuWorkspaceLine: String?
             /// The most recently dispatched window manager hotkey, for live key and latency checks.
             let lastHotkey: ReportHotkey?
+            /// Current workspace identity, grid cell, and zoom depth; absent while tiling is off.
+            let workspace: ReportWorkspace?
+            /// All active workspaces in the grid with their per-workspace windows.
+            let workspaces: [ReportWorkspaceCell]
             /// The part of the display that tiled windows fill; absent while tiling is off.
             let screen: ReportFrame?
             /// The lines a scenario file expects for the same state.
@@ -59,6 +67,36 @@
             let dispatchedAtNs: UInt64
         }
 
+        /// Current workspace summary exported over the debug control socket.
+        private struct ReportWorkspace: Encodable {
+            let name: String?
+            let x: Int
+            let y: Int
+            let zoomDepth: Int
+            let indicator: String
+            let menuLine: String
+        }
+
+        /// One grid cell and its managed windows in a `Report`.
+        private struct ReportWorkspaceCell: Encodable {
+            let name: String?
+            let x: Int
+            let y: Int
+            let zoomDepth: Int
+            let focus: UInt32?
+            let windows: [UInt32]
+        }
+
+        /// One grid coordinate pair in a `Report`.
+        private struct ReportCoord: Encodable {
+            let x: Int
+            let y: Int
+
+            init(_ coord: Coord) {
+                (x, y) = (coord.x, coord.y)
+            }
+        }
+
         /// A rectangle in a `Report`, in the points the Accessibility API uses.
         private struct ReportFrame: Encodable {
             let x, y, width, height: Double
@@ -72,6 +110,8 @@
         private struct ReportWindow: Encodable {
             let id: UInt32
             let pid: Int32
+            /// Grid cell holding this window; absent while tiling is off or untracked.
+            let workspace: ReportCoord?
             /// Absent while the model hides the window.
             let frame: ReportFrame?
             /// Absent when the window's app did not answer.
@@ -80,6 +120,8 @@
 
         private let controller: WindowManagerController
         private let launcherShortcuts: () -> [String: String]
+        private let menuBarTitle: () -> String?
+        private let menuWorkspaceLine: () -> String?
         /// Opens and closes the launcher, for the check that app search stays fast.
         private let exerciseLauncher: () -> Void
         private let logger = Logger(subsystem: LogSubsystem.name, category: "control-socket")
@@ -90,10 +132,14 @@
         init(
             controller: WindowManagerController,
             launcherShortcuts: @escaping () -> [String: String],
+            menuBarTitle: @escaping () -> String?,
+            menuWorkspaceLine: @escaping () -> String?,
             exerciseLauncher: @escaping () -> Void
         ) {
             self.controller = controller
             self.launcherShortcuts = launcherShortcuts
+            self.menuBarTitle = menuBarTitle
+            self.menuWorkspaceLine = menuWorkspaceLine
             self.exerciseLauncher = exerciseLauncher
             controller.overrides.permissionWithdrawn = { DevelopmentFault.permissionWithdrawn }
             controller.onHotkeyDispatched = { [weak self] chord, action in
@@ -150,7 +196,8 @@
         private func run(_ text: String) async -> ControlSocket.Reply {
             let command: Command
             do {
-                command = try CommandText.command(text, workspaces: controller.activeConfig?.workspaces)
+                let workspaces = controller.activeConfig?.workspaces ?? .defaults
+                command = try CommandText.command(text, workspaces: workspaces)
             } catch {
                 return .failed(error.message)
             }
@@ -197,16 +244,53 @@
         }
 
         private func encode(snapshot: WindowEngine.Snapshot?) -> ControlSocket.Reply {
+            let workspaces = controller.activeConfig?.workspaces ?? .defaults
+            if let summary = snapshot?.state?.workspaceSummary {
+                controller.syncWorkspaceSummary(summary)
+            }
+            let currentWorkspace: ReportWorkspace? = snapshot?.state.map { state in
+                let summary = state.workspaceSummary
+                return ReportWorkspace(
+                    name: workspaces.name(for: summary.coord),
+                    x: summary.coord.x,
+                    y: summary.coord.y,
+                    zoomDepth: summary.zoomDepth,
+                    indicator: workspaces.menuBarLabel(for: summary),
+                    menuLine: workspaces.menuStatusLine(for: summary)
+                )
+            }
+            let workspaceCells: [ReportWorkspaceCell] = (snapshot?.state?.grid.cells ?? [:])
+                .sorted { ($0.key.y, $0.key.x) < ($1.key.y, $1.key.x) }
+                .map { coord, cell in
+                    ReportWorkspaceCell(
+                        name: workspaces.name(for: coord),
+                        x: coord.x,
+                        y: coord.y,
+                        zoomDepth: cell.zoomDepth,
+                        focus: cell.focusedWindow?.rawValue,
+                        windows: cell.windows.map(\.rawValue)
+                    )
+                }
             let report = Report(
                 status: statusText,
                 bindingsCount: controller.activeBindingsCount,
                 configError: controller.lastConfigError,
                 launcherShortcuts: launcherShortcuts(),
+                menuBarTitle: menuBarTitle(),
+                menuWorkspaceLine: menuWorkspaceLine(),
                 lastHotkey: lastHotkey,
+                workspace: currentWorkspace,
+                workspaces: workspaceCells,
                 screen: (snapshot?.state?.screen).map(ReportFrame.init),
                 state: snapshot?.state.map(StateText.lines) ?? [],
-                windows: (snapshot?.windows ?? []).map {
-                    ReportWindow(id: $0.id.rawValue, pid: $0.processID, frame: $0.frame.map(ReportFrame.init), actual: $0.actual.map(ReportFrame.init))
+                windows: (snapshot?.windows ?? []).map { window in
+                    ReportWindow(
+                        id: window.id.rawValue,
+                        pid: window.processID,
+                        workspace: snapshot?.state?.workspaceCoord(of: window.id).map(ReportCoord.init),
+                        frame: window.frame.map(ReportFrame.init),
+                        actual: window.actual.map(ReportFrame.init)
+                    )
                 }
             )
             let encoder = JSONEncoder()

@@ -51,6 +51,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     #endif
     private let pasteRelaunch = PasteRelaunchMenu()
     private let statusBadge = StatusBadgeView()
+    private var needsPasteRelaunch = false
+    private var workspaceIndicator: WindowManagerController.WorkspaceIndicator?
 
     private let logger = Logger(
         subsystem: LogSubsystem.name,
@@ -103,6 +105,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         self.appIndexer = appIndexer
         let searchService = SearchService(indexer: appIndexer)
         launcher.setSearchService(searchService)
+        launcher.setFocusRunningAppHandler { [weak self] bundlePath in
+            await self?.windowManager.focusRunningApplication(atBundlePath: bundlePath) ?? false
+        }
 
         // Load clipboard history asynchronously and start monitoring.
         let clipboardManager = ClipboardManager(capturePreferences: .standard, loadSynchronously: false)
@@ -143,12 +148,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                         hotkeyManager?.activePreset(for: mode).map { (mode.rawValue, $0.keyChord.displayName) }
                     })
                 },
+                menuBarTitle: { [weak self] in
+                    self?.statusItem?.button?.title
+                },
+                menuWorkspaceLine: { [weak self] in
+                    guard let self, !windowManagerMenu.workspaceItem.isHidden else { return nil }
+                    return windowManagerMenu.workspaceItem.title
+                },
                 exerciseLauncher: { [weak launcher] in
                     launcher?.show(mode: .applications)
                     launcher?.hide()
                 }
             )
         #endif
+        windowManager.onWorkspaceIndicatorChange = { [weak self] indicator in
+            self?.updateWorkspaceIndicator(indicator)
+        }
         windowManager.startIfChosen()
     }
 
@@ -186,6 +201,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Its own group: it is a third function beside app search and the clipboard history, not
         // a setting of either.
         menu.addItem(windowManagerMenu.item)
+        menu.addItem(windowManagerMenu.workspaceItem)
         menu.addItem(windowManagerMenu.reloadItem)
         menu.addItem(windowManagerMenu.configErrorItem)
         menu.addItem(windowManagerMenu.permissionItem)
@@ -196,19 +212,42 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         statusItem = item
         pasteRelaunch.onAttentionChange = { [weak self] needed in self?.showStatusBadge(needed) }
         pasteRelaunch.checkPermissionAtLaunch()
+        updateStatusButton()
     }
 
     /// Keeps the pending relaunch visible after the paste toast fades. A relaunch starts a fresh
     /// process, so the badge clears by itself once paste works.
     private func showStatusBadge(_ visible: Bool) {
+        needsPasteRelaunch = visible
         guard let button = statusItem?.button else { return }
         if visible, statusBadge.superview == nil {
             statusBadge.attach(to: button)
         } else if !visible {
             statusBadge.removeFromSuperview()
         }
-        button.setAccessibilityLabel(visible ? MenuTitle.appNeedsRelaunch : MenuTitle.app)
-        button.toolTip = visible ? MenuTitle.appNeedsRelaunch : MenuTitle.app
+        updateStatusButton()
+    }
+
+    /// Keeps the menu bar indicator and dropdown workspace row aligned with the live engine state.
+    private func updateWorkspaceIndicator(_ indicator: WindowManagerController.WorkspaceIndicator?) {
+        workspaceIndicator = indicator
+        windowManagerMenu.showWorkspace(indicator)
+        updateStatusButton()
+    }
+
+    /// Renders either the icon-only launcher mark (WM off) or icon plus crisp workspace label (WM on).
+    private func updateStatusButton() {
+        guard let button = statusItem?.button else { return }
+        if button.image != nil {
+            button.imagePosition = workspaceIndicator == nil ? .imageOnly : .imageLeading
+            button.title = workspaceIndicator?.menuBarLabel ?? ""
+        } else {
+            button.title = workspaceIndicator.map { "\(MenuTitle.app) \($0.menuBarLabel)" } ?? MenuTitle.app
+        }
+        let base = needsPasteRelaunch ? MenuTitle.appNeedsRelaunch : MenuTitle.app
+        let label = workspaceIndicator.map { "\(base) — \($0.menuStatusLine)" } ?? base
+        button.setAccessibilityLabel(label)
+        button.toolTip = label
     }
 
     /// Prefers the bundled logo artwork and falls back to an SF Symbol, so the menu

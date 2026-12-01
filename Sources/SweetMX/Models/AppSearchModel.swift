@@ -132,6 +132,10 @@ final class AppSearchModel {
     /// Told when the recents ordering moved, so an empty-query list can refresh in place.
     @ObservationIgnored var onRecentsChanged: (() -> Void)?
 
+    /// Optional hook allowing the window manager to switch directly to an already-running app's
+    /// workspace and focus its window instead of launching a new copy.
+    @ObservationIgnored var onFocusRunningApp: ((_ bundlePath: String) async -> Bool)?
+
     @ObservationIgnored private let workspace: WorkspaceProtocol
     @ObservationIgnored private let fileSystem: FileSystemProtocol
     @ObservationIgnored private let recents: RecentApplicationsStore
@@ -271,6 +275,14 @@ final class AppSearchModel {
 
         let request = UUID()
         pendingLaunch = request
+        if let onFocusRunningApp, await onFocusRunningApp(bundlePath) {
+            recents.recordLaunch(bundlePath: bundlePath)
+            guard pendingLaunch == request else { return nil }
+            pendingLaunch = nil
+            onLaunched?()
+            return nil
+        }
+        guard pendingLaunch == request else { return nil }
         let outcome = await open(bundlePath: bundlePath)
 
         guard pendingLaunch == request else { return nil }
