@@ -3,20 +3,6 @@ import OSLog
 import WMCore
 import WMPlatform
 
-/// Resolves a single `Bool` continuation at most once between an engine callback and a timeout.
-private final class FocusSwitchRace {
-    private var continuation: CheckedContinuation<Bool, Never>?
-
-    init(_ continuation: CheckedContinuation<Bool, Never>) {
-        self.continuation = continuation
-    }
-
-    func resolve(_ handled: Bool) {
-        continuation?.resume(returning: handled)
-        continuation = nil
-    }
-}
-
 /// Owns the window manager inside the app: it starts and stops the engine, tells it which apps
 /// run and where the display is, and keeps the user's choice.
 ///
@@ -107,6 +93,8 @@ final class WindowManagerController {
     private let keyRegistry = KeyRegistry(logSubsystem: LogSubsystem.name)
     /// Read by the development control, which asks the engine for its state.
     private(set) var engine: WindowEngine?
+    /// Active engine configuration while tiling is on; shares the exact app-management predicate.
+    private var activeEngineConfiguration: WindowEngine.Configuration?
     /// Active validated config while tiling is on; nil while off or after a failed initial load.
     private(set) var activeConfig: WMConfig?
     /// Latest grid cell and zoom depth reported by the running engine.
@@ -173,46 +161,42 @@ final class WindowManagerController {
     /// Returns `false` when tiling is off, the app owns no managed window, or the engine queue
     /// does not answer within `Timing.focusSwitchLimit`, so App Search falls back cleanly.
     func focusRunningApplication(atBundlePath bundlePath: String) async -> Bool {
-        guard status == .on, let engine else { return false }
-        let ownProcessID = ProcessInfo.processInfo.processIdentifier
-        let scope = overrides.scope
+        guard status == .on, let engine, let engineConfig = activeEngineConfiguration else { return false }
         // Compare normalized resolved paths (not URLs): symlinked bundles like Safari differ in
         // `hasDirectoryPath` between `URL(fileURLWithPath:)` and `NSRunningApplication.bundleURL`.
-        let wantedPath = URL(fileURLWithPath: bundlePath, isDirectory: true)
-            .resolvingSymlinksInPath()
-            .standardizedFileURL
-            .path
+        let wantedPath = Self.normalizedPath(URL(fileURLWithPath: bundlePath, isDirectory: true))
         let processIDs = Set(NSWorkspace.shared.runningApplications.compactMap { app -> pid_t? in
-            let pid = app.processIdentifier
             guard !app.isTerminated,
-                  pid != ownProcessID,
-                  scope?.contains(pid) ?? (app.activationPolicy == .regular),
-                  app.bundleURL?.resolvingSymlinksInPath().standardizedFileURL.path == wantedPath
+                  engineConfig.manages(Self.application(app)),
+                  let bundleURL = app.bundleURL,
+                  Self.normalizedPath(bundleURL) == wantedPath
             else { return nil }
-            return pid
+            return app.processIdentifier
         })
         guard !processIDs.isEmpty else { return false }
         return await focusWithTimeout(engine: engine, processIDs: processIDs)
     }
 
+    private static func normalizedPath(_ url: URL) -> String {
+        url.resolvingSymlinksInPath().standardizedFileURL.path
+    }
+
     private func focusWithTimeout(engine: WindowEngine, processIDs: Set<pid_t>) async -> Bool {
-        var timer: Task<Void, Never>?
-        let handled = await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
-            let race = FocusSwitchRace(continuation)
-            timer = Task {
-                do {
-                    try await Task.sleep(for: Timing.focusSwitchLimit)
-                } catch {
-                    return
-                }
-                race.resolve(false)
+        let cancelToken = TimeoutCancelToken()
+        return await withCallbackTimeout(
+            for: Timing.focusSwitchLimit,
+            onTimeout: false,
+            onCancel: { cancelToken.cancel() },
+            start: { resolve in
+                engine.focusApplication(
+                    processIDs: processIDs,
+                    isCancelled: { cancelToken.isCancelled },
+                    completion: { handled in
+                        DispatchQueue.main.async { MainActor.assumeIsolated { resolve(handled) } }
+                    }
+                )
             }
-            engine.focusApplication(processIDs: processIDs) { handled in
-                Task { @MainActor in race.resolve(handled) }
-            }
-        }
-        timer?.cancel()
-        return handled
+        )
     }
 
     /// Starts tiling at launch when the user chose it earlier. It never asks for the permission:
@@ -265,19 +249,23 @@ final class WindowManagerController {
         } else {
             .none
         }
+        // Dispatch onto DispatchQueue.main directly so rapid workspace switches always deliver in
+        // strict FIFO order without reordering stale indicators.
         let engine = WindowEngine(
             onStop: { [weak self] cause in
-                Task { @MainActor in self?.engineStopped(cause, number: number) }
+                DispatchQueue.main.async { MainActor.assumeIsolated { self?.engineStopped(cause, number: number) } }
             },
             onWorkspaceChange: { [weak self] summary in
-                Task { @MainActor in self?.workspaceSummaryChanged(summary, number: number) }
+                DispatchQueue.main.async { MainActor.assumeIsolated { self?.workspaceSummaryChanged(summary, number: number) } }
             }
         )
+        let engineConfig = configuration(display: display, gaps: initialGaps)
         self.engine = engine
+        activeEngineConfiguration = engineConfig
         keyRegistry.onAction = { [weak self] chord, action in
             self?.handleHotkey(chord: chord, action: action)
         }
-        engine.start(configuration(display: display, gaps: initialGaps), applications: NSWorkspace.shared.runningApplications.map(Self.application))
+        engine.start(engineConfig, applications: NSWorkspace.shared.runningApplications.map(Self.application))
         observeApplications(engine)
         observeEndSignals()
         currentWorkspaceSummary = WorkspaceSummary(coord: .origin, zoomDepth: 0)
@@ -335,6 +323,7 @@ final class WindowManagerController {
         signalSources.forEach { $0.cancel() }
         signalSources = []
         Self.endSignals.forEach { signal($0, SIG_DFL) }
+        activeEngineConfiguration = nil
         engine = nil
     }
 

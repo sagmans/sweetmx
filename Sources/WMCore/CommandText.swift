@@ -25,36 +25,35 @@ public enum CommandText {
 
     /// Every command word and how its arguments are read. A table, so the format is in one place
     /// and a new command is one row.
-    public static let readers: [String: @Sendable (inout Words) throws(TextSyntaxError) -> Command] = [
-        "focus": { words throws(TextSyntaxError) in try .focus(words.oneOf(directions, "a direction")) },
-        "move": { words throws(TextSyntaxError) in try .move(words.oneOf(directions, "a direction")) },
-        "split": { words throws(TextSyntaxError) in try .split(words.oneOf(axes, "an axis")) },
-        "resize": { words throws(TextSyntaxError) in try .resize(words.oneOf(directions, "a direction"), amount: words.number()) },
-        "zoom": { words throws(TextSyntaxError) in try words.oneOf(zooms, "in or out") },
-        "grid": { words throws(TextSyntaxError) in try .gridMove(words.oneOf(directions, "a direction")) },
-        "goto": { words throws(TextSyntaxError) in try .gotoWorkspace(Coord(x: words.integer(), y: words.integer())) },
-        "send": { words throws(TextSyntaxError) in try .sendToWorkspace(Coord(x: words.integer(), y: words.integer())) },
+    private static let readers: [String: @Sendable (inout Words, WorkspaceMap) throws(TextSyntaxError) -> Command] = [
+        "focus": { words, _ throws(TextSyntaxError) in try .focus(words.oneOf(directions, "a direction")) },
+        "move": { words, _ throws(TextSyntaxError) in try .move(words.oneOf(directions, "a direction")) },
+        "split": { words, _ throws(TextSyntaxError) in try .split(words.oneOf(axes, "an axis")) },
+        "resize": { words, _ throws(TextSyntaxError) in try .resize(words.oneOf(directions, "a direction"), amount: words.number()) },
+        "zoom": { words, _ throws(TextSyntaxError) in try words.oneOf(zooms, "in or out") },
+        "grid": { words, _ throws(TextSyntaxError) in try .gridMove(words.oneOf(directions, "a direction")) },
+        "goto": { words, workspaces throws(TextSyntaxError) in try .gotoWorkspace(parseWorkspaceTarget(&words, workspaces: workspaces)) },
+        "send": { words, workspaces throws(TextSyntaxError) in try .sendToWorkspace(parseWorkspaceTarget(&words, workspaces: workspaces)) },
     ]
 
-    /// Reads one whole command, such as `resize left 0.1`. When `workspaces` is supplied, `goto`
-    /// and `send` accept either a named workspace (`goto W`) or bounded `x y` coordinates.
-    public static func command(_ text: String, workspaces: WorkspaceMap? = nil) throws(TextSyntaxError) -> Command {
+    /// True when `keyword` names a window manager command recognized by `parse(_:workspaces:)`.
+    public static func recognizes(_ keyword: String) -> Bool {
+        readers[keyword] != nil
+    }
+
+    /// Reads one whole command, such as `resize left 0.1`, `goto W`, or `send 1 0`.
+    public static func command(_ text: String, workspaces: WorkspaceMap = .defaults) throws(TextSyntaxError) -> Command {
         var words = Words(text)
         return try parse(&words, workspaces: workspaces)
     }
 
     /// Reads one whole command from an already-tokenized `Words` stream.
-    public static func parse(_ words: inout Words, workspaces: WorkspaceMap? = nil) throws(TextSyntaxError) -> Command {
+    public static func parse(_ words: inout Words, workspaces: WorkspaceMap = .defaults) throws(TextSyntaxError) -> Command {
         let keyword = try String(words.next("a command"))
-        let command: Command
-        if let workspaces, keyword == "goto" || keyword == "send" {
-            let target = try parseWorkspaceTarget(&words, workspaces: workspaces)
-            command = keyword == "goto" ? .gotoWorkspace(target) : .sendToWorkspace(target)
-        } else if let read = readers[keyword] {
-            command = try read(&words)
-        } else {
+        guard let read = readers[keyword] else {
             throw TextSyntaxError(message: "unknown command '\(keyword)'")
         }
+        let command = try read(&words, workspaces)
         try words.end()
         return command
     }

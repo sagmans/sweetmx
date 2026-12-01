@@ -120,7 +120,7 @@ enum ScenarioParser {
             try words.end()
             return step
         }
-        if CommandText.readers[keyword] != nil {
+        if CommandText.recognizes(keyword) {
             return try .input(.command(CommandText.parse(&words, workspaces: .defaults)))
         }
         throw TextSyntaxError(message: "unknown input '\(keyword)'")

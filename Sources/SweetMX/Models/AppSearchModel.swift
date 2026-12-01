@@ -81,21 +81,6 @@ private nonisolated enum LaunchOutcome: Sendable {
     case timedOut
 }
 
-/// A launch can finish through the workspace callback or the timeout; whichever comes first must
-/// resolve the waiting caller exactly once, or a late callback would resume a spent continuation.
-private final class LaunchRace {
-    private var continuation: CheckedContinuation<LaunchOutcome, Never>?
-
-    init(_ continuation: CheckedContinuation<LaunchOutcome, Never>) {
-        self.continuation = continuation
-    }
-
-    func resolve(_ outcome: LaunchOutcome) {
-        continuation?.resume(returning: outcome)
-        continuation = nil
-    }
-}
-
 /// Application results, the recents ordering for an empty query, and launching.
 ///
 /// Rows are published as value snapshots. Each search carries a sequence number so a slow result for
@@ -309,20 +294,7 @@ final class AppSearchModel {
     /// A confirmed launch is recorded in the callback itself, so it still counts toward recents after the
     /// timeout already told the user it was slow.
     private func open(bundlePath: String) async -> LaunchOutcome {
-        let timeout = DesignTokens.Timing.launchTimeout
-        var timer: Task<Void, Never>?
-        let outcome = await withCheckedContinuation { (continuation: CheckedContinuation<LaunchOutcome, Never>) in
-            let race = LaunchRace(continuation)
-            timer = Task {
-                do {
-                    try await Task.sleep(for: timeout)
-                } catch {
-                    // Cancelled because the launch finished first; nothing is left to time out.
-                    return
-                }
-                race.resolve(.timedOut)
-            }
-
+        await withCallbackTimeout(for: DesignTokens.Timing.launchTimeout, onTimeout: .timedOut) { resolve in
             let config = NSWorkspace.OpenConfiguration()
             // A running copy at another path must not replace the row the user chose.
             config.allowsRunningApplicationSubstitution = false
@@ -337,12 +309,10 @@ final class AppSearchModel {
                     if case .opened = outcome {
                         self?.recents.recordLaunch(bundlePath: bundlePath)
                     }
-                    race.resolve(outcome)
+                    resolve(outcome)
                 }
             }
         }
-        timer?.cancel()
-        return outcome
     }
 
     private func fail(_ message: String) -> LauncherStatus {

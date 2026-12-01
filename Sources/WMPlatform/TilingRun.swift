@@ -139,8 +139,7 @@ final class TilingRun: @unchecked Sendable {
     // MARK: - Start and stop
 
     func manages(_ application: WindowEngine.Application) -> Bool {
-        guard application.processID != configuration.ownProcessID else { return false }
-        return configuration.scope?.contains(application.processID) ?? application.isRegular
+        configuration.manages(application)
     }
 
     /// Takes the windows of the apps that run now, in one step, so each one moves once, to its
@@ -149,7 +148,6 @@ final class TilingRun: @unchecked Sendable {
         let processes = running.filter(manages).map(\.processID)
         processes.forEach(attach)
         reconcile(processes)
-        publishWorkspaceSummary()
         logger.info("Window tiling started: applications=\(processes.count, privacy: .public) windows=\(self.tracked.count, privacy: .public)")
     }
 
@@ -193,7 +191,7 @@ final class TilingRun: @unchecked Sendable {
         guard manages(application) else { return }
         attach(application.processID)
         observe(application.processID)
-        reconcile([application.processID], trigger: activated ? .appActivation(application.processID) : .passive)
+        reconcile([application.processID], trigger: activated ? .explicit(application.processID) : .passive)
     }
 
     private func attach(_ processID: pid_t) {
@@ -236,7 +234,7 @@ final class TilingRun: @unchecked Sendable {
             guard !alreadyScheduled else { return }
             later(.now() + Timing.reconcileDelay) { run in
                 guard let sawFocus = run.pendingReconcile.removeValue(forKey: processID) else { return }
-                run.reconcile([processID], trigger: sawFocus ? .windowFocus(processID) : .passive)
+                run.reconcile([processID], trigger: sawFocus ? .explicit(processID) : .passive)
             }
         case .geometry:
             guard pendingSettle.insert(processID).inserted else { return }
@@ -429,8 +427,8 @@ final class TilingRun: @unchecked Sendable {
             let nextPresentation = Presentation(of: next)
             let effects = previousPresentation.effects(to: nextPresentation, reportedFocus: reportedFocus)
             inputs = apply(effects, raise: raise, outgoingFocus: previousPresentation.focus)
-            if raise, nextPresentation.focus == nil, let outgoing = previousPresentation.focus {
-                focusTracker.noteEmptyWorkspace(outgoing: outgoing, outgoingProcessID: tracked[outgoing]?.processID)
+            if raise, nextPresentation.focus == nil {
+                focusTracker.noteEmptyWorkspace(outgoing: windowRef(for: previousPresentation.focus))
             }
         }
         CrashRescue.remember(tracked.values.filter { $0.placement == .hidden }.map { ($0.window, $0.original.origin) })
@@ -534,15 +532,17 @@ final class TilingRun: @unchecked Sendable {
         return true
     }
 
+    private func windowRef(for id: WindowID?) -> FocusTracker.WindowRef? {
+        guard let id, let processID = tracked[id]?.processID else { return nil }
+        return FocusTracker.WindowRef(window: id, processID: processID)
+    }
+
     /// Raises `target` and records the transition in `focusTracker` only when raising succeeded.
-    private func raiseAndTrack(_ target: WindowID, outgoing: WindowID?) {
-        guard focus(target), let targetPID = tracked[target]?.processID else { return }
-        focusTracker.noteRaised(
-            target: target,
-            targetProcessID: targetPID,
-            outgoing: outgoing,
-            outgoingProcessID: outgoing.flatMap { tracked[$0]?.processID }
-        )
+    @discardableResult
+    private func raiseAndTrack(_ target: WindowID, outgoing: WindowID?) -> Bool {
+        guard focus(target), let targetRef = windowRef(for: target) else { return false }
+        focusTracker.noteRaised(target: targetRef, outgoing: windowRef(for: outgoing))
+        return true
     }
 
     /// Gives windows the place the model has for them now, whatever they have on the screen.
@@ -574,9 +574,9 @@ final class TilingRun: @unchecked Sendable {
             focusTracker.noteUnmanagedFocus(currentFocus: currentFocus)
             return
         }
+        let ref = FocusTracker.WindowRef(window: focused, processID: known.processID)
         guard focusTracker.shouldFollow(
-            window: focused,
-            processID: known.processID,
+            ref,
             isHidden: known.placement == .hidden,
             currentFocus: currentFocus,
             trigger: trigger
@@ -632,20 +632,25 @@ final class TilingRun: @unchecked Sendable {
         step([.command(command)], raise: true)
     }
 
-    /// Switches to the workspace holding a managed window of `processIDs` and focuses it.
-    /// Returns `false` when no matching process owns a managed non-floating window.
+    /// Switches to the workspace holding a live managed window of `processIDs` and focuses it.
+    /// Returns `false` when no matching process owns a live, answering, non-floating window or
+    /// raising fails, so App Search falls back to launching or activating via NSWorkspace.
     func focusApplication(processIDs: Set<pid_t>) -> Bool {
         guard isOn else { return false }
-        let candidates = Set(tracked.compactMap { id, known in
-            known.placement != .floating && processIDs.contains(known.processID) ? id : nil
+        let candidates = Set(tracked.compactMap { id, known -> WindowID? in
+            guard known.placement != .floating,
+                  processIDs.contains(known.processID),
+                  isAnswering(known.processID),
+                  WindowServer.holds(id)
+            else { return nil }
+            return id
         })
         guard let target = state.preferredWindow(among: candidates) else { return false }
         let outgoing = state.grid.currentWorkspace.focusedWindow
         if outgoing != target {
             step([.event(.focused(target))], raise: false)
         }
-        raiseAndTrack(target, outgoing: outgoing)
-        return true
+        return raiseAndTrack(target, outgoing: outgoing)
     }
 
     func report() -> WindowEngine.Snapshot {

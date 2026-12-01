@@ -32,6 +32,12 @@ public final class WindowEngine: @unchecked Sendable {
             self.isTrusted = isTrusted
             self.logSubsystem = logSubsystem
         }
+
+        /// True when tiling should manage `application` under this configuration.
+        public func manages(_ application: Application) -> Bool {
+            guard application.processID != ownProcessID else { return false }
+            return scope?.contains(application.processID) ?? application.isRegular
+        }
     }
 
     /// Why the engine stopped by itself.
@@ -137,9 +143,20 @@ public final class WindowEngine: @unchecked Sendable {
     }
 
     /// Switches to the workspace holding a managed window of `processIDs` and focuses it.
+    /// Skips work when `isCancelled()` is true (for example after a caller-side timeout).
     /// `completion` runs on the engine's queue with `true` when a managed window was focused.
-    public func focusApplication(processIDs: Set<pid_t>, completion: @escaping @Sendable (Bool) -> Void) {
-        queue.async { completion(self.run?.focusApplication(processIDs: processIDs) ?? false) }
+    public func focusApplication(
+        processIDs: Set<pid_t>,
+        isCancelled: @escaping @Sendable () -> Bool = { false },
+        completion: @escaping @Sendable (Bool) -> Void
+    ) {
+        queue.async {
+            guard !isCancelled() else {
+                completion(false)
+                return
+            }
+            completion(self.run?.focusApplication(processIDs: processIDs) ?? false)
+        }
     }
 
     public func applicationTerminated(_ processID: pid_t) {

@@ -189,9 +189,14 @@ struct AccessibleWindow {
         let error = AXUIElementPerformAction(element, kAXRaiseAction as CFString)
         guard error == .success else { throw AccessibilityFailure(error) }
         let main = AXUIElementSetAttributeValue(element, kAXMainAttribute as CFString, kCFBooleanTrue)
+        guard main != .success else { return }
+        let failure = AccessibilityFailure(main)
         // Some non-native toolkits refuse setting AXMain even after AXRaise succeeds; still allow
         // the caller to activate the app while propagating stalls, denials, and closed windows.
-        guard main == .success || main == .attributeUnsupported else { throw AccessibilityFailure(main) }
+        if case .unsupported = failure {
+            return
+        }
+        throw failure
     }
 }
 
