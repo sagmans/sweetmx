@@ -350,6 +350,8 @@ public enum WindowEvent: Equatable, Sendable {
     /// A real window took a larger frame than the layout gave it: it accepts nothing below this
     /// size. The layout then gives it that much and lets its neighbors take the difference.
     case minimumSize(WindowID, Size)
+    /// Gaps updated after a live config reload; the current layout recalculates with the new space.
+    case gapsChanged(Gaps)
 }
 
 public enum Input: Equatable, Sendable {

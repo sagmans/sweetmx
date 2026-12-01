@@ -66,6 +66,8 @@ extension WMState {
             guard coord(of: window) != nil else { return }
             let limit = size.raised(to: .smallestWindow)
             minimumSizes[window] = limit == .smallestWindow ? nil : limit
+        case let .gapsChanged(newGaps):
+            gaps = newGaps
         }
     }
 
