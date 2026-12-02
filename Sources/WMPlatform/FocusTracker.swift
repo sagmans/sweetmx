@@ -202,7 +202,7 @@ struct FocusTracker {
                 pendingRaise = nil
             }
         }
-        if isSuppressed(ref, isHidden: isHidden) {
+        if isSuppressed(ref, isHidden: isHidden, currentFocus: currentFocus) {
             // Never record an ignored visible window as `lastObserved` or a genuine click during a
             // transition would permanently desync model focus from macOS focus.
             if isHidden {
@@ -242,11 +242,14 @@ struct FocusTracker {
         suppressedProcesses = suppressedProcesses.filter { $0.value > now }
     }
 
-    private func isSuppressed(_ ref: WindowRef, isHidden: Bool) -> Bool {
+    private func isSuppressed(_ ref: WindowRef, isHidden: Bool, currentFocus: WindowID?) -> Bool {
         let awaitingArrival = pendingRaise?.arrivalDeadline != nil
-        // Once no raise transition is in flight, a visible window on the current workspace is
-        // never suppressed so clicking a sibling always takes effect immediately.
-        if !isHidden, !awaitingArrival {
+        // Once no raise transition is in flight and the focused display holds a window, a visible
+        // window on the current workspace is never suppressed so clicking a sibling always takes
+        // effect immediately. Empty-display transitions (`currentFocus == nil`) still honor
+        // `suppressedWindows` briefly so late explicit echoes of the outgoing visible window
+        // cannot snap focus back onto its display.
+        if !isHidden, !awaitingArrival, currentFocus != nil {
             return false
         }
         if suppressedWindows[ref.window] != nil {
