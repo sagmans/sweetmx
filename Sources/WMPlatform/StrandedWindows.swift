@@ -119,39 +119,7 @@ enum StrandedWindows {
     /// Records the windows a run left behind and starts to try them again on `queue`.
     static func add(_ entries: [Entry], display: Display? = nil, retryOn queue: DispatchQueue) {
         guard !entries.isEmpty else { return }
-        let starts = insert(entries, display: display)
-        publish()
-        if starts {
-            retryLater(on: queue, attempt: 1)
-        }
-    }
-
-    /// Atomically commits startup-rescue results (`unrestored` stranded entries plus remaining
-    /// `deferred` records) in a single `CrashRescue` disk write and starts retries if needed.
-    static func recordRescue(
-        unrestored: [Entry],
-        deferred: [RescueSnapshot.WindowRecord],
-        display: Display,
-        retryOn queue: DispatchQueue
-    ) {
-        let starts = unrestored.isEmpty ? false : insert(unrestored, display: display)
-        let snapshot = store.withLock { store in
-            store.display = display
-            return (
-                records: store.entries.values.filter(\.needsReveal).map {
-                    CrashRescue.WindowRecord(window: $0.window, processID: $0.processID, original: $0.original)
-                },
-                display: store.display
-            )
-        }
-        CrashRescue.commitRescue(stranded: snapshot.records, deferred: deferred, clampTo: snapshot.display)
-        if starts {
-            retryLater(on: queue, attempt: 1)
-        }
-    }
-
-    private static func insert(_ entries: [Entry], display: Display?) -> Bool {
-        store.withLock { store in
+        let starts = store.withLock { store in
             if let display {
                 store.display = display
             }
@@ -161,6 +129,36 @@ enum StrandedWindows {
             defer { store.isRetrying = true }
             return !store.isRetrying
         }
+        publish()
+        if starts {
+            retryLater(on: queue, attempt: 1)
+        }
+    }
+
+    /// Updates `store.display`, inserts any `unrestored` entries, schedules retries if needed, and
+    /// returns the current hidden stranded records in one lock acquisition without publishing to
+    /// `CrashRescue`, so `LaunchRescue` can commit stranded and deferred records in one disk sync.
+    static func recordWithoutPublishing(
+        _ entries: [Entry],
+        display: Display,
+        retryOn queue: DispatchQueue
+    ) -> [CrashRescue.WindowRecord] {
+        let outcome = store.withLock { store -> (starts: Bool, records: [CrashRescue.WindowRecord]) in
+            store.display = display
+            var starts = false
+            if !entries.isEmpty {
+                for entry in entries {
+                    store.entries[entry.window.id] = entry
+                }
+                starts = !store.isRetrying
+                store.isRetrying = true
+            }
+            return (starts, hiddenRecords(in: store))
+        }
+        if outcome.starts {
+            retryLater(on: queue, attempt: 1)
+        }
+        return outcome.records
     }
 
     /// A run found the window and gives it back itself from now on. Returns the frame on record
@@ -214,13 +212,14 @@ enum StrandedWindows {
     /// before hidden windows are rescued.
     private static func publish() {
         let snapshot = store.withLock { store in
-            (
-                records: store.entries.values.filter(\.needsReveal).map {
-                    CrashRescue.WindowRecord(window: $0.window, processID: $0.processID, original: $0.original)
-                },
-                display: store.display
-            )
+            (records: hiddenRecords(in: store), display: store.display)
         }
         CrashRescue.remember(snapshot.records, slot: .stranded, clampTo: snapshot.display)
+    }
+
+    private static func hiddenRecords(in store: Store) -> [CrashRescue.WindowRecord] {
+        store.entries.values.filter(\.needsReveal).map {
+            CrashRescue.WindowRecord(window: $0.window, processID: $0.processID, original: $0.original)
+        }
     }
 }

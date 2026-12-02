@@ -4,10 +4,11 @@
 // - Parent directory created/verified with mode `0700`, owned by `geteuid()`, `O_NOFOLLOW`.
 // - Snapshot file written atomically via temp file (`O_CREAT | O_EXCL | O_NOFOLLOW`, `0600`),
 //   `fsync`, and `renameat` inside the verified directory descriptor.
-// - Snapshots record the macOS boot timestamp (`kern.boottime`) so a pre-reboot file can never
-//   match an unrelated post-reboot `(CGWindowID, pid_t)` pair.
-// - Reads distinguish missing, corrupt, and unsafe (symlink, foreign owner, bad permissions, or
-//   hardlink) states explicitly without relying on stale ambient `errno`.
+// - Snapshots record the immutable macOS boot session UUID (`kern.bootsessionuuid`) so a
+//   pre-reboot file can never match an unrelated post-reboot `(CGWindowID, pid_t)` pair, while
+//   remaining unaffected by NTP or sleep/wake wall-clock adjustments within the same boot.
+// - Reads distinguish missing, pre-reboot, corrupt, and unsafe (symlink, foreign owner, bad
+//   permissions, or hardlink) states explicitly without relying on stale ambient `errno`.
 
 import Darwin
 import Foundation
@@ -48,9 +49,9 @@ struct RescueSnapshot: Codable, Equatable, Sendable {
     }
 
     let version: Int
-    /// System boot epoch seconds (`kern.boottime`) when the snapshot was written, guarding against
-    /// post-reboot `(CGWindowID, pid_t)` reuse after a power loss or kernel panic.
-    let bootTime: Int64?
+    /// Immutable macOS boot session identifier (`kern.bootsessionuuid`) when written, guarding
+    /// against post-reboot `(CGWindowID, pid_t)` reuse without breaking across NTP clock steps.
+    let bootSessionID: String?
     let windows: [WindowRecord]
 }
 
@@ -60,16 +61,20 @@ enum CrashRescueStore {
     enum Limit {
         static let maxBytes = 256 * 1024
         static let maxRecords = 1024
+        static let maxBootSessionIDBytes = 64
         static let directoryMode: mode_t = 0o700
         static let fileMode: mode_t = 0o600
         static let othersMask: mode_t = 0o077
         static let permissionMask: mode_t = 0o7777
         static let tempPrefix = ".wm-rescue-"
+        static let bootSessionSysctlName = "kern.bootsessionuuid"
     }
 
     enum LoadOutcome: Equatable {
         case missing
-        case valid(windows: [RescueSnapshot.WindowRecord], bootTime: Int64?)
+        case valid([RescueSnapshot.WindowRecord])
+        /// Owned regular file written during an earlier macOS boot session.
+        case preReboot
         /// Owned regular file with private permissions whose JSON payload failed schema validation.
         case corrupt
         /// Parent directory or file failed ownership, symlink, hardlink, permission, or size checks.
@@ -80,17 +85,6 @@ enum CrashRescueStore {
         case opened(Int32)
         case missing
         case unsafe
-    }
-
-    /// System boot time in whole Unix epoch seconds from `kern.boottime`, or nil on sysctl failure.
-    static func currentBootTime() -> Int64? {
-        var mib: [Int32] = [CTL_KERN, KERN_BOOTTIME]
-        var boot = timeval()
-        var size = MemoryLayout<timeval>.stride
-        guard sysctl(&mib, UInt32(mib.count), &boot, &size, nil, 0) == 0, boot.tv_sec > 0 else {
-            return nil
-        }
-        return Int64(boot.tv_sec)
     }
 
     /// Writes `records` atomically to `url` with `0700`/`0600` permissions, or deletes `url` when
@@ -152,9 +146,13 @@ enum CrashRescueStore {
         guard let snapshot = try? JSONDecoder().decode(RescueSnapshot.self, from: data),
               snapshot.version == RescueSnapshot.currentVersion,
               snapshot.windows.count <= Limit.maxRecords,
-              snapshot.windows.allSatisfy(\.isValid)
+              snapshot.windows.allSatisfy(\.isValid),
+              snapshot.bootSessionID.map(isValidBootSessionID) ?? true
         else { return .corrupt }
-        return .valid(windows: snapshot.windows, bootTime: snapshot.bootTime)
+        if let saved = snapshot.bootSessionID, let current = currentBootSessionID(), saved != current {
+            return .preReboot
+        }
+        return .valid(snapshot.windows)
     }
 
     /// Safely unlinks the rescue file inside its verified non-symlink parent directory.
@@ -174,12 +172,37 @@ enum CrashRescueStore {
     private static func encode(_ records: [RescueSnapshot.WindowRecord]) -> Data? {
         let snapshot = RescueSnapshot(
             version: RescueSnapshot.currentVersion,
-            bootTime: currentBootTime(),
+            bootSessionID: currentBootSessionID(),
             windows: records
         )
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
         return try? encoder.encode(snapshot)
+    }
+
+    /// Immutable per-boot UUID from XNU `kern.bootsessionuuid`, constant across NTP/RTC steps.
+    private static func currentBootSessionID() -> String? {
+        var size = 0
+        guard sysctlbyname(Limit.bootSessionSysctlName, nil, &size, nil, 0) == 0,
+              size > 1,
+              size <= Limit.maxBootSessionIDBytes
+        else { return nil }
+        var buffer = [CChar](repeating: 0, count: size)
+        guard sysctlbyname(Limit.bootSessionSysctlName, &buffer, &size, nil, 0) == 0 else { return nil }
+        let bytes = buffer.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }
+        guard let uuid = String(bytes: bytes, encoding: .utf8), isValidBootSessionID(uuid) else { return nil }
+        return uuid
+    }
+
+    private static func isValidBootSessionID(_ value: String) -> Bool {
+        !value.isEmpty
+            && value.utf8.count <= Limit.maxBootSessionIDBytes
+            && value.utf8.allSatisfy { byte in
+                (UInt8(ascii: "0") ... UInt8(ascii: "9")).contains(byte)
+                    || (UInt8(ascii: "A") ... UInt8(ascii: "Z")).contains(byte)
+                    || (UInt8(ascii: "a") ... UInt8(ascii: "z")).contains(byte)
+                    || byte == UInt8(ascii: "-")
+            }
     }
 
     /// Opens `directory` with `O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC`, creating it with mode `0700`

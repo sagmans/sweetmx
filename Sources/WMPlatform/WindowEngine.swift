@@ -272,7 +272,6 @@ public final class WindowEngine: @unchecked Sendable {
         }
         CrashRescue.configure(fileURL: configuration.rescueFileURL)
         CrashRescue.install()
-        StrandedWindows.updateDisplay(configuration.display)
         // Before the run looks: a window that goes back now is found where it belongs.
         StrandedWindows.retry(clampTo: configuration.display)
         let run = TilingRun(

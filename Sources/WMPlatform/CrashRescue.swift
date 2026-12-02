@@ -63,14 +63,10 @@ enum CrashRescue {
     private static let disk = Mutex(DiskState())
 
     /// Seeds disk state immediately after `LaunchRescue` has loaded `fileURL` (`.missing` or
-    /// `.valid`), preserving any initial `deferred` records without touching disk yet.
-    static func seedScanned(
-        fileURL: URL,
-        deferred: [RescueSnapshot.WindowRecord],
-        alreadyPersisted: [RescueSnapshot.WindowRecord]?
-    ) {
+    /// non-empty `.valid`), preserving initial `deferred` records without touching disk yet.
+    static func seedScanned(fileURL: URL, deferred: [RescueSnapshot.WindowRecord]) {
         disk.withLock { state in
-            state.target = .active(url: fileURL, scanned: true, lastPersisted: alreadyPersisted)
+            state.target = .active(url: fileURL, scanned: true, lastPersisted: deferred)
             state.deferred = deferred
         }
     }
