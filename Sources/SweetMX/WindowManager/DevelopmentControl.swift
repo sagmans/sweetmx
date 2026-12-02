@@ -286,7 +286,7 @@
         }
 
         private func turnOn() async -> ControlSocket.Reply {
-            controller.setEnabled(true, askForPermission: false, remember: false)
+            controller.enable(interactive: false, remember: false)
             guard controller.status == .on else { return .failed("the window manager is \(statusText)") }
             // The engine answers in order, so this reply leaves after the windows got their frames.
             return await report()
@@ -295,7 +295,7 @@
         /// The reply leaves after the windows went back, so a check can read their frames at once.
         private func turnOff() async -> ControlSocket.Reply {
             await withCheckedContinuation { continuation in
-                controller.setEnabled(false, askForPermission: false, remember: false) { continuation.resume() }
+                controller.disable(remember: false) { continuation.resume() }
             }
             return .ok()
         }

@@ -309,7 +309,7 @@ final class PerformanceGateTests: XCTestCase {
         let bindings = try WMConfig.defaults().bindings
         let touchQueue = DispatchQueue(label: "com.sagmans.sweetmx.benchmark.touch-source", qos: .userInteractive)
         let commandQueue = DispatchQueue(label: "com.sagmans.sweetmx.benchmark.gesture-dispatch", qos: .userInteractive)
-        let monitor = TouchMonitor(spec: .system, logSubsystem: Self.windowLogSubsystem)
+        let monitor = TouchMonitor(logSubsystem: Self.windowLogSubsystem)
         monitor.enableSyntheticDelivery()
         defer { monitor.stop() }
 

@@ -79,8 +79,11 @@ final class WindowManagerMenu: NSObject {
         // A click is the user's own act, so the system may ask for the permission now. A click
         // while the permission is missing turns tiling off: the user must be able to take the
         // choice back without giving the permission first.
-        let enabling = controller.status == .off
-        controller.setEnabled(enabling, askForPermission: true, interactiveEnable: enabling)
+        if controller.status == .off {
+            controller.enable(interactive: true)
+        } else {
+            controller.disable()
+        }
     }
 
     @objc private func reloadConfig() {

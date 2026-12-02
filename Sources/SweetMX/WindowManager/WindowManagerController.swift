@@ -256,27 +256,26 @@ final class WindowManagerController {
     /// a prompt at launch would come from nothing the user did.
     func startIfChosen() {
         guard preferences.bool(forKey: Self.preferenceKey) else { return }
-        setEnabled(true, askForPermission: false)
+        enable(interactive: false)
     }
 
-    /// Turns tiling on or off. `remember` is false for a change that must not outlive this run;
-    /// `interactiveEnable` is true only when the user clicks the menu switch directly.
-    /// `whenStopped` runs after the windows went back, or at once when nothing was tiled.
-    func setEnabled(
-        _ enabled: Bool,
-        askForPermission: Bool,
-        remember: Bool = true,
-        interactiveEnable: Bool = false,
-        whenStopped: @escaping @Sendable () -> Void = {}
-    ) {
+    /// Turns tiling on. `interactive` is true only when the user clicked the menu switch directly,
+    /// allowing macOS to prompt for Accessibility permission and surfacing one-time trackpad
+    /// conflict guidance. `remember` is false for a change that must not outlive this run.
+    func enable(interactive: Bool, remember: Bool = true) {
         if remember {
-            preferences.set(enabled, forKey: Self.preferenceKey)
+            preferences.set(true, forKey: Self.preferenceKey)
         }
-        if enabled {
-            start(askForPermission: askForPermission, interactiveEnable: interactiveEnable)
-        } else {
-            stop(whenStopped: whenStopped)
+        start(interactive: interactive)
+    }
+
+    /// Turns tiling off and gives every tiled window back. `whenStopped` runs after the windows
+    /// went back, or at once when nothing was tiled.
+    func disable(remember: Bool = true, whenStopped: @escaping @Sendable () -> Void = {}) {
+        if remember {
+            preferences.set(false, forKey: Self.preferenceKey)
         }
+        stop(whenStopped: whenStopped)
     }
 
     /// Gives every window back before the process ends. It waits, for a bounded time, also
@@ -290,9 +289,9 @@ final class WindowManagerController {
         status = .off
     }
 
-    private func start(askForPermission: Bool, interactiveEnable: Bool) {
+    private func start(interactive: Bool) {
         guard engine == nil else { return }
-        guard isTrusted(prompt: askForPermission) else {
+        guard isTrusted(prompt: interactive) else {
             logger.error("Window tiling not started: operation=start cause=permission-missing")
             status = .needsPermission
             return
@@ -334,7 +333,7 @@ final class WindowManagerController {
         currentWorkspaceSummary = WorkspaceSummary(coord: .origin, zoomDepth: 0)
         status = .on
         if let bindings = activeConfig?.bindings {
-            gestureCoordinator.apply(bindings, interactiveEnable: interactiveEnable)
+            gestureCoordinator.apply(bindings, interactiveEnable: interactive)
         }
         refreshWorkspaceIndicator()
     }

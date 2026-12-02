@@ -12,7 +12,7 @@ import WMPlatform
 enum GestureNotice: Equatable {
     case none
     case conflicts([SystemGestureConflict])
-    case unavailable(String)
+    case unavailable
 
     var conflicts: [SystemGestureConflict] {
         if case let .conflicts(items) = self {
@@ -69,10 +69,8 @@ final class GestureCoordinator {
         }
         activeBindings = table
 
-        if let reason = touchMonitor.status.unavailableReason {
-            pendingFirstEnableGuidance = false
-            guidancePanel.close()
-            notice = .unavailable(reason)
+        if touchMonitor.status.unavailableReason != nil {
+            markUnavailable()
             return
         }
         if interactiveEnable, !preferences.bool(forKey: Self.guidanceShownKey) {
@@ -101,14 +99,8 @@ final class GestureCoordinator {
             }
         }
 
-        let immediate = touchMonitor.start()
-        if let reason = immediate.unavailableReason {
-            // Bump generation so the async `onStatusChange` queued inside `start()` does not run twice.
-            sessionGeneration &+= 1
-            pendingFirstEnableGuidance = false
-            guidancePanel.close()
-            notice = .unavailable(reason)
-        }
+        // Every outcome (`.active`, `.noDevices`, `.unavailable`) flows through `onStatusChange`.
+        _ = touchMonitor.start()
     }
 
     /// Stops trackpad gesture monitoring and clears all gesture UI state.
@@ -136,10 +128,7 @@ final class GestureCoordinator {
             }
             return
         }
-        let detected = SystemGestureConflict.detect(
-            preferences: SystemTrackpadPreferences.current(),
-            bindings: activeBindings
-        )
+        let detected = SystemGestureConflict.detect(for: activeBindings)
         notice = detected.isEmpty ? .none : .conflicts(detected)
     }
 
@@ -166,14 +155,22 @@ final class GestureCoordinator {
         case .active:
             refreshConflicts()
             presentGuidanceIfPending()
-        case let .unavailable(reason):
-            pendingFirstEnableGuidance = false
-            guidancePanel.close()
-            notice = .unavailable(reason)
+        case .unavailable:
+            markUnavailable()
         case .noDevices, .stopped:
             pendingFirstEnableGuidance = false
+            guidancePanel.close()
             notice = .none
         }
+    }
+
+    private func markUnavailable() {
+        sessionGeneration &+= 1
+        pendingFirstEnableGuidance = false
+        touchMonitor.onGesture = nil
+        touchMonitor.onStatusChange = nil
+        guidancePanel.close()
+        notice = .unavailable
     }
 
     private func presentGuidanceIfPending() {

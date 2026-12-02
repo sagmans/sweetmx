@@ -14,19 +14,19 @@ import WMCore
 
 /// Dynamic library path and C symbol names resolved from `MultitouchSupport.framework`.
 ///
-/// Injectable so automated checks can rename any symbol or supply a missing path to prove the
-/// fail-closed fallback without modifying production binaries.
-public struct TouchFrameworkSpec: Equatable, Sendable {
-    public static let system = TouchFrameworkSpec()
+/// Internal so only `WMPlatform` and `@testable` tests can substitute renamed symbols or missing
+/// paths to prove the fail-closed fallback without exposing a `dlopen` injection seam to `SweetMX`.
+struct TouchFrameworkSpec: Equatable, Sendable {
+    static let system = TouchFrameworkSpec()
 
-    public let frameworkPath: String
-    public let createListSymbol: String
-    public let registerCallbackSymbol: String
-    public let unregisterCallbackSymbol: String
-    public let startDeviceSymbol: String
-    public let stopDeviceSymbol: String
+    let frameworkPath: String
+    let createListSymbol: String
+    let registerCallbackSymbol: String
+    let unregisterCallbackSymbol: String
+    let startDeviceSymbol: String
+    let stopDeviceSymbol: String
 
-    public init(
+    init(
         frameworkPath: String = "/System/Library/PrivateFrameworks/MultitouchSupport.framework/MultitouchSupport",
         createListSymbol: String = "MTDeviceCreateList",
         registerCallbackSymbol: String = "MTRegisterContactFrameCallback",
@@ -56,8 +56,7 @@ private enum ActiveTouchHub {
         current.withLock { $0 = Slot(id: ObjectIdentifier(monitor), monitor: monitor) }
     }
 
-    static func deactivate(_ monitor: TouchMonitor) {
-        let id = ObjectIdentifier(monitor)
+    static func deactivate(id: ObjectIdentifier) {
         current.withLock { slot in
             if slot?.id == id {
                 slot = nil
@@ -141,6 +140,26 @@ public final class TouchMonitor: Sendable {
         case exit
         case sleep
         case deinitCleanup
+
+        var requiresRunningState: Bool {
+            self == .sleep
+        }
+
+        var targetRunState: RunState {
+            self == .sleep ? .pausedForSleep : .stopped
+        }
+
+        var resetsStatusToStopped: Bool {
+            self == .stop || self == .exit
+        }
+
+        var notifiesStatusChange: Bool {
+            self == .stop
+        }
+
+        var isSynchronous: Bool {
+            self == .exit || self == .sleep
+        }
     }
 
     private enum LoadResult {
@@ -263,7 +282,11 @@ public final class TouchMonitor: Sendable {
         set { state.withLock { $0.onWarning = newValue } }
     }
 
-    public init(spec: TouchFrameworkSpec = .system, logSubsystem: String) {
+    public convenience init(logSubsystem: String) {
+        self.init(spec: .system, logSubsystem: logSubsystem)
+    }
+
+    init(spec: TouchFrameworkSpec, logSubsystem: String) {
         self.spec = spec
         logger = Logger(subsystem: logSubsystem, category: Self.logCategory)
     }
@@ -286,16 +309,16 @@ public final class TouchMonitor: Sendable {
             return recordUnavailable(reason)
         }
 
-        let generation = state.withLock { current -> UInt64 in
+        let (generation, currentStatus) = state.withLock { current -> (UInt64, Status) in
             current.generation &+= 1
             current.recognizers.removeAll()
             current.runState = .running
-            return current.generation
+            return (current.generation, current.status)
         }
         Self.lifecycleQueue.async { [weak self] in
             self?.attachIfCurrent(generation: generation, functions: loaded)
         }
-        return status
+        return currentStatus
     }
 
     /// Immediately stops gesture dispatch and tears down hardware callbacks off the calling thread.
@@ -391,17 +414,18 @@ public final class TouchMonitor: Sendable {
                 stopDevice: resolveSymbol(handle, spec.stopDeviceSymbol, as: StopDeviceFn.self)
             )
             return (.loaded(functions), handle)
-        } catch let error as MissingSymbolError {
+        } catch {
             // Safe to close here: no callback was registered and no device was started.
             dlclose(handle)
             return (.failed("missing MultitouchSupport symbol '\(error.name)'"), nil)
-        } catch {
-            dlclose(handle)
-            return (.failed("cannot resolve MultitouchSupport symbols"), nil)
         }
     }
 
-    private static func resolveSymbol<T>(_ handle: UnsafeMutableRawPointer, _ name: String, as _: T.Type) throws -> T {
+    private static func resolveSymbol<T>(
+        _ handle: UnsafeMutableRawPointer,
+        _ name: String,
+        as _: T.Type
+    ) throws(MissingSymbolError) -> T {
         guard let address = dlsym(handle, name) else {
             throw MissingSymbolError(name: name)
         }
@@ -429,57 +453,62 @@ public final class TouchMonitor: Sendable {
     // MARK: - Serialized Hardware Lifecycle
 
     private func detach(_ mode: DetachMode) {
-        ActiveTouchHub.deactivate(self)
-        let (functions, statusObserver) = state.withLock { current -> (LoadedFunctions?, (@Sendable (Status) -> Void)?) in
-            if mode == .sleep, current.runState != .running {
-                return (nil, nil)
+        let outcome = state.withLock { current -> (proceed: Bool, functions: LoadedFunctions?, observer: (@Sendable (Status) -> Void)?) in
+            if mode.requiresRunningState, current.runState != .running {
+                return (false, nil, nil)
             }
             current.generation &+= 1
             current.recognizers.removeAll()
-            current.runState = mode == .sleep ? .pausedForSleep : .stopped
-            let notifyStopped: Bool
-            if mode == .stop || mode == .exit {
-                notifyStopped = current.status != .stopped && mode == .stop
+            current.runState = mode.targetRunState
+            let shouldNotify: Bool
+            if mode.resetsStatusToStopped {
+                shouldNotify = mode.notifiesStatusChange && current.status != .stopped
                 current.status = .stopped
             } else {
-                notifyStopped = false
+                shouldNotify = false
             }
-            return (current.loadResult?.functions, notifyStopped ? current.onStatusChange : nil)
+            return (true, current.loadResult?.functions, shouldNotify ? current.onStatusChange : nil)
         }
-        statusObserver?(.stopped)
-        guard let functions else { return }
+        guard outcome.proceed else { return }
+        let monitorID = ObjectIdentifier(self)
+        ActiveTouchHub.deactivate(id: monitorID)
+        outcome.observer?(.stopped)
+        guard let functions = outcome.functions else { return }
 
         let session = hardware
-        switch mode {
-        case .stop, .deinitCleanup:
-            Self.lifecycleQueue.async {
-                Self.detachDevices(session: session, functions: functions)
-            }
-        case .exit, .sleep:
-            Self.lifecycleQueue.sync {
-                Self.detachDevices(session: session, functions: functions)
-            }
+        let teardown = {
+            Self.detachDevices(session: session, functions: functions, monitorID: monitorID)
+        }
+        if mode.isSynchronous {
+            Self.lifecycleQueue.sync(execute: teardown)
+        } else {
+            Self.lifecycleQueue.async(execute: teardown)
         }
     }
 
-    private func attachIfCurrent(generation: UInt64, functions: LoadedFunctions) {
-        let isCurrent = state.withLock { $0.generation == generation && $0.runState == .running }
-        guard isCurrent else { return }
+    private func isCurrentSession(_ generation: UInt64) -> Bool {
+        state.withLock { $0.generation == generation && $0.runState == .running }
+    }
 
-        Self.detachDevices(session: hardware, functions: functions)
+    private func attachIfCurrent(generation: UInt64, functions: LoadedFunctions) {
+        guard isCurrentSession(generation) else { return }
+
+        let monitorID = ObjectIdentifier(self)
+        Self.detachDevices(session: hardware, functions: functions, monitorID: monitorID)
 
         guard let list = functions.createList()?.takeRetainedValue() else {
-            publishStatus(.noDevices, generation: generation)
+            _ = publishStatus(.noDevices, generation: generation)
             return
         }
         let total = CFArrayGetCount(list)
         guard total > 0 else {
-            publishStatus(.noDevices, generation: generation)
+            _ = publishStatus(.noDevices, generation: generation)
             return
         }
 
-        // Activate hub only right before registering live callbacks so sleep/wake delays never
-        // route frames from stale pre-sleep handles.
+        // Re-check after `createList()` so a concurrent stop or sleep never activates the hub or
+        // starts hardware devices for a superseded generation.
+        guard isCurrentSession(generation) else { return }
         ActiveTouchHub.activate(self)
         var startedIndices: [CFIndex] = []
         startedIndices.reserveCapacity(total)
@@ -493,27 +522,36 @@ public final class TouchMonitor: Sendable {
             }
         }
         guard !startedIndices.isEmpty else {
-            ActiveTouchHub.deactivate(self)
-            publishStatus(.noDevices, generation: generation)
+            ActiveTouchHub.deactivate(id: monitorID)
+            _ = publishStatus(.noDevices, generation: generation)
             return
         }
         hardware.deviceList = list
         hardware.startedIndices = startedIndices
+        guard publishStatus(.active(deviceCount: startedIndices.count), generation: generation) else {
+            Self.detachDevices(session: hardware, functions: functions, monitorID: monitorID)
+            return
+        }
         logger.info("Trackpad gestures started: devices=\(startedIndices.count, privacy: .public)")
-        publishStatus(.active(deviceCount: startedIndices.count), generation: generation)
     }
 
-    private func publishStatus(_ newStatus: Status, generation: UInt64) {
-        let observer = state.withLock { current -> (@Sendable (Status) -> Void)? in
-            guard current.generation == generation else { return nil }
+    private func publishStatus(_ newStatus: Status, generation: UInt64) -> Bool {
+        let (isCurrent, observer) = state.withLock { current -> (Bool, (@Sendable (Status) -> Void)?) in
+            guard current.generation == generation, current.runState == .running else { return (false, nil) }
             let changed = current.status != newStatus
             current.status = newStatus
-            return changed ? current.onStatusChange : nil
+            return (true, changed ? current.onStatusChange : nil)
         }
         observer?(newStatus)
+        return isCurrent
     }
 
-    private static func detachDevices(session: HardwareSession, functions: LoadedFunctions) {
+    private static func detachDevices(
+        session: HardwareSession,
+        functions: LoadedFunctions,
+        monitorID: ObjectIdentifier
+    ) {
+        ActiveTouchHub.deactivate(id: monitorID)
         guard let list = session.deviceList else { return }
         let indices = session.startedIndices
         for index in indices {

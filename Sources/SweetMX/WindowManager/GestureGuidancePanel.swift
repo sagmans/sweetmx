@@ -70,11 +70,7 @@ final class GestureGuidancePanel: NSObject, NSWindowDelegate {
         close()
 
         let content = GestureGuidanceView(
-            heading: Copy.heading,
-            symbol: Copy.symbol,
             bodyText: GestureConflictCopy.noticeBody(for: conflicts),
-            openSettingsTitle: Copy.openSettings,
-            dismissTitle: Copy.dismiss,
             onOpenSettings: { [weak self] in
                 TrackpadSettingsLink.open()
                 self?.close()
@@ -115,22 +111,18 @@ final class GestureGuidancePanel: NSObject, NSWindowDelegate {
     }
 
     private struct GestureGuidanceView: View {
-        let heading: String
-        let symbol: String
         let bodyText: String
-        let openSettingsTitle: String
-        let dismissTitle: String
         let onOpenSettings: () -> Void
         let onDismiss: () -> Void
 
         var body: some View {
             VStack(alignment: .leading, spacing: Metrics.spacing) {
                 HStack(spacing: Metrics.buttonSpacing) {
-                    Image(systemName: symbol)
+                    Image(systemName: Copy.symbol)
                         .font(.system(size: Metrics.iconSize))
                         .foregroundStyle(.secondary)
                         .accessibilityHidden(true)
-                    Text(heading)
+                    Text(Copy.heading)
                         .font(.headline)
                 }
                 Text(bodyText)
@@ -139,9 +131,9 @@ final class GestureGuidancePanel: NSObject, NSWindowDelegate {
                     .fixedSize(horizontal: false, vertical: true)
                 HStack(spacing: Metrics.buttonSpacing) {
                     Spacer()
-                    Button(dismissTitle, action: onDismiss)
+                    Button(Copy.dismiss, action: onDismiss)
                         .keyboardShortcut(.cancelAction)
-                    Button(openSettingsTitle, action: onOpenSettings)
+                    Button(Copy.openSettings, action: onOpenSettings)
                         .keyboardShortcut(.defaultAction)
                         .buttonStyle(.borderedProminent)
                 }

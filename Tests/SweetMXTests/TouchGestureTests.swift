@@ -157,11 +157,32 @@ final class TouchGestureTests: XCTestCase {
         XCTAssertNil(recognizer.feed(swapped), "Swapping a finger ID in one frame must re-anchor rather than fire")
     }
 
-    func testGestureNameLookupRejectsNonASCIIWhitespace() {
+    func testGestureNameLookupRejectsNonASCIIWhitespace() throws {
         XCTAssertEqual(TrackpadGesture.named("  Swipe   Left 4  "), .swipeLeft)
+        XCTAssertNil(TrackpadGesture.named("\tswipe-left-4\t"))
+        XCTAssertNil(TrackpadGesture.named("\u{00A0}swipe-left-4"))
         XCTAssertNil(TrackpadGesture.named("swipe\tleft\t4"))
         XCTAssertNil(TrackpadGesture.named("swipe\nleft 4"))
         XCTAssertNil(TrackpadGesture.named("swipe\u{00A0}left\u{00A0}4"))
+
+        // Config parsing must enforce the exact same non-ASCII whitespace rejection rather than
+        // stripping leading/trailing tabs or NBSP before gesture lookup.
+        let rejectedTOMLs = [
+            "[bindings]\n\"\\tswipe-left-4\\t\" = \"grid right\"",
+            "[bindings]\n\"\\u00A0swipe-left-4\" = \"grid right\"",
+            "[bindings]\n\"swipe\\tleft\\t4\" = \"grid right\"",
+        ]
+        for toml in rejectedTOMLs {
+            do {
+                _ = try WMConfig.parse(toml)
+                XCTFail("Expected non-ASCII whitespace gesture key to fail: \(toml)")
+            } catch {
+                XCTAssertTrue(
+                    error.message.contains("unknown gesture name"),
+                    "Expected 'unknown gesture name' error, got: \(error.message)"
+                )
+            }
+        }
     }
 
     func testSystemTrackpadConflictDetectionRespectsPreferencesAndBindings() throws {
@@ -179,33 +200,39 @@ final class TouchGestureTests: XCTestCase {
         ]
         let defaults = try WMConfig.defaults()
 
-        let prefsAllOn = SystemTrackpadPreferences.parse(trackpadDomains: [allOnDomain], dockDomain: [:])
         XCTAssertEqual(
-            SystemGestureConflict.detect(preferences: prefsAllOn, bindings: defaults.bindings),
+            SystemGestureConflict.detect(for: defaults.bindings, trackpadDomains: [allOnDomain], dockDomain: [:]),
             [.swipeBetweenFullScreenApps, .missionControl, .launchpad, .showDesktop]
         )
 
-        let prefsWithExpose = SystemTrackpadPreferences.parse(
-            trackpadDomains: [allOnDomain],
-            dockDomain: ["showAppExposeGestureEnabled": true]
-        )
         XCTAssertEqual(
-            SystemGestureConflict.detect(preferences: prefsWithExpose, bindings: defaults.bindings),
+            SystemGestureConflict.detect(
+                for: defaults.bindings,
+                trackpadDomains: [allOnDomain],
+                dockDomain: ["showAppExposeGestureEnabled": true]
+            ),
             [.swipeBetweenFullScreenApps, .missionControl, .appExpose, .launchpad, .showDesktop]
         )
 
-        let prefsAllOff = SystemTrackpadPreferences.parse(trackpadDomains: [allOffDomain], dockDomain: [:])
-        XCTAssertEqual(SystemGestureConflict.detect(preferences: prefsAllOff, bindings: defaults.bindings), [])
+        XCTAssertEqual(
+            SystemGestureConflict.detect(for: defaults.bindings, trackpadDomains: [allOffDomain], dockDomain: [:]),
+            []
+        )
 
-        let prefsBluetoothOnly = SystemTrackpadPreferences.parse(trackpadDomains: [allOffDomain, allOnDomain], dockDomain: [:])
-        XCTAssertFalse(SystemGestureConflict.detect(preferences: prefsBluetoothOnly, bindings: defaults.bindings).isEmpty)
+        XCTAssertFalse(
+            SystemGestureConflict.detect(
+                for: defaults.bindings,
+                trackpadDomains: [allOffDomain, allOnDomain],
+                dockDomain: [:]
+            ).isEmpty
+        )
 
         let horizOnly = try WMConfig.parse("""
         [bindings]
         "swipe-left-4" = "grid right"
         """)
         XCTAssertEqual(
-            SystemGestureConflict.detect(preferences: prefsAllOn, bindings: horizOnly.bindings),
+            SystemGestureConflict.detect(for: horizOnly.bindings, trackpadDomains: [allOnDomain], dockDomain: [:]),
             [.swipeBetweenFullScreenApps]
         )
 
@@ -213,7 +240,10 @@ final class TouchGestureTests: XCTestCase {
         [bindings]
         "ctrl+opt+h" = "grid left"
         """)
-        XCTAssertEqual(SystemGestureConflict.detect(preferences: prefsAllOn, bindings: keysOnly.bindings), [])
+        XCTAssertEqual(
+            SystemGestureConflict.detect(for: keysOnly.bindings, trackpadDomains: [allOnDomain], dockDomain: [:]),
+            []
+        )
 
         let mixedTooltip = GestureConflictCopy.tooltipText(for: [.swipeBetweenFullScreenApps, .launchpad])
         XCTAssertTrue(mixedTooltip.contains("System Settings → Trackpad → More Gestures"))

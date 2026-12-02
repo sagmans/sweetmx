@@ -56,58 +56,28 @@ public enum TrackpadGesture: String, CaseIterable, Hashable, Sendable {
     }
 
     /// Looks up one gesture name (case-insensitive ASCII, collapsing runs of ASCII spaces only).
+    ///
+    /// Rejects tabs, newlines, and Unicode whitespace so untrusted config keys cannot smuggle
+    /// non-ASCII separators into gesture names.
     public static func named(_ raw: String) -> TrackpadGesture? {
-        guard let normalized = normalizeASCIISpaces(raw) else { return nil }
-        return lookup[normalized]
+        guard !raw.contains(where: { $0 != asciiSpace && $0.isWhitespace }) else { return nil }
+        let normalized = raw.split(separator: asciiSpace, omittingEmptySubsequences: true)
+            .joined(separator: String(asciiSpace))
+            .asciiLowercased
+        return normalized.isEmpty ? nil : lookup[normalized]
     }
 
     /// True when `raw` looks like an attempted gesture name rather than a keyboard chord, so config
     /// validation reports `"unknown gesture name"` instead of `"unknown key name"`.
     static func looksLikeGesture(_ raw: String) -> Bool {
-        let trimmed = trimASCIISpaces(raw)
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, !trimmed.contains(chordSeparator) else { return false }
-        let lowered = String(trimmed).asciiLowercased
+        let lowered = trimmed.asciiLowercased
         return gesturePrefixes.contains { prefix in
-            lowered == prefix
-                || lowered.hasPrefix("\(prefix)-")
-                || lowered.hasPrefix("\(prefix) ")
-                || lowered.hasPrefix("\(prefix)_")
+            guard lowered.hasPrefix(prefix) else { return false }
+            guard let next = lowered.dropFirst(prefix.count).first else { return true }
+            return next == "-" || next == "_" || next.isWhitespace
         }
-    }
-
-    /// Trims and collapses runs of ASCII space (`0x20`) only; rejects tabs, newlines, and Unicode
-    /// whitespace so untrusted config keys cannot smuggle non-ASCII separators into gesture names.
-    private static func normalizeASCIISpaces(_ raw: String) -> String? {
-        let trimmed = trimASCIISpaces(raw)
-        guard !trimmed.isEmpty else { return nil }
-        var output = ""
-        output.reserveCapacity(trimmed.count)
-        var previousWasSpace = false
-        for character in trimmed {
-            if character == asciiSpace {
-                if !previousWasSpace {
-                    output.append(asciiSpace)
-                    previousWasSpace = true
-                }
-            } else if character.isWhitespace {
-                return nil
-            } else {
-                output.append(character)
-                previousWasSpace = false
-            }
-        }
-        return output.asciiLowercased
-    }
-
-    private static func trimASCIISpaces(_ raw: String) -> Substring {
-        var slice = raw[...]
-        while slice.first == asciiSpace {
-            slice = slice.dropFirst()
-        }
-        while slice.last == asciiSpace {
-            slice = slice.dropLast()
-        }
-        return slice
     }
 }
 
@@ -168,7 +138,7 @@ public struct GestureRecognizer: Sendable {
         public static let pinchLogRatio: Float = 0.26
         /// Normalized score at or above which a swipe or pinch crosses its trigger threshold.
         public static let triggerScore: Float = 1.0
-        /// Degenerate spread floor guarding `logf(spread / baseline.spread)` against division by zero.
+        /// Degenerate spread floor guarding `logf(spread / start.spread)` against division by zero.
         public static let minimumSpread: Float = 1e-5
         /// Defensive upper bound on contacts accepted in one frame (hardware caps near 11).
         public static let maximumContactsPerFrame = 32

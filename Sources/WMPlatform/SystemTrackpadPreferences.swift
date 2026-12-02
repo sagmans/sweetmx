@@ -7,36 +7,6 @@
 import Foundation
 import WMCore
 
-/// Read-only snapshot of macOS Trackpad and Dock gesture settings used to detect conflicts with
-/// SweetMX's active 4/5-finger trackpad bindings.
-public struct SystemGesturePreferences: Equatable, Sendable {
-    public let fourFingerHorizSwipe: Bool
-    public let fourFingerVertSwipe: Bool
-    public let fourOrFiveFingerPinch: Bool
-    public let missionControlEnabled: Bool
-    public let appExposeEnabled: Bool
-    public let launchpadEnabled: Bool
-    public let showDesktopEnabled: Bool
-
-    public init(
-        fourFingerHorizSwipe: Bool,
-        fourFingerVertSwipe: Bool,
-        fourOrFiveFingerPinch: Bool,
-        missionControlEnabled: Bool,
-        appExposeEnabled: Bool,
-        launchpadEnabled: Bool,
-        showDesktopEnabled: Bool
-    ) {
-        self.fourFingerHorizSwipe = fourFingerHorizSwipe
-        self.fourFingerVertSwipe = fourFingerVertSwipe
-        self.fourOrFiveFingerPinch = fourOrFiveFingerPinch
-        self.missionControlEnabled = missionControlEnabled
-        self.appExposeEnabled = appExposeEnabled
-        self.launchpadEnabled = launchpadEnabled
-        self.showDesktopEnabled = showDesktopEnabled
-    }
-}
-
 /// One macOS System Settings -> Trackpad -> More Gestures option that conflicts with SweetMX's
 /// currently bound 4/5-finger gestures.
 public enum SystemGestureConflict: String, CaseIterable, Equatable, Sendable {
@@ -46,65 +16,6 @@ public enum SystemGestureConflict: String, CaseIterable, Equatable, Sendable {
     case launchpad
     case showDesktop
 
-    /// Exact label shown in macOS System Settings -> Trackpad -> More Gestures.
-    public var settingName: String {
-        switch self {
-        case .swipeBetweenFullScreenApps: "Swipe between full-screen applications"
-        case .missionControl: "Mission Control"
-        case .appExpose: "App Exposé"
-        case .launchpad: "Launchpad"
-        case .showDesktop: "Show Desktop"
-        }
-    }
-
-    /// True when macOS allows moving this gesture from 4 fingers to 3 fingers instead of turning off.
-    public var supportsThreeFingerAlternative: Bool {
-        switch self {
-        case .swipeBetweenFullScreenApps, .missionControl, .appExpose: true
-        case .launchpad, .showDesktop: false
-        }
-    }
-
-    /// Returns only the macOS system gestures that are currently enabled AND collide with at least
-    /// one active gesture binding in `bindings`.
-    public static func detect(
-        preferences: SystemGesturePreferences,
-        bindings: BindingTable
-    ) -> [SystemGestureConflict] {
-        let boundGestures = bindings.gestureEntries.map(\.gesture)
-        guard !boundGestures.isEmpty else { return [] }
-
-        let hasHorizSwipe = boundGestures.contains(where: \.isHorizontalSwipe)
-        let hasVertSwipe = boundGestures.contains(where: \.isVerticalSwipe)
-        let hasPinch = boundGestures.contains(where: \.isPinch)
-
-        var conflicts: [SystemGestureConflict] = []
-        if hasHorizSwipe, preferences.fourFingerHorizSwipe {
-            conflicts.append(.swipeBetweenFullScreenApps)
-        }
-        if hasVertSwipe, preferences.fourFingerVertSwipe {
-            if preferences.missionControlEnabled {
-                conflicts.append(.missionControl)
-            }
-            if preferences.appExposeEnabled {
-                conflicts.append(.appExpose)
-            }
-        }
-        if hasPinch, preferences.fourOrFiveFingerPinch {
-            if preferences.launchpadEnabled {
-                conflicts.append(.launchpad)
-            }
-            if preferences.showDesktopEnabled {
-                conflicts.append(.showDesktop)
-            }
-        }
-        return conflicts
-    }
-}
-
-/// Reads macOS built-in/Bluetooth trackpad and Dock preference plists (read-only) into a pure
-/// `SystemGesturePreferences` snapshot.
-public enum SystemTrackpadPreferences {
     private enum Domain {
         static let builtInTrackpad = "com.apple.AppleMultitouchTrackpad"
         static let bluetoothTrackpad = "com.apple.driver.AppleBluetoothMultitouch.trackpad"
@@ -125,34 +36,77 @@ public enum SystemTrackpadPreferences {
         static let showDesktop = "showDesktopGestureEnabled"
     }
 
-    /// Reads the live macOS preference domains for the current user (strictly read-only).
-    public static func current(defaults: UserDefaults = .standard) -> SystemGesturePreferences {
+    /// Exact label shown in macOS System Settings -> Trackpad -> More Gestures.
+    public var settingName: String {
+        switch self {
+        case .swipeBetweenFullScreenApps: "Swipe between full-screen applications"
+        case .missionControl: "Mission Control"
+        case .appExpose: "App Exposé"
+        case .launchpad: "Launchpad"
+        case .showDesktop: "Show Desktop"
+        }
+    }
+
+    /// True when macOS allows moving this gesture from 4 fingers to 3 fingers instead of turning off.
+    public var supportsThreeFingerAlternative: Bool {
+        switch self {
+        case .swipeBetweenFullScreenApps, .missionControl, .appExpose: true
+        case .launchpad, .showDesktop: false
+        }
+    }
+
+    /// Reads the current user's macOS trackpad and Dock preferences (strictly read-only) and returns
+    /// only the system gestures that are enabled AND collide with at least one binding in `bindings`.
+    public static func detect(
+        for bindings: BindingTable,
+        defaults: UserDefaults = .standard
+    ) -> [SystemGestureConflict] {
+        guard !bindings.gestureEntries.isEmpty else { return [] }
         let trackpadDomains = [Domain.builtInTrackpad, Domain.bluetoothTrackpad]
             .compactMap { defaults.persistentDomain(forName: $0) }
         let dockDomain = defaults.persistentDomain(forName: Domain.dock)
-        return parse(trackpadDomains: trackpadDomains, dockDomain: dockDomain)
+        return detect(for: bindings, trackpadDomains: trackpadDomains, dockDomain: dockDomain)
     }
 
-    /// Evaluates raw trackpad and Dock preference dictionaries into a pure `SystemGesturePreferences`.
+    /// Evaluates raw trackpad and Dock preference dictionaries against `bindings`.
     ///
-    /// Separated from `UserDefaults` lookup so tests can cover every preference combination without
-    /// touching real macOS preferences.
-    public static func parse(
+    /// Separated from `UserDefaults` lookup so tests cover every preference combination without
+    /// touching live macOS preferences.
+    static func detect(
+        for bindings: BindingTable,
         trackpadDomains: [[String: Any]],
         dockDomain: [String: Any]?
-    ) -> SystemGesturePreferences {
-        SystemGesturePreferences(
-            fourFingerHorizSwipe: isTrackpadGestureEnabled(keys: [TrackpadKey.fourFingerHorizSwipe], in: trackpadDomains),
-            fourFingerVertSwipe: isTrackpadGestureEnabled(keys: [TrackpadKey.fourFingerVertSwipe], in: trackpadDomains),
-            fourOrFiveFingerPinch: isTrackpadGestureEnabled(
-                keys: [TrackpadKey.fourFingerPinch, TrackpadKey.fiveFingerPinch],
-                in: trackpadDomains
-            ),
-            missionControlEnabled: boolValue(forKey: DockKey.missionControl, in: dockDomain, defaultValue: true),
-            appExposeEnabled: boolValue(forKey: DockKey.appExpose, in: dockDomain, defaultValue: false),
-            launchpadEnabled: boolValue(forKey: DockKey.launchpad, in: dockDomain, defaultValue: true),
-            showDesktopEnabled: boolValue(forKey: DockKey.showDesktop, in: dockDomain, defaultValue: true)
-        )
+    ) -> [SystemGestureConflict] {
+        let boundGestures = bindings.gestureEntries.map(\.gesture)
+        guard !boundGestures.isEmpty else { return [] }
+
+        var conflicts: [SystemGestureConflict] = []
+        if boundGestures.contains(where: \.isHorizontalSwipe),
+           isTrackpadGestureEnabled(keys: [TrackpadKey.fourFingerHorizSwipe], in: trackpadDomains)
+        {
+            conflicts.append(.swipeBetweenFullScreenApps)
+        }
+        if boundGestures.contains(where: \.isVerticalSwipe),
+           isTrackpadGestureEnabled(keys: [TrackpadKey.fourFingerVertSwipe], in: trackpadDomains)
+        {
+            if boolValue(forKey: DockKey.missionControl, in: dockDomain, defaultValue: true) {
+                conflicts.append(.missionControl)
+            }
+            if boolValue(forKey: DockKey.appExpose, in: dockDomain, defaultValue: false) {
+                conflicts.append(.appExpose)
+            }
+        }
+        if boundGestures.contains(where: \.isPinch),
+           isTrackpadGestureEnabled(keys: [TrackpadKey.fourFingerPinch, TrackpadKey.fiveFingerPinch], in: trackpadDomains)
+        {
+            if boolValue(forKey: DockKey.launchpad, in: dockDomain, defaultValue: true) {
+                conflicts.append(.launchpad)
+            }
+            if boolValue(forKey: DockKey.showDesktop, in: dockDomain, defaultValue: true) {
+                conflicts.append(.showDesktop)
+            }
+        }
+        return conflicts
     }
 
     /// Returns true if any trackpad plist explicitly enables one of `keys`, or when none of the

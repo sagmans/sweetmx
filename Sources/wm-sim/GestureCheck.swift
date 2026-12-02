@@ -17,15 +17,18 @@ enum GestureCheck {
         static let extremeFingerCount = GestureRecognizer.Threshold.maximumContactsPerFrame + 4
         static let placementFrames = 14
         static let minimumStructuredFrames = 3
-        static let batchKindBuckets = 5
-        static let chaosBatchKind = 0
-        static let fourFingerBatchKind = 1
-        static let fiveFingerBatchKind = 2
-        static let twoOrThreeFingerBatchKind = 3
         static let extremeFrameOdds = 16
         static let specialCoordOdds = 10
         static let coordResolution = 1000
         static let timestampBuckets = 1000
+    }
+
+    private enum BatchKind: CaseIterable {
+        case chaos
+        case fourFinger
+        case fiveFinger
+        case twoOrThreeFinger
+        case arbitrary
     }
 
     private enum Synthetic {
@@ -159,16 +162,16 @@ enum GestureCheck {
     /// Generates either a structured multi-frame hand gesture (so swipes, pinches, and lifts are
     /// thoroughly exercised) or chaotic/adversarial frames (non-finite floats, huge counts, jitter).
     private static func makePlacementBatch(_ generator: inout SeededGenerator, maxFrames: Int) -> [TouchFrame] {
-        let kind = generator.index(below: Limit.batchKindBuckets)
-        if kind == Limit.chaosBatchKind || maxFrames < Limit.minimumStructuredFrames {
+        let kind = BatchKind.allCases[generator.index(below: BatchKind.allCases.count)]
+        if kind == .chaos || maxFrames < Limit.minimumStructuredFrames {
             return [makeChaoticFrame(&generator)]
         }
         let length = min(maxFrames, Limit.placementFrames)
         let fingerCount = switch kind {
-        case Limit.fourFingerBatchKind: GestureRecognizer.Threshold.swipeFingerCount
-        case Limit.fiveFingerBatchKind: GestureRecognizer.Threshold.maximumPinchFingers
-        case Limit.twoOrThreeFingerBatchKind: Synthetic.twoFingerMinimum + generator.index(below: Synthetic.twoOrThreeSpread)
-        default: 1 + generator.index(below: Limit.maxSyntheticFingers)
+        case .fourFinger: GestureRecognizer.Threshold.swipeFingerCount
+        case .fiveFinger: GestureRecognizer.Threshold.maximumPinchFingers
+        case .twoOrThreeFinger: Synthetic.twoFingerMinimum + generator.index(below: Synthetic.twoOrThreeSpread)
+        case .arbitrary, .chaos: 1 + generator.index(below: Limit.maxSyntheticFingers)
         }
         let gesture = TrackpadGesture.allCases[generator.index(below: TrackpadGesture.allCases.count)]
         return synthesizePlacement(fingerCount: fingerCount, gesture: gesture, length: length)
@@ -189,7 +192,7 @@ enum GestureCheck {
             }
             frames.append(TouchFrame(t: Double(index) * Synthetic.frameInterval, fingers: fingers))
         }
-        // End most batches with a clean lift so subsequent placements exercise reset behavior.
+        // End every synthesized placement with a clean lift so subsequent placements exercise reset behavior.
         frames.append(TouchFrame(t: Double(moveFrames) * Synthetic.frameInterval, fingers: []))
         return frames
     }
