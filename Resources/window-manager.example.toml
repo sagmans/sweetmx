@@ -13,9 +13,8 @@
 #   for directional navigation. The default letter workspaces below omit E, N,
 #   Q, T, C, F, H, J, K, and L so typing is unaffected. You can still bind any
 #   letter explicitly in [workspaces] and [bindings].
-# - macOS binds Cmd+Shift+3, Cmd+Shift+4, and Cmd+Shift+5 to Screenshot tools
-#   by default. Disable those shortcuts in System Settings or rebind send keys
-#   below if you use workspaces 3, 4, or 5.
+# - Numbered send shortcuts default to Cmd+Opt+1..0 so they never clash with
+#   macOS Screenshot shortcuts (Cmd+Shift+3/4/5).
 # - SweetMX reserves your active App Search (default Cmd+Space) and Clipboard
 #   History (default Opt+Space) shortcuts; binding either here is rejected.
 
@@ -73,6 +72,12 @@ Z = [15, 1]
 "ctrl+opt+up" = "focus up"
 "ctrl+opt+down" = "focus down"
 
+# Focus or move windows across connected displays
+"ctrl+opt+]" = "focus display next"
+"ctrl+opt+[" = "focus display prev"
+"ctrl+opt+shift+]" = "move display next"
+"ctrl+opt+shift+[" = "move display prev"
+
 # Move the focused window through the tree
 "ctrl+opt+shift+h" = "move left"
 "ctrl+opt+shift+j" = "move down"
@@ -88,25 +93,25 @@ Z = [15, 1]
 
 # Jump to and send windows to numbered workspaces (Cmd+1..9 -> 1..9, Cmd+0 -> 10)
 "cmd+1" = "goto 1"
-"cmd+shift+1" = "send 1"
+"cmd+opt+1" = "send 1"
 "cmd+2" = "goto 2"
-"cmd+shift+2" = "send 2"
+"cmd+opt+2" = "send 2"
 "cmd+3" = "goto 3"
-"cmd+shift+3" = "send 3"
+"cmd+opt+3" = "send 3"
 "cmd+4" = "goto 4"
-"cmd+shift+4" = "send 4"
+"cmd+opt+4" = "send 4"
 "cmd+5" = "goto 5"
-"cmd+shift+5" = "send 5"
+"cmd+opt+5" = "send 5"
 "cmd+6" = "goto 6"
-"cmd+shift+6" = "send 6"
+"cmd+opt+6" = "send 6"
 "cmd+7" = "goto 7"
-"cmd+shift+7" = "send 7"
+"cmd+opt+7" = "send 7"
 "cmd+8" = "goto 8"
-"cmd+shift+8" = "send 8"
+"cmd+opt+8" = "send 8"
 "cmd+9" = "goto 9"
-"cmd+shift+9" = "send 9"
+"cmd+opt+9" = "send 9"
 "cmd+0" = "goto 10"
-"cmd+shift+0" = "send 10"
+"cmd+opt+0" = "send 10"
 
 # Jump to and send windows to letter workspaces
 "opt+a" = "goto A"

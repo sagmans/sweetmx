@@ -263,7 +263,9 @@ screen after each line. The run fails when the output is not equal to the
 | `workspace-send.scn`       | Sent windows hide immediately and the source workspace re-tiles cleanly.      |
 | `focus-follow.scn`         | External focus switches workspaces, widens zoom, and cleans empty cells.      |
 | `zoom-multi-workspace.scn` | Zooming and creating on workspace 3 matches scenario 3 across all workspaces. |
-| `multi-display.scn`        | Per-display workspaces, resolution changes, connect/disconnect evacuation.    |
+| `multi-display.scn`        | Synced multi-display workspaces, per-display trees, evacuation, reconnect.    |
+| `display-focus-move.scn`   | `focus display`, `move display`, spatial ties, cross-display drag events.     |
+| `display-fullscreen.scn`   | Native full-screen exit returns to original display or primary + reconnect.   |
 | `native-fullscreen.scn`    | Native full-screen leave expands siblings and exit returns to exact slot.     |
 
 The first seven are the proof that the window manager plan asks for. The run
@@ -274,7 +276,9 @@ One line is one input. A line that starts with `#` is a comment.
 | Line                                 | Input                                                        |
 | ------------------------------------ | ------------------------------------------------------------ |
 | `create`                             | A window opens. Windows get the numbers 1, 2, 3 in order.    |
+| `create-on <display> [<name \| x y>]`| A window opens on that display (in current or named cell).   |
 | `create-at <name \| x y>`            | A window opens directly in that workspace (app rules).       |
+| `drag-display <window> <display>`    | A tiled window was dragged onto another connected display.   |
 | `destroy <window>`                   | A window closes.                                             |
 | `focused <window>`                   | The system gave the focus to a window.                       |
 | `screen <x> <y> <width> <height>`    | The focused display changed. The start is `0 0 1920 1080`.   |
@@ -283,7 +287,9 @@ One line is one input. A line that starts with `#` is a comment.
 | `fullscreen-exit <window>`           | Window exited native macOS full screen back to its slot.     |
 | `min <window> <width> <height>`      | A real window accepts no frame below that size.              |
 | `focus <direction>`                  | Focus the window in that direction.                          |
+| `focus display <dir \| next \| prev>`| Focus another connected display spatially or cyclically.     |
 | `move <direction>`                   | Move the focused window one step. A swap keeps its size.     |
+| `move display <dir \| next \| prev>` | Move the focused window to another connected display.        |
 | `split horizontal` or `vertical`     | The next window opens beside the focused one on that axis.   |
 | `resize <direction> <amount>`        | Grow the focused window by that part of its split.           |
 | `zoom in` or `zoom out`              | Go one level into the tree, or one level out.                |
@@ -340,8 +346,10 @@ larger than its frame and overlap a neighbor.
 - Every window is in the tree once.
 - `viewRoot` and `focus` name existing nodes, and the focus is inside the view.
 - Each split has a child, and its weights keep one scale.
-- Connected displays hold distinct active workspaces and stay synced with focus.
-- Every active display cell exists, and no inactive workspace is empty.
+- Connected displays hold valid geometry, primary/focused IDs, no disconnected
+  display trees, and clean evacuation records.
+- The synced active workspace cell exists, no inactive workspace is empty, and
+  no empty display tree is stored.
 - Native full-screen slots never duplicate a tree window or leak into presentation.
 - Visible frames never overlap on a display.
 - Visible frames stay on their display. With no gaps, they cover all of it.
@@ -447,7 +455,8 @@ No check moves a window that it did not open.
 | `sigkill_multi_workspace_rescue` | `SIGKILL` while zoomed across 3 workspaces writes `0600`/`0700` `wm-rescue.json`; restarting with tiling off restores every window and deletes the file. |
 | `native_fullscreen_roundtrip`    | Toggling native macOS full screen removes the middle window so siblings fill the screen; exiting returns it to its exact middle slot.                    |
 | `app_rule_placement`             | `[[rules]]` places TextEdit onto workspace `W` at start, then live reload to `float = true` releases it cleanly from the tree.                           |
-| `display_reconcile_smoke`        | `wmctl query` reports connected displays synced with focused workspace across switches and live gap reloads.                                             |
+| `display_reconcile_smoke`        | `wmctl query` reports connected displays synced on one active workspace across switches and live gap reloads.                                            |
+| `multi_display_synced`           | Verifies `focus display`, `move display`, synced switches, and cross-display drag settle (full dual-display or single-display safe no-ops).              |
 
 `tile_three` uses TextEdit, which another window manager would also move. When
 AeroSpace runs, the check stops unless `WM_LIVE_USE_OTHER_MANAGER=1` lets it

@@ -31,23 +31,28 @@ When **Window Manager** is turned on:
 
 ## Multi-display, sleep/wake, and native full screen
 
-- **Per-display workspaces:** Each connected monitor owns its own active
-  workspace coordinate on the shared 2D grid, and no two monitors show the same
-  workspace at once. Grid moves (`grid left|right|up|down`), workspace jumps
-  (`goto`), splits, and zoom commands act on the **focused display**, and the
-  menu bar indicator shows the focused display's workspace and zoom depth.
-- **Jumping to another monitor's workspace:** If `goto` or `grid` targets a
-  workspace already visible on another connected monitor, SweetMX focuses that
-  monitor deterministically instead of shuffling windows across different screen
-  resolutions. Clicking or activating a window on another monitor also focuses
-  that monitor.
+- **Synced workspaces across displays:** All connected displays share one active
+  workspace coordinate on the 2D grid simultaneously. Inside each workspace,
+  every connected monitor keeps its own independent tiling tree (`root`,
+  `viewRoot`, `focus`). Switching workspaces (`goto`, `grid`) switches every
+  connected display together while keeping each window pinned to its own
+  monitor. The menu bar indicator shows the active workspace and the focused
+  display's zoom depth.
+- **Display focus, keyboard moves, and mouse drag:** Use `focus display`
+  (`left|right|up|down|next|prev`) to switch focus between connected displays
+  and `move display` (`left|right|up|down|next|prev`) to move the focused window
+  onto another display (focus follows the moved window). Dragging a tiled window
+  onto another monitor with the mouse reassigns it to that display's tree in the
+  current workspace instead of snapping it back. Sending a window to another
+  workspace (`send`) preserves its display assignment inside the target
+  workspace, and newly discovered windows stay on the display containing their
+  frame.
 - **Display connect, disconnect, and resize:** Resolution or work-area changes
-  re-tile visible windows cleanly. Unplugging a monitor remembers its last
-  workspace, keeps all of its windows reachable in their workspace on the
-  remaining monitor (or hands that workspace directly onto the remaining monitor
-  if it was empty), moves hidden windows to the remaining monitor's hiding
-  corner, and clamps restored frames into connected screen bounds. Reconnecting
-  the monitor restores its remembered workspace when available.
+  re-tile visible windows cleanly. Unplugging a monitor evacuates its windows in
+  every workspace onto the remaining primary monitor without losing or stranding
+  them, moves hidden windows to the remaining monitor's hiding corner, and
+  clamps restored frames into connected screen bounds. Reconnecting the monitor
+  returns evacuated windows to their prior display cleanly.
 - **Sleep and wake:** SweetMX pauses Accessibility churn on system and display
   sleep (`willSleep` / `screensDidSleep`), flushes the crash-rescue snapshot,
   and re-reconciles displays and frames after wake so macOS wake handshakes do
@@ -55,8 +60,8 @@ When **Window Manager** is turned on:
 - **Native macOS full screen:** When a tiled window enters native macOS full
   screen (`AXFullScreen`), it leaves the tiling tree immediately so its siblings
   expand cleanly and SweetMX never fights the full-screen Space. When it exits
-  native full screen, SweetMX returns it to its original workspace and tree slot
-  (even across nested splits or workspace switches).
+  native full screen, SweetMX returns it to its original workspace, display, and
+  tree slot (falling back to the primary display if that monitor disconnected).
 
 ## Configuration file
 
@@ -218,13 +223,15 @@ number. Names are matched case-insensitively using ASCII folding.
 | Command | Effect |
 | --- | --- |
 | `focus left\|right\|up\|down` | Focus the neighboring window in that direction |
+| `focus display left\|right\|up\|down\|next\|prev` | Focus another connected display spatially or cyclically |
 | `move left\|right\|up\|down` | Move the focused window one step in the tree |
+| `move display left\|right\|up\|down\|next\|prev` | Move the focused window to another connected display |
 | `split horizontal\|vertical` | Put the focused window in a new split on that axis |
 | `resize left\|right\|up\|down <n>` | Grow or shrink the focused window by a fraction of its split |
 | `zoom in` / `zoom out` | Zoom one level into or out of the workspace tree |
-| `grid left\|right\|up\|down` | Move to the adjacent cell on the 2D workspace grid |
-| `goto <name>` or `goto <x> <y>` | Jump to a named workspace or grid coordinate |
-| `send <name>` or `send <x> <y>` | Send the focused window to a workspace or grid coordinate |
+| `grid left\|right\|up\|down` | Move all displays to the adjacent cell on the 2D workspace grid |
+| `goto <name>` or `goto <x> <y>` | Jump all displays to a named workspace or grid coordinate |
+| `send <name>` or `send <x> <y>` | Send the focused window to a workspace on the same display |
 | `reload config` | Reload `window-manager.toml` atomically |
 
 ## Default bindings
@@ -234,10 +241,12 @@ number. Names are matched case-insensitively using ASCII folding.
 | Move across the grid | `Ctrl+Opt+H`, `J`, `K`, `L` |
 | Zoom in / zoom out | `Ctrl+Opt+=`, `Ctrl+Opt+-` |
 | Focus a window | `Ctrl+Opt+Left`, `Right`, `Up`, `Down` |
+| Focus next / previous display | `Ctrl+Opt+]`, `Ctrl+Opt+[` |
+| Move window to next / previous display | `Ctrl+Opt+Shift+]`, `Ctrl+Opt+Shift+[` |
 | Move a window | `Ctrl+Opt+Shift+H`, `J`, `K`, `L` |
 | Split horizontal / vertical | `Ctrl+Opt+\`, `Ctrl+Opt+Return` |
 | Jump to workspace `1`–`10` | `Cmd+1`–`Cmd+9`, `Cmd+0` |
-| Send window to workspace `1`–`10` | `Cmd+Shift+1`–`Cmd+Shift+9`, `Cmd+Shift+0` |
+| Send window to workspace `1`–`10` | `Cmd+Opt+1`–`Cmd+Opt+9`, `Cmd+Opt+0` |
 | Jump to letter workspace | `Opt+A, B, D, G, I, M, O, P, R, S, U, V, W, X, Y, Z` |
 | Send window to letter workspace | `Opt+Shift+<letter>` for the same 16 letters |
 | Reload configuration | `Ctrl+Opt+R` |
@@ -250,10 +259,9 @@ number. Names are matched case-insensitively using ASCII folding.
   defaults skip `E`, `N`, `Q`, `T`, `C`, `F`, `H`, `J`, `K`, and `L` so typing
   is never disrupted, while still allowing every letter `A`–`Z` in your own
   `window-manager.toml`.
-- **macOS Screenshot shortcuts:** `Cmd+Shift+3`, `Cmd+Shift+4`, and
-  `Cmd+Shift+5` are bound by macOS by default. Disable them in System Settings
-  or rebind send-to-workspace shortcuts in `[bindings]` if you use workspaces
-  `3`, `4`, or `5`.
+- **Conflict-free numbered send defaults:** Built-in `send 1`–`10` bindings use
+  `Cmd+Opt+1`–`0` so macOS Screenshot shortcuts (`Cmd+Shift+3/4/5`) continue to
+  work unmodified.
 
 ## Shortcut conflict rules
 
@@ -280,8 +288,8 @@ Clipboard History, and the Window Manager:
    custom gaps, workspace coordinates, shortcuts, or `[[rules]]` (equivalent to
    AeroSpace's `on-window-detected` float/workspace rules).
 3. In **System Settings → Keyboard → Keyboard Shortcuts**, disable any macOS
-   **Switch to Desktop** or Screenshot (`Cmd+Shift+3/4/5`) bindings that clash
-   with your chosen workspace shortcuts.
+   **Switch to Desktop** bindings that clash with your chosen workspace
+   shortcuts.
 4. Turn on **Window Manager** from the SweetMX menu bar icon and grant the
    Accessibility permission if prompted. SweetMX replaces Spaceman's indicator
    directly beside its menu bar icon and restores every window cleanly whenever
