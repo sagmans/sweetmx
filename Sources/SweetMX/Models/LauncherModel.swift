@@ -451,11 +451,6 @@ final class LauncherModel {
         clips.remove(removal)
     }
 
-    /// Read at use time so a changed preference applies at once.
-    var isUninstallEnabled: Bool {
-        uninstall.isEnabled
-    }
-
     /// Reports a finished uninstall in the footer. Only app search shows it, because the app list is
     /// what changed.
     func showUninstallStatus(_ status: LauncherStatus) {

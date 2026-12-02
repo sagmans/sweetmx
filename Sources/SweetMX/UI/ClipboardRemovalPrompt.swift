@@ -60,12 +60,10 @@ enum ClipboardRemovalPrompt {
 
     /// One focused red destructive action keeps keyboard deletion quick while clearly signalling irreversibility.
     private static func presentSingleClip(_ id: UUID, for model: LauncherModel, over window: NSWindow) {
-        // Filled once the sheet opens; no click or key can reach the button before that.
-        weak var presented: ConfirmationSheetPanel?
         var didConfirm = false
-        let confirm: () -> Void = { [weak model] in
+        let confirm: (ConfirmationSheetPanel) -> Void = { [weak model] sheet in
             // Guard against a second click or key event while the sheet dismissal animation runs.
-            guard !didConfirm, let sheet = presented, let parent = sheet.sheetParent else { return }
+            guard !didConfirm, let parent = sheet.sheetParent else { return }
             didConfirm = true
             // Drop the clip immediately upon confirmation instead of waiting for the sheet close animation.
             model?.removeClips(.item(id))
@@ -73,8 +71,7 @@ enum ClipboardRemovalPrompt {
         }
 
         // A buttonless Cancel needs its own Escape handling, and both Return keys must ignore repeats.
-        presented = ConfirmationSheetPanel.present(
-            rootView: SingleClipConfirmationView(onConfirm: confirm),
+        let presented = ConfirmationSheetPanel.present(
             over: window,
             keyHandler: { event, sheet in
                 guard let parent = sheet.sheetParent else { return false }
@@ -86,11 +83,17 @@ enum ClipboardRemovalPrompt {
                     // A Return held before opening the sheet must not confirm it.
                     guard !event.isARepeat else { return true }
                     guard event.modifierFlags.isDisjoint(with: CopyClipShortcut.relevantModifiers) else { return false }
-                    confirm()
+                    confirm(sheet)
                     return true
                 default:
                     return false
                 }
+            },
+            content: { sheet in
+                SingleClipConfirmationView(onConfirm: { [weak sheet] in
+                    guard let sheet else { return }
+                    confirm(sheet)
+                })
             }
         )
         if presented == nil {

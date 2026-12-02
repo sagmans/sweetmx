@@ -19,12 +19,12 @@ enum UninstallPrompt {
     /// checks, and this is the last guard) or a sheet is already attached, and says so in the footer
     /// while an earlier move still runs.
     static func present(bundlePath: String, for model: LauncherModel, over window: NSWindow?) {
-        guard model.isUninstallEnabled, model.isPresented, model.mode == .applications, let window, window.attachedSheet == nil else { return }
+        guard model.uninstall.isEnabled, model.isPresented, model.mode == .applications, let window, window.attachedSheet == nil else { return }
         guard !model.uninstall.isInFlight else {
             model.showUninstallStatus(.info(DesignTokens.Copy.uninstallStillRunning))
             return
         }
-        let sheetModel = UninstallSheetModel(bundlePath: bundlePath, launcher: model, dependencies: model.uninstall.dependencies)
+        let sheetModel = UninstallSheetModel(bundlePath: bundlePath, launcher: model)
         sheetModel.onFinishedWithoutSheet = { [weak model, weak window] in
             guard let model else { return }
             presentPendingResults(for: model, over: window)
@@ -43,7 +43,7 @@ enum UninstallPrompt {
             model.showUninstallStatus(.info(DesignTokens.Copy.uninstallMovedStatus(results.count)))
             return
         }
-        let sheetModel = UninstallSheetModel(results: results, launcher: model, dependencies: model.uninstall.dependencies)
+        let sheetModel = UninstallSheetModel(results: results, launcher: model)
         guard show(sheetModel, title: DesignTokens.Copy.uninstallResultTitle, over: window) else {
             // Kept for the next opening rather than lost, ahead of anything that arrived meanwhile.
             model.uninstall.putBack(results)
@@ -54,9 +54,13 @@ enum UninstallPrompt {
     /// Hosts the sheet the same way as the clipboard prompt: glass, no title bar, never main.
     private static func show(_ sheetModel: UninstallSheetModel, title: String, over window: NSWindow) -> Bool {
         let sheet = ConfirmationSheetPanel.present(
-            rootView: UninstallSheetView(model: sheetModel),
             over: window,
-            prepare: { sheet in
+            keyHandler: { [weak sheetModel] event, _ in
+                guard let sheetModel else { return false }
+                return handle(event, model: sheetModel)
+            },
+            onEnd: { sheetModel.sheetDidClose() },
+            content: { sheet in
                 // Hidden on screen, but VoiceOver announces it when the sheet takes focus.
                 sheet.title = title
                 sheet.setAccessibilityLabel(title)
@@ -70,12 +74,8 @@ enum UninstallPrompt {
                     guard let sheet, let parent = sheet.sheetParent else { return }
                     parent.endSheet(sheet, returnCode: .cancel)
                 }
-            },
-            keyHandler: { [weak sheetModel] event, _ in
-                guard let sheetModel else { return false }
-                return handle(event, model: sheetModel)
-            },
-            onEnd: { sheetModel.sheetDidClose() }
+                return UninstallSheetView(model: sheetModel)
+            }
         )
         guard sheet != nil else {
             logger.error("Could not install the keyboard monitor for the uninstall sheet")

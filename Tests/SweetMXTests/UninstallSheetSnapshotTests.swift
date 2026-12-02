@@ -236,7 +236,7 @@ final class UninstallSheetSnapshotTests: XCTestCase {
                 UninstallItemResult(url: URL(fileURLWithPath: Path.settings), isApp: false, outcome: .moved(to: nil)),
                 UninstallItemResult(url: URL(fileURLWithPath: Path.cache), isApp: false, outcome: .notMoved(.permissionDenied)),
             ]
-            return UninstallSheetModel(results: results, launcher: world.launcher, dependencies: world.dependencies)
+            return UninstallSheetModel(results: results, launcher: world.launcher)
         }
     }
 }

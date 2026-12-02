@@ -47,6 +47,13 @@ final class UninstallSheetFixture {
 
     private static let plistKey = "CFBundleIdentifier"
 
+    /// Mutable box captured by the launcher's single `UninstallDependencies` closure so tests can
+    /// switch index readiness after init without passing a second seam graph.
+    private final class IndexState {
+        var installedApps: [ApplicationInfo]? = [ApplicationInfo(name: Path.displayName, bundlePath: Path.app)]
+    }
+
+    private let indexState = IndexState()
     let fileSystem = MockFileSystem()
     let workspace = MockWorkspace()
     let identity = MockCodeIdentity()
@@ -56,19 +63,39 @@ final class UninstallSheetFixture {
     let preferences = IsolatedPreferences(uninstallEnabled: true)
     /// The target's bundle ID; the bundle ID items are named after it.
     let bundleID: String
-    var finderHandOffEnabled = false
     /// The app index; the target itself by default, as a loaded index lists it. Nil means no index.
-    var installedApps: [ApplicationInfo]? = [ApplicationInfo(name: Path.displayName, bundlePath: Path.app)]
+    var installedApps: [ApplicationInfo]? {
+        get { indexState.installedApps }
+        set { indexState.installedApps = newValue }
+    }
+
     /// Pinned so sizes read the same on every Mac.
     static let locale = Locale(identifier: "en_US")
 
-    init(bundleID: String = Path.bundleID) {
+    init(bundleID: String = Path.bundleID, finderHandOffEnabled: Bool = false) {
         self.bundleID = bundleID
-        launcher = LauncherModel(
+        let state = indexState
+        let apps = AppSearchModel(
             workspace: workspace,
-            pasteboard: MockPasteboard(),
-            eventSource: MockEventSource(),
             fileSystem: fileSystem,
+            recents: RecentApplicationsStore(fileSystem: fileSystem)
+        )
+        let dependencies = UninstallDependencies(
+            fileSystem: fileSystem,
+            workspace: workspace,
+            codeIdentity: identity,
+            finder: finder,
+            ownBundleID: nil,
+            finderHandOffEnabled: finderHandOffEnabled,
+            installedApps: { state.installedApps },
+            locale: Self.locale
+        )
+        launcher = LauncherModel(
+            apps: apps,
+            clips: ClipboardModel(
+                replay: ClipboardReplay(workspace: workspace, pasteboard: MockPasteboard(), eventSource: MockEventSource())
+            ),
+            uninstall: dependencies,
             uninstallSettings: preferences.uninstallSettings
         )
         fileSystem.writableDirectories.insert(Path.appFolder)
@@ -85,26 +112,12 @@ final class UninstallSheetFixture {
         URL(fileURLWithPath: Path.app)
     }
 
-    var dependencies: UninstallDependencies {
-        let apps = installedApps
-        return UninstallDependencies(
-            fileSystem: fileSystem,
-            workspace: workspace,
-            codeIdentity: identity,
-            finder: finder,
-            ownBundleID: nil,
-            finderHandOffEnabled: finderHandOffEnabled,
-            installedApps: { apps },
-            locale: Self.locale
-        )
-    }
-
     /// A sheet model on the presented launcher, loaded and ready, like the sheet after its scan.
     func loadedModel() async -> UninstallSheetModel {
         if !launcher.isPresented {
             launcher.show(mode: .applications)
         }
-        let model = UninstallSheetModel(bundlePath: Path.app, launcher: launcher, dependencies: dependencies)
+        let model = UninstallSheetModel(bundlePath: Path.app, launcher: launcher)
         model.start()
         await model.loadTask?.value
         return model

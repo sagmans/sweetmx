@@ -464,7 +464,7 @@ final class LauncherModelTests: XCTestCase {
 
         XCTAssertEqual(controller.panel.keyHandler?(key), false, "Off: the key must pass through as before the feature")
         XCTAssertNil(controller.panel.attachedSheet)
-        XCTAssertFalse(model.isUninstallEnabled)
+        XCTAssertFalse(model.uninstall.isEnabled)
     }
 
     func testUninstallSwitchIsOffByDefaultAndReadLive() {

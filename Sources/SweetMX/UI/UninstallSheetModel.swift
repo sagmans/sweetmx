@@ -96,26 +96,28 @@ final class UninstallSheetModel {
     private static let allowedLinkScheme = "https"
 
     @ObservationIgnored private let launcher: LauncherModel
-    @ObservationIgnored private let dependencies: UninstallDependencies
     /// Built once per sheet and handed to the scan, the Homebrew receipt, the executor and the shown
     /// paths, so all of them agree on where the Library and the home folder are.
     @ObservationIgnored private let library: UserLibrary
 
+    /// The launcher holds the one set of uninstall seams, so a sheet can never mix two seam graphs.
+    private var dependencies: UninstallDependencies {
+        launcher.uninstall.dependencies
+    }
+
     /// Opens on a path; call `start()` to resolve and scan.
-    init(bundlePath: String, launcher: LauncherModel, dependencies: UninstallDependencies) {
+    init(bundlePath: String, launcher: LauncherModel) {
         self.bundlePath = bundlePath
         self.launcher = launcher
-        self.dependencies = dependencies
-        library = UserLibrary(home: dependencies.fileSystem.homeDirectoryForCurrentUser)
+        library = UserLibrary(home: launcher.uninstall.dependencies.fileSystem.homeDirectoryForCurrentUser)
     }
 
     /// A sheet for results that are already known, used when the launcher reopens after a move that
     /// finished while it was closed.
-    init(results: [UninstallItemResult], launcher: LauncherModel, dependencies: UninstallDependencies) {
+    init(results: [UninstallItemResult], launcher: LauncherModel) {
         bundlePath = results.first { $0.isApp }?.url.path ?? ""
         self.launcher = launcher
-        self.dependencies = dependencies
-        library = UserLibrary(home: dependencies.fileSystem.homeDirectoryForCurrentUser)
+        library = UserLibrary(home: launcher.uninstall.dependencies.fileSystem.homeDirectoryForCurrentUser)
         self.results = results
         phase = .finished
     }
@@ -139,9 +141,13 @@ final class UninstallSheetModel {
         phase == .ready && target != nil && !isBlocked
     }
 
-    /// The header question, or the refusal title when nothing can move, so a blocked sheet never asks.
+    /// The header question, the refusal title when nothing can move, or the result title once the
+    /// result view replaces the confirmation, so VoiceOver always announces what the sheet now shows.
     var title: String {
-        isBlocked ? DesignTokens.Copy.uninstallRefusedTitle(displayName) : DesignTokens.Copy.uninstallTitle(displayName)
+        if showsResults {
+            return DesignTokens.Copy.uninstallResultTitle
+        }
+        return isBlocked ? DesignTokens.Copy.uninstallRefusedTitle(displayName) : DesignTokens.Copy.uninstallTitle(displayName)
     }
 
     /// "Everything" when every selectable row is ticked, "app only" when none is, and nil for a mix, so
@@ -194,15 +200,16 @@ final class UninstallSheetModel {
         let homeParts = library.home.pathComponents
         let parts = url.pathComponents
         guard parts.count >= homeParts.count, Array(parts.prefix(homeParts.count)) == homeParts else { return fullPath(url) }
-        return ([Self.homeAbbreviation] + parts.dropFirst(homeParts.count).map(UninstallTargetResolver.sanitized))
+        return ([Self.homeAbbreviation] + parts.dropFirst(homeParts.count).map(UninstallTargetResolver.sanitizedPathComponent))
             .joined(separator: Self.pathSeparator)
     }
 
-    /// The whole path for help text, every component through the resolver's cleaning: any folder name,
-    /// not only the file name, can hold direction or control characters that would make the shown path
-    /// lie about which item it is, and the header path is the person's main check of which app goes.
+    /// The whole path for help text, every component stripped of control and reordering characters while
+    /// preserving real spaces and full length: any folder name, not only the file name, can hold
+    /// direction or control characters that would make the shown path lie about which item it is, while
+    /// trimming or truncating spaces would hide real path differences.
     func fullPath(_ url: URL) -> String {
-        Self.pathSeparator + url.pathComponents.dropFirst().map(UninstallTargetResolver.sanitized)
+        Self.pathSeparator + url.pathComponents.dropFirst().map(UninstallTargetResolver.sanitizedPathComponent)
             .joined(separator: Self.pathSeparator)
     }
 
@@ -347,7 +354,7 @@ final class UninstallSheetModel {
     /// closing the sheet or the launcher only changes where its results are shown. The off switch is
     /// read again here, because the sheet may have been open when someone turned uninstall off.
     func confirm() {
-        guard canConfirm, launcher.isUninstallEnabled, let target, launcher.uninstall.begin() else { return }
+        guard canConfirm, launcher.uninstall.isEnabled, let target, launcher.uninstall.begin() else { return }
         phase = .moving
         let request = UninstallRequest(
             target: target,
@@ -382,6 +389,8 @@ final class UninstallSheetModel {
         if Self.allMoved(results) {
             launcher.showUninstallStatus(.info(DesignTokens.Copy.uninstallMovedStatus(results.count)))
             onClose()
+        } else {
+            onTitleChange(title)
         }
     }
 

@@ -246,7 +246,7 @@ struct ResultsList: View {
     /// so the highlight and the sheet always name the app the person pointed at.
     @ViewBuilder
     private func appMenu(path: String) -> some View {
-        if model.isUninstallEnabled {
+        if model.uninstall.isEnabled {
             Button(DesignTokens.Copy.uninstallMenu) {
                 // The row may have moved or gone since the menu was drawn; nothing opens for a vanished app.
                 guard model.selectApp(path: path) != nil else { return }

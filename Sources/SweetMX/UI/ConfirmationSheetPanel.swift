@@ -29,22 +29,22 @@ final class ConfirmationSheetPanel: NSPanel {
         }
     }
 
-    /// Opens `rootView` as a glass sheet on `window`: no title bar, never movable, sized to its content.
-    /// The clipboard and uninstall prompts both call it, so the two sheets cannot drift apart in look or
-    /// in how their keys are caught.
+    /// Opens the view returned by `content` as a glass sheet on `window`: no title bar, never movable,
+    /// sized to its content. The clipboard and uninstall prompts both call it, so the two sheets cannot
+    /// drift apart in look or in how their keys are caught.
     ///
-    /// `prepare` runs before the sheet opens, so callbacks that follow the sheet are in place when it
-    /// first lays out. `keyHandler` sees only the sheet's own key-downs and returns true for a key it
-    /// used. `onEnd` runs once the sheet closed, after the key monitor is gone. Returns nil without
-    /// opening anything when the key monitor cannot be installed, because a sheet that cannot hear Escape
-    /// could not be closed by keyboard; the caller logs it under its own category.
+    /// `content` receives the sheet before it hosts the view or opens, so callbacks and button actions
+    /// bind to the sheet directly without late assignment or a separate hook. `keyHandler` sees only the
+    /// sheet's own key-downs and returns true for a key it used. `onEnd` runs once the sheet closed,
+    /// after the key monitor is gone. Returns nil without opening anything when the key monitor cannot
+    /// be installed, because a sheet that cannot hear Escape could not be closed by keyboard; the caller
+    /// logs it under its own category.
     @discardableResult
     static func present(
-        rootView: some View,
         over window: NSWindow,
-        prepare: (ConfirmationSheetPanel) -> Void = { _ in },
         keyHandler: @escaping (NSEvent, ConfirmationSheetPanel) -> Bool,
-        onEnd: @escaping () -> Void = {}
+        onEnd: @escaping () -> Void = {},
+        content: (ConfirmationSheetPanel) -> some View
     ) -> ConfirmationSheetPanel? {
         let sheet = ConfirmationSheetPanel(
             contentRect: .zero,
@@ -59,12 +59,11 @@ final class ConfirmationSheetPanel: NSPanel {
         sheet.isMovable = false
         sheet.isReleasedWhenClosed = false
 
-        let host = NSHostingView(rootView: rootView)
+        let host = NSHostingView(rootView: content(sheet))
         let glass = NSGlassEffectView()
         glass.contentView = host
         sheet.contentView = glass
         sheet.setContentSize(host.fittingSize)
-        prepare(sheet)
 
         guard let monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown, handler: { [weak sheet] event in
             guard let sheet, event.window === sheet else { return event }

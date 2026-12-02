@@ -281,7 +281,7 @@ final class UninstallSheetModelTests: XCTestCase {
 
     func testCannotConfirmWhileScanning() {
         world.launcher.show(mode: .applications)
-        let model = UninstallSheetModel(bundlePath: Path.app, launcher: world.launcher, dependencies: world.dependencies)
+        let model = UninstallSheetModel(bundlePath: Path.app, launcher: world.launcher)
 
         XCTAssertEqual(model.phase, .scanning)
         XCTAssertFalse(model.canConfirm)
@@ -316,7 +316,7 @@ final class UninstallSheetModelTests: XCTestCase {
     func testLoadReportsTheRefusedTitleToTheWindow() async {
         world.addSystemExtension()
         world.launcher.show(mode: .applications)
-        let model = UninstallSheetModel(bundlePath: Path.app, launcher: world.launcher, dependencies: world.dependencies)
+        let model = UninstallSheetModel(bundlePath: Path.app, launcher: world.launcher)
         var reported: [String] = []
         model.onTitleChange = { reported.append($0) }
 
@@ -346,7 +346,7 @@ final class UninstallSheetModelTests: XCTestCase {
         let override = "\u{202E}"
         let appPath = Path.home + "/Applications/Tools" + override + "slooT/Sample.app"
         world.launcher.show(mode: .applications)
-        let model = UninstallSheetModel(bundlePath: appPath, launcher: world.launcher, dependencies: world.dependencies)
+        let model = UninstallSheetModel(bundlePath: appPath, launcher: world.launcher)
         let url = URL(fileURLWithPath: appPath)
 
         XCTAssertEqual(model.displayPath(url), "~/Applications/ToolsslooT/Sample.app")
@@ -361,7 +361,7 @@ final class UninstallSheetModelTests: XCTestCase {
         let home = "/Users/test\u{200B}user"
         world.fileSystem.mockHomeDirectory = URL(fileURLWithPath: home)
         world.launcher.show(mode: .applications)
-        let model = UninstallSheetModel(bundlePath: Path.app, launcher: world.launcher, dependencies: world.dependencies)
+        let model = UninstallSheetModel(bundlePath: Path.app, launcher: world.launcher)
 
         XCTAssertEqual(
             model.displayPath(URL(fileURLWithPath: home + "/Library/Caches/" + Path.bundleID)),
@@ -480,7 +480,7 @@ final class UninstallSheetModelTests: XCTestCase {
 
     func testNamesAreCleanedBeforeTheTargetResolves() {
         world.launcher.show(mode: .applications)
-        let model = UninstallSheetModel(bundlePath: Fixture.hostileAppPath, launcher: world.launcher, dependencies: world.dependencies)
+        let model = UninstallSheetModel(bundlePath: Fixture.hostileAppPath, launcher: world.launcher)
 
         XCTAssertEqual(model.displayName, Fixture.cleanedHostileName)
         XCTAssertEqual(model.itemName(URL(fileURLWithPath: Fixture.hostileAppPath)), Fixture.cleanedHostileName + ".app")
@@ -495,9 +495,11 @@ final class UninstallSheetModelTests: XCTestCase {
         XCTAssertEqual(manual.administratorNote, DesignTokens.Copy.uninstallMayNeedAdministrator)
         XCTAssertTrue(manual.canConfirm)
 
-        world.finderHandOffEnabled = true
-        let handOff = await world.loadedModel()
+        let handOffWorld = UninstallSheetFixture(finderHandOffEnabled: true)
+        handOffWorld.makeAppFolderReadOnly()
+        let handOff = await handOffWorld.loadedModel()
         XCTAssertEqual(handOff.administratorNote, DesignTokens.Copy.uninstallFinderWillAsk)
+        handOffWorld.launcher.hide()
     }
 
     func testNoAdministratorLineForAWritableFolder() async {
@@ -597,7 +599,7 @@ final class UninstallSheetModelTests: XCTestCase {
 
     func testOnlyOneMoveRunsAtATime() async {
         let model = await fullModel()
-        let second = UninstallSheetModel(bundlePath: Path.app, launcher: world.launcher, dependencies: world.dependencies)
+        let second = UninstallSheetModel(bundlePath: Path.app, launcher: world.launcher)
         second.start()
         await second.loadTask?.value
 
@@ -630,7 +632,7 @@ final class UninstallSheetModelTests: XCTestCase {
     func testClosingWhileScanningStopsTheLoad() async {
         world.addBundleIDItems()
         world.launcher.show(mode: .applications)
-        let model = UninstallSheetModel(bundlePath: Path.app, launcher: world.launcher, dependencies: world.dependencies)
+        let model = UninstallSheetModel(bundlePath: Path.app, launcher: world.launcher)
 
         model.start()
         model.sheetDidClose()
