@@ -76,11 +76,11 @@ extension Workspace {
     }
 
     /// Captures the tree slot of `window` before it leaves for macOS native full screen so exiting
-    /// full screen restores it beside the same sibling and split axis on its original display.
-    func fullScreenSlot(for window: WindowID, in coord: Coord, on display: DisplayID) -> FullScreenSlot? {
+    /// full screen restores it beside the same sibling and split axis whenever possible.
+    func fullScreenLocation(for window: WindowID) -> FullScreenSlot.Location? {
         guard let root, let path = root.path(toWindow: window) else { return nil }
         guard let index = path.last, let parentNode = root.node(at: path.dropLast()), let parentSplit = parentNode.split else {
-            return FullScreenSlot(workspace: coord, display: display, location: .soleRoot)
+            return .soleRoot
         }
         let weight = parentSplit.children[index].weight
         let (sibling, insertAfter): (Node?, Bool)
@@ -95,30 +95,26 @@ extension Workspace {
             insertAfter = true
         }
         let anchorWindow = sibling?.descend { insertAfter ? $0.children.last?.node : $0.children.first?.node }.window
-        return FullScreenSlot(
-            workspace: coord,
-            display: display,
-            location: .split(
-                parentNode: parentNode.id,
-                axis: parentSplit.axis,
-                anchorNode: sibling?.id,
-                anchorWindow: anchorWindow,
-                insertAfterAnchor: insertAfter,
-                weight: weight
-            )
+        return .split(
+            parentNode: parentNode.id,
+            axis: parentSplit.axis,
+            anchorNode: sibling?.id,
+            anchorWindow: anchorWindow,
+            insertAfterAnchor: insertAfter,
+            weight: weight
         )
     }
 
-    /// Re-inserts `leaf` into its saved full-screen slot, restoring either its place in a surviving
-    /// parent split or re-wrapping a sibling that was hoisted when a 2-child split collapsed.
-    mutating func insert(_ leaf: Node, at slot: FullScreenSlot, ids: inout NodeIDSource) {
+    /// Re-inserts `leaf` into its saved full-screen tree location, restoring either its place in a
+    /// surviving parent split or re-wrapping a sibling that was hoisted when a 2-child split collapsed.
+    mutating func insert(_ leaf: Node, at location: FullScreenSlot.Location, ids: inout NodeIDSource) {
         guard var tree = root else {
             root = leaf
             viewRoot = leaf.id
             focus = leaf.id
             return
         }
-        guard case let .split(parentNode, axis, anchorNode, anchorWindow, insertAfterAnchor, weight) = slot.location else {
+        guard case let .split(parentNode, axis, anchorNode, anchorWindow, insertAfterAnchor, weight) = location else {
             insert(leaf, ids: &ids)
             return
         }

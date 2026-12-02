@@ -166,19 +166,18 @@ effects 3
 
 > displays 1 0 0 1920 1080 2 1920 0 1440 900
 grid 0,0 workspaces 1 zoom 0
-display 1 0 0 1920 1080* tree @h(1 2*)
-display 2 1920 0 1440 900 tree @h(3 4 5*)
-tree @h(1 2*)
+display 1 0 0 1920 1080 tree @h(1 2*)
+display 2 1920 0 1440 900* tree @h(3 4* 5)
+tree @h(3 4* 5)
 frame 1 0 0 960 1080
 frame 2 960 0 960 1080
 frame 3 1920 0 480 900
 frame 4 2400 0 480 900
 frame 5 2880 0 480 900
 hidden -
-effects 6
+effects 5
   frame 1 0 0 960 1080
   frame 2 960 0 960 1080
   frame 3 1920 0 480 900
   frame 4 2400 0 480 900
   frame 5 2880 0 480 900
-  focus 2

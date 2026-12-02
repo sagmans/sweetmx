@@ -89,15 +89,9 @@ struct Simulation {
         steps.flatMap { step -> [Effect] in
             let input: Input
             switch step {
-            case .create:
+            case let .create(workspace, display):
                 windowsOpened += 1
-                input = .event(.created(WindowID(windowsOpened)))
-            case let .createOnDisplay(display):
-                windowsOpened += 1
-                input = .event(.createdOnDisplay(WindowID(windowsOpened), display))
-            case let .createInWorkspace(coord, display):
-                windowsOpened += 1
-                input = .event(.createdInWorkspace(WindowID(windowsOpened), coord, display: display))
+                input = .event(.created(WindowID(windowsOpened), workspace: workspace, display: display))
             case let .input(given):
                 input = given
             }

@@ -190,7 +190,6 @@ frames_rest() {
 tile() {
 	ctl scope "$@" >/dev/null || fail 'the scope was refused' || return 1
 	ctl on >"$scratch/query.json" || fail 'tiling did not start' || return 1
-	jq '.screen' "$scratch/query.json" >"$scratch/screen.json"
 	jq '[.displays[].screen]' "$scratch/query.json" >"$scratch/displays.json"
 }
 
@@ -199,9 +198,16 @@ query() {
 	ctl query >"$scratch/query.json"
 }
 
+# focused_display_id: the CoreGraphics display ID of the currently focused display.
+focused_display_id() {
+	jq -e '[.displays[] | select(.focused)][0].id' "$scratch/query.json"
+}
+
 # tiled_count: how many windows the model tiles on the focused display.
 tiled_count() {
-	jq '([.displays[] | select(.focused)][0].id) as $d | [.windows[] | select(.frame and .display == $d)] | length' "$scratch/query.json"
+	local display_id
+	display_id=$(focused_display_id) || return 1
+	display_tiled_count "$display_id"
 }
 
 # display_tiled_count <display_id>: how many windows the model tiles on <display_id>.
@@ -238,13 +244,9 @@ frames_match() {
 # area and nothing more. Scoping to the focused display keeps the check valid
 # on multi-monitor Macs where secondary displays hold their own tiled windows.
 fills_screen() {
-	jq -e --argjson tolerance "$FRAME_TOLERANCE" '
-		([.displays[] | select(.focused)][0].id) as $d
-		| ([.windows[] | select(.frame and .display == $d)
-			| .frame.width * .frame.height] | add // 0) as $tiled
-		| (.screen.width * .screen.height) as $screen
-		| (($tiled - $screen) | fabs) <= $tolerance * (.screen.width + .screen.height)
-	' "$scratch/query.json" >/dev/null
+	local display_id
+	display_id=$(focused_display_id) || return 1
+	fills_display "$display_id"
 }
 
 # fills_display <display_id>: the tiled frames on <display_id> cover its whole tiling area.

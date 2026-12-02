@@ -1,6 +1,6 @@
-# Keyboard focus/move across displays (spatial direction with perpendicular
-# tie-breaking and cyclic next/prev), mouse-drag cross-display reassignment,
-# and safe no-ops on disconnected targets or single-display setups.
+# Keyboard focus/move across displays (spatial direction with orthogonal-overlap
+# and cone filtering, plus cyclic next/prev), unfocused and focused mouse-drag
+# cross-display reassignment, and safe no-ops on disconnected or single displays.
 displays 1 0 0 1920 1080 2 1920 0 1440 900 3 1920 900 1440 900
 create
 create
@@ -17,8 +17,21 @@ focus display next
 focus display prev
 move display left
 move display next
+# Passive drag of unfocused window 1 to empty display 3 keeps focus unchanged.
 drag-display 1 3
+# Drag of currently focused window 4 moves focus with it to display 1.
+drag-display 4 1
+# Passive drag of unfocused window 2 to non-empty display 2 preserves both display 1 and display 2 focus.
+drag-display 2 2
 drag-display 1 99
+# Mismatched-height 3-display layout: up from display 1 picks overhead display 3, not side display 2.
+displays 1 0 0 1512 982 2 1512 0 1024 768 3 -524 -1600 2560 1600
+focus display up
+# Mismatched-height side-by-side layout: vertical focus commands stay no-ops.
+displays 1 0 0 1512 982 2 1512 0 2560 1440
+focus display down
+focus display right
+focus display up
 displays 1 0 0 1920 1080
 focus display next
 move display next

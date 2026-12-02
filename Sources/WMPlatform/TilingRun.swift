@@ -331,7 +331,7 @@ final class TilingRun: @unchecked Sendable {
     }
 
     func hide(_ id: WindowID) {
-        let corner = configuration.display.hidingCorner
+        let corner = configuration.display.hidingCorner(for: state.displayID(of: id))
         let width: Double
         if corner.edge == .left {
             // Left-edge hiding depends on the window's exact width: overestimating by even 2 pt

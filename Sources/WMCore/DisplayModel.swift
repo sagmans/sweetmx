@@ -33,7 +33,11 @@ public enum DisplayTarget: Equatable, Sendable, CaseIterable {
     public static let allCases: [DisplayTarget] = Direction.allCases.map(Self.direction) + [.next, .prev]
 }
 
-/// One connected display reported by the platform layer: its identifier and usable tiling area.
+/// One connected display: its CoreGraphics identifier and usable tiling area in Accessibility
+/// coordinates (excluding menu bar and Dock).
+///
+/// All connected displays share `WMState.currentCoord` simultaneously; each display owns an
+/// independent tiling tree inside every workspace cell.
 public struct DisplayScreen: Equatable, Sendable {
     public let id: DisplayID
     /// The tiling area (visible frame excluding menu bar and Dock) in Accessibility coordinates.
@@ -42,20 +46,6 @@ public struct DisplayScreen: Equatable, Sendable {
     public init(id: DisplayID, frame: Rect) {
         self.id = id
         self.frame = frame
-    }
-}
-
-/// Read-only view of one connected display's identifier and tiling area.
-///
-/// All connected displays share `WMState.currentCoord` simultaneously; each display owns an
-/// independent tiling tree inside every workspace cell.
-public struct DisplayState: Equatable, Sendable {
-    public let id: DisplayID
-    public let screen: Rect
-
-    public init(id: DisplayID, screen: Rect) {
-        self.id = id
-        self.screen = screen
     }
 }
 
@@ -70,8 +60,8 @@ struct TopologyDelta: Equatable, Sendable {
 /// Single source of truth for connected displays, primary monitor identity, and focused monitor
 /// identity inside `WMState`.
 ///
-/// Storing connected display geometry and focus here makes focused-display or primary-display
-/// desync impossible by construction.
+/// Storing connected display geometry and gating focus mutations here makes focused-display or
+/// primary-display desync impossible by construction.
 struct DisplayTopology: Equatable, Sendable {
     /// Fallback screen returned only if a hand-crafted broken test state removes `focused` from
     /// `screens`; every sound state holds `screens[focused]`.
@@ -79,8 +69,8 @@ struct DisplayTopology: Equatable, Sendable {
 
     var screens: [DisplayID: Rect]
     /// Primary display reported first by macOS; receives evacuated windows on disconnect.
-    var primary: DisplayID
-    var focused: DisplayID
+    private(set) var primary: DisplayID
+    private(set) var focused: DisplayID
 
     /// Single-display topology.
     init(screen: Rect) {
@@ -100,17 +90,17 @@ struct DisplayTopology: Equatable, Sendable {
     }
 
     /// Connected displays sorted by identifier for deterministic layout, reporting, and checking.
-    var ordered: [DisplayState] {
+    var ordered: [DisplayScreen] {
         screens.keys.sorted().compactMap { id in
-            screens[id].map { DisplayState(id: id, screen: $0) }
+            screens[id].map { DisplayScreen(id: id, frame: $0) }
         }
     }
 
     /// Connected displays in spatial left-to-right, top-to-bottom order (`x`, `y`, then `id`) for
     /// deterministic `next`/`prev` cycling and focus fallback.
-    var spatiallyOrdered: [DisplayState] {
+    var spatiallyOrdered: [DisplayScreen] {
         ordered.sorted { lhs, rhs in
-            (lhs.screen.x, lhs.screen.y, lhs.id) < (rhs.screen.x, rhs.screen.y, rhs.id)
+            (lhs.frame.x, lhs.frame.y, lhs.id) < (rhs.frame.x, rhs.frame.y, rhs.id)
         }
     }
 
@@ -122,8 +112,10 @@ struct DisplayTopology: Equatable, Sendable {
         screens[id] != nil
     }
 
-    func screen(for id: DisplayID) -> Rect? {
-        screens[id]
+    /// Moves focus to `id` only when `id` is currently connected.
+    mutating func focus(_ id: DisplayID) {
+        guard contains(id) else { return }
+        focused = id
     }
 
     mutating func resizeFocused(to rect: Rect) {
@@ -140,34 +132,41 @@ struct DisplayTopology: Equatable, Sendable {
             let cycle = spatiallyOrdered
             guard let index = cycle.firstIndex(where: { $0.id == focused }) else { return nil }
             let step = target == .next ? 1 : cycle.count - 1
-            let candidate = cycle[(index + step) % cycle.count].id
-            return candidate == focused ? nil : candidate
+            return cycle[(index + step) % cycle.count].id
         case let .direction(direction):
             return directionalNeighbor(direction)
         }
     }
 
-    /// Nearest connected display whose frame center lies strictly in `direction` from `focused`,
-    /// ranked by Euclidean center distance with ties broken by perpendicular distance then `DisplayID`.
+    /// Nearest connected display lying genuinely in `direction` from `focused`.
+    ///
+    /// Accepts monitors situated beyond `focused`'s edge with orthogonal overlap along the crossed
+    /// axis, or non-overlapping diagonal monitors within the 90-degree directional cone, so
+    /// height-mismatched side-by-side monitors never cause `up`/`down` to jump sideways. Ranks
+    /// orthogonally aligned monitors first, then by Euclidean center distance, perpendicular
+    /// distance, and `DisplayID`.
     private func directionalNeighbor(_ direction: Direction) -> DisplayID? {
         guard let origin = screens[focused] else { return nil }
         let originCenter = (x: origin.x + origin.width / 2, y: origin.y + origin.height / 2)
-        var best: (distanceSquared: Double, perpendicular: Double, id: DisplayID)?
+        var best: (tier: Int, distanceSquared: Double, perpendicular: Double, id: DisplayID)?
 
         for display in ordered where display.id != focused {
-            let centerX = display.screen.x + display.screen.width / 2
-            let centerY = display.screen.y + display.screen.height / 2
-            let deltaX = centerX - originCenter.x
-            let deltaY = centerY - originCenter.y
-            let (primaryDist, perpDist): (Double, Double) = switch direction {
-            case .left: (-deltaX, abs(deltaY))
-            case .right: (deltaX, abs(deltaY))
-            case .up: (-deltaY, abs(deltaX))
-            case .down: (deltaY, abs(deltaX))
+            let screen = display.frame
+            let deltaX = (screen.x + screen.width / 2) - originCenter.x
+            let deltaY = (screen.y + screen.height / 2) - originCenter.y
+            let horizontalOverlap = min(origin.maxX, screen.maxX) > max(origin.x, screen.x)
+            let verticalOverlap = min(origin.maxY, screen.maxY) > max(origin.y, screen.y)
+            let (primaryDist, perpDist, edgeGap, orthogonalOverlap, primaryOverlap): (Double, Double, Double, Bool, Bool) = switch direction {
+            case .left: (-deltaX, abs(deltaY), origin.x - screen.maxX, verticalOverlap, horizontalOverlap)
+            case .right: (deltaX, abs(deltaY), screen.x - origin.maxX, verticalOverlap, horizontalOverlap)
+            case .up: (-deltaY, abs(deltaX), origin.y - screen.maxY, horizontalOverlap, verticalOverlap)
+            case .down: (deltaY, abs(deltaX), screen.y - origin.maxY, horizontalOverlap, verticalOverlap)
             }
-            guard primaryDist > 0 else { continue }
+            guard primaryDist > 0, (orthogonalOverlap && edgeGap >= 0) || (!primaryOverlap && primaryDist >= perpDist) else {
+                continue
+            }
             let distanceSquared = deltaX * deltaX + deltaY * deltaY
-            let candidate = (distanceSquared: distanceSquared, perpendicular: perpDist, id: display.id)
+            let candidate = (tier: orthogonalOverlap ? 0 : 1, distanceSquared: distanceSquared, perpendicular: perpDist, id: display.id)
             if best.map({ candidate < $0 }) ?? true {
                 best = candidate
             }

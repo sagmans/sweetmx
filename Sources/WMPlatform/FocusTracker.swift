@@ -26,6 +26,17 @@ struct FocusTracker {
         }
     }
 
+    /// Outcome of evaluating a live macOS focus report against SweetMX's recent raises.
+    enum Decision: Equatable {
+        /// Ignore the report (already focused, transient bounce, or hidden background window).
+        case ignore
+        /// Update `WMState` to follow macOS focus to this window.
+        case follow
+        /// macOS bounced focus to a same-app sibling right after SweetMX raised `target`; re-raise
+        /// `target` once so OS focus matches `WMState` without looping.
+        case restore(WindowID)
+    }
+
     private struct Target {
         let ref: WindowRef
         let deadline: DispatchTime
@@ -34,9 +45,16 @@ struct FocusTracker {
     /// Grace window during which delayed macOS focus/activation notifications from windows or
     /// processes SweetMX just moved away from are ignored.
     static let gracePeriod: DispatchTimeInterval = .milliseconds(350)
+    /// Short one-shot window after raising a window to catch macOS Space-activation bounces where
+    /// WindowServer promotes a same-app sibling on another display ~25–50 ms after
+    /// `NSRunningApplication.activate()` completes.
+    static let activationBouncePeriod: DispatchTimeInterval = .milliseconds(120)
 
     /// Target window of SweetMX's most recent raise until its activation completes or expires.
     private var expected: Target?
+    /// One-shot guard that outlives the immediate synchronous raise echo long enough to re-raise
+    /// the target once if macOS's delayed app-activation Space switch promotes a sibling window.
+    private var activationBounce: Target?
     /// Outgoing windows whose late focus reports expire on individual deadlines, so rapid
     /// multi-hop or peek-and-return switches never forget an earlier outgoing window.
     private var suppressedWindows: [WindowID: DispatchTime] = [:]
@@ -68,6 +86,7 @@ struct FocusTracker {
         }
         suppressedWindows.removeValue(forKey: target.window)
         expected = Target(ref: target, deadline: deadline)
+        activationBounce = Target(ref: target, deadline: now + Self.activationBouncePeriod)
     }
 
     /// Records a SweetMX-initiated transition to an empty workspace where macOS keeps focus on the
@@ -83,12 +102,14 @@ struct FocusTracker {
             lastObserved = outgoing
         }
         expected = nil
+        activationBounce = nil
     }
 
     /// Notes that macOS focus moved to an unmanaged process or a floating/untracked element.
     /// Keeps `lastObserved` intact while the current workspace is empty so dismissing a transient
     /// overlay (menu bar, Spotlight, sheet) does not make the hidden background window look new.
     mutating func noteUnmanagedFocus(currentFocus: WindowID?) {
+        activationBounce = nil
         guard currentFocus != nil else { return }
         lastObserved = nil
     }
@@ -98,6 +119,9 @@ struct FocusTracker {
         suppressedWindows.removeValue(forKey: window)
         if expected?.ref.window == window {
             expected = nil
+        }
+        if activationBounce?.ref.window == window {
+            activationBounce = nil
         }
         if lastObserved?.window == window {
             lastObserved = nil
@@ -110,19 +134,24 @@ struct FocusTracker {
         if expected?.ref.processID == processID {
             expected = nil
         }
+        if activationBounce?.ref.processID == processID {
+            activationBounce = nil
+        }
         if lastObserved?.processID == processID {
             lastObserved = nil
         }
     }
 
-    /// Returns true when the model should switch focus (and workspace/zoom if needed) to `ref`.
-    mutating func shouldFollow(
+    /// Evaluates a live macOS focus report and decides whether to ignore it, follow it in the
+    /// model, or re-raise the intended window once after a cross-display app-activation bounce.
+    mutating func decide(
         _ ref: WindowRef,
         isHidden: Bool,
         currentFocus: WindowID?,
         trigger: Trigger,
+        canRestore: Bool = true,
         now: DispatchTime = .now()
-    ) -> Bool {
+    ) -> Decision {
         prune(now: now)
         let isExplicit = trigger.matches(ref.processID)
         if let expected, expected.ref.window == ref.window {
@@ -136,7 +165,21 @@ struct FocusTracker {
                 suppressedProcesses.removeAll()
             }
             lastObserved = ref
-            return false
+            return .ignore
+        }
+        // Catch macOS app-activation bounces where activating a multi-display app promotes a
+        // visible sibling on another display instead of (or shortly after) `target`. Runs before
+        // `isSuppressed` so real OS focus is actually restored to `target` once the app is active.
+        if canRestore,
+           let bounce = activationBounce,
+           !isHidden,
+           bounce.ref.processID == ref.processID,
+           bounce.ref.window != ref.window,
+           currentFocus == bounce.ref.window
+        {
+            activationBounce = nil
+            expected = Target(ref: bounce.ref, deadline: now + Self.gracePeriod)
+            return .restore(bounce.ref.window)
         }
         if isSuppressed(ref, isHidden: isHidden) {
             // Never record an ignored visible window as `lastObserved` or a genuine click during a
@@ -144,19 +187,20 @@ struct FocusTracker {
             if isHidden {
                 lastObserved = ref
             }
-            return false
+            return .ignore
         }
         // Passive reconciles (such as launching a new app onto an empty workspace) must never
         // bounce to a hidden window on another workspace.
         if !isExplicit, isHidden {
             lastObserved = ref
-            return false
+            return .ignore
         }
-        guard isExplicit || ref.window != lastObserved?.window else { return false }
+        guard isExplicit || ref.window != lastObserved?.window else { return .ignore }
         lastObserved = ref
-        guard currentFocus != ref.window else { return false }
+        guard currentFocus != ref.window else { return .ignore }
         expected = nil
-        return true
+        activationBounce = nil
+        return .follow
     }
 
     private mutating func suppress(_ ref: WindowRef, until deadline: DispatchTime) {
@@ -167,6 +211,9 @@ struct FocusTracker {
     private mutating func prune(now: DispatchTime) {
         if let expected, expected.deadline <= now {
             self.expected = nil
+        }
+        if let activationBounce, activationBounce.deadline <= now {
+            self.activationBounce = nil
         }
         suppressedWindows = suppressedWindows.filter { $0.value > now }
         suppressedProcesses = suppressedProcesses.filter { $0.value > now }

@@ -25,7 +25,7 @@ public enum StateText {
                 let mark = display.id == state.focusedDisplay ? focusMark : ""
                 let displayTree = state.workspace(at: state.currentCoord, on: display.id)
                 let treeText = displayTree.root.map { tree($0, in: displayTree) } ?? nothing
-                output.append("display \(display.id.rawValue) \(rect(display.screen))\(mark) tree \(treeText)")
+                output.append("display \(display.id.rawValue) \(rect(display.frame))\(mark) tree \(treeText)")
             }
         }
         output.append("tree \(workspace.root.map { tree($0, in: workspace) } ?? nothing)")

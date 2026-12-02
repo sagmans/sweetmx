@@ -7,18 +7,15 @@ import WMCore
 
 /// One thing a scenario line does to the model.
 enum ScenarioStep: Equatable {
-    /// A new window. The simulator numbers windows 1, 2, 3 in the order they open, so a scenario
-    /// never has to invent window numbers and cannot open the same one twice by mistake.
-    case create
-    /// A new window placed directly onto `DisplayID` in `currentCoord`.
-    case createOnDisplay(DisplayID)
-    /// A new window placed directly onto `Coord` and optional `DisplayID` (proving per-app rules and multi-display placement).
-    case createInWorkspace(Coord, display: DisplayID?)
+    /// A new window placed on optional `workspace` and `display`. The simulator numbers windows
+    /// 1, 2, 3 in the order they open, so a scenario never invents window numbers or opens the
+    /// same one twice by mistake.
+    case create(workspace: Coord? = nil, display: DisplayID? = nil)
     case input(Input)
 
     var opensWindow: Bool {
         switch self {
-        case .create, .createOnDisplay, .createInWorkspace: true
+        case .create: true
         case .input: false
         }
     }
@@ -59,15 +56,13 @@ enum ScenarioParser {
     /// The words for what the platform layer reports. They are scenario words only: no user can
     /// say that a window opened.
     private static let events: [String: @Sendable (inout Words) throws(TextSyntaxError) -> ScenarioStep] = [
-        "create": { _ in .create },
+        "create": { _ in .create() },
         "create-on": { words throws(TextSyntaxError) in
             let display = try parseDisplayID(&words)
-            if words.rest.isEmpty {
-                return .createOnDisplay(display)
-            }
-            return try .createInWorkspace(CommandText.parseWorkspaceTarget(&words), display: display)
+            let workspace: Coord? = words.rest.isEmpty ? nil : try CommandText.parseWorkspaceTarget(&words)
+            return .create(workspace: workspace, display: display)
         },
-        "create-at": { words throws(TextSyntaxError) in try .createInWorkspace(CommandText.parseWorkspaceTarget(&words), display: nil) },
+        "create-at": { words throws(TextSyntaxError) in try .create(workspace: CommandText.parseWorkspaceTarget(&words), display: nil) },
         "drag-display": { words throws(TextSyntaxError) in
             try .input(.event(.movedToDisplay(words.window(), parseDisplayID(&words))))
         },

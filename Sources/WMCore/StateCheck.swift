@@ -77,7 +77,7 @@ public extension WMState {
         if !topology.contains(focusedDisplay) {
             found.append(Violation(rule: .displays, detail: "focusedDisplay \(focusedDisplay.rawValue) is not connected"))
         }
-        for display in orderedDisplays where !display.screen.isUsable {
+        for display in orderedDisplays where !display.frame.isUsable {
             found.append(Violation(rule: .displays, detail: "display \(display.id.rawValue) has an unusable screen"))
         }
         for (coord, cell) in grid.cells {
@@ -117,8 +117,8 @@ public extension WMState {
         for display in orderedDisplays {
             let workspace = grid.workspace(at: currentCoord, on: display.id)
             let displayFrames = workspace.visibleWindows.compactMap { framesByWindow[$0] }
-            found += WMState.frameViolations(displayFrames, screen: display.screen, gaps: gaps)
-            found += workspaceSizeViolations(displayFrames, workspace: workspace, screen: display.screen)
+            found += WMState.frameViolations(displayFrames, screen: display.frame, gaps: gaps)
+            found += workspaceSizeViolations(displayFrames, workspace: workspace, screen: display.frame)
         }
         return found
     }

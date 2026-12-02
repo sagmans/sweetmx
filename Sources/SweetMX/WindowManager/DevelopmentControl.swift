@@ -54,7 +54,7 @@
             let workspace: ReportWorkspace?
             /// All active workspaces in the grid with their per-workspace windows.
             let workspaces: [ReportWorkspaceCell]
-            /// All connected displays and each display's active workspace; empty while tiling is off.
+            /// All connected displays and their tiled windows on the synced active workspace; empty while tiling is off.
             let displays: [ReportDisplay]
             /// Managed window IDs temporarily out of the tiling tree in macOS native full screen.
             let fullScreenWindows: [UInt32]
@@ -69,23 +69,19 @@
         private struct ReportDisplay: Encodable {
             let id: UInt32
             let focused: Bool
-            let workspace: ReportCoord
-            let workspaceName: String?
             let zoomDepth: Int
             let focus: UInt32?
             let windows: [UInt32]
             let screen: ReportFrame
 
-            init(_ display: DisplayState, state: WMState, workspaces: WorkspaceMap) {
+            init(_ display: DisplayScreen, state: WMState) {
                 id = display.id.rawValue
                 focused = display.id == state.focusedDisplay
-                workspace = ReportCoord(state.currentCoord)
-                workspaceName = workspaces.name(for: state.currentCoord)
                 let tree = state.workspace(at: state.currentCoord, on: display.id)
                 zoomDepth = tree.zoomDepth
                 focus = tree.focusedWindow?.rawValue
                 windows = tree.windows.map(\.rawValue)
-                screen = ReportFrame(display.screen)
+                screen = ReportFrame(display.frame)
             }
         }
 
@@ -116,22 +112,17 @@
             }
         }
 
-        /// One grid cell and its managed windows in a `Report`.
+        /// One grid cell and its managed windows across all connected displays in a `Report`.
         private struct ReportWorkspaceCell: Encodable {
             let name: String?
             let x: Int
             let y: Int
-            let zoomDepth: Int
-            let focus: UInt32?
             let windows: [UInt32]
 
-            init(coord: Coord, cell: WorkspaceCell, focusedDisplay: DisplayID, workspaces: WorkspaceMap) {
+            init(coord: Coord, cell: WorkspaceCell, workspaces: WorkspaceMap) {
                 name = workspaces.name(for: coord)
                 x = coord.x
                 y = coord.y
-                let focusedTree = cell.tree(for: focusedDisplay)
-                zoomDepth = focusedTree.zoomDepth
-                focus = focusedTree.focusedWindow?.rawValue
                 windows = cell.windows.map(\.rawValue)
             }
         }
@@ -299,18 +290,17 @@
             let currentWorkspace = state.map { ReportWorkspace(summary: $0.workspaceSummary, workspaces: workspaces) }
             let workspaceCells = state.map { activeState in
                 activeState.grid.cells
-                    .sorted { ($0.key.y, $0.key.x) < ($1.key.y, $1.key.x) }
+                    .sorted { $0.key < $1.key }
                     .map {
                         ReportWorkspaceCell(
                             coord: $0.key,
                             cell: $0.value,
-                            focusedDisplay: activeState.focusedDisplay,
                             workspaces: workspaces
                         )
                     }
             } ?? []
             let reportDisplays = state.map { activeState in
-                activeState.orderedDisplays.map { ReportDisplay($0, state: activeState, workspaces: workspaces) }
+                activeState.orderedDisplays.map { ReportDisplay($0, state: activeState) }
             } ?? []
             let report = Report(
                 status: statusText,

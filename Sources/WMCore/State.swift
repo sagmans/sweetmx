@@ -88,7 +88,7 @@ public enum Axis: Sendable, CaseIterable {
 }
 
 /// A cell of the workspace grid. The grid is a sparse map, so it has no edge.
-public struct Coord: Hashable, Sendable {
+public struct Coord: Hashable, Comparable, Sendable {
     public let x: Int
     public let y: Int
 
@@ -97,6 +97,11 @@ public struct Coord: Hashable, Sendable {
     public init(x: Int, y: Int) {
         self.x = x
         self.y = y
+    }
+
+    /// Row-major ordering (`y`, then `x`) so grid traversals and reports stay deterministic.
+    public static func < (lhs: Coord, rhs: Coord) -> Bool {
+        (lhs.y, lhs.x) < (rhs.y, rhs.x)
     }
 
     /// The next cell in a direction; `y` grows downward, as screen coordinates do. Nil at the end
@@ -318,6 +323,28 @@ public struct Grid: Equatable, Sendable {
     public func workspace(at coord: Coord, on display: DisplayID) -> Workspace {
         cells[coord]?.tree(for: display) ?? Workspace()
     }
+
+    /// Updates `display`'s tiling tree in `coord`, pruning empty display entries and empty
+    /// inactive cells so every mutation preserves both grid invariants automatically.
+    mutating func edit(
+        _ coord: Coord,
+        on display: DisplayID,
+        keepEmptyCell: Bool,
+        _ body: (inout Workspace) -> Void
+    ) {
+        var cell = cell(at: coord)
+        var workspace = cell.tree(for: display)
+        body(&workspace)
+        cell.displays[display] = workspace.root == nil ? nil : workspace
+        cells[coord] = cell.isEmpty && !keepEmptyCell ? nil : cell
+    }
+
+    /// Detaches and returns `display`'s tree from `coord`, preserving the grid pruning invariant.
+    mutating func takeDisplay(_ display: DisplayID, at coord: Coord, keepEmptyCell: Bool) -> Workspace? {
+        guard var cell = cells[coord], let removed = cell.displays.removeValue(forKey: display) else { return nil }
+        cells[coord] = cell.isEmpty && !keepEmptyCell ? nil : cell
+        return removed
+    }
 }
 
 /// Everything the window manager knows. `reduce` is the only way to get a next one.
@@ -393,7 +420,7 @@ public struct WMState: Equatable, Sendable {
     }
 
     /// Connected displays sorted by identifier for deterministic layout, reporting, and checking.
-    public var orderedDisplays: [DisplayState] {
+    public var orderedDisplays: [DisplayScreen] {
         topology.ordered
     }
 
@@ -426,11 +453,6 @@ public struct WMState: Equatable, Sendable {
             }
         }
         return nil
-    }
-
-    /// The grid cell currently holding `window`, or nil when the model does not manage it in a tree.
-    public func workspaceCoord(of window: WindowID) -> Coord? {
-        location(of: window)?.coord
     }
 
     /// The connected display currently holding `window`, or nil when the model does not manage it.
@@ -524,13 +546,9 @@ public enum Command: Equatable, Sendable {
 
 /// What the platform layer saw happen to real windows and displays.
 public enum WindowEvent: Equatable, Sendable {
-    case created(WindowID)
-    /// A new window placed directly onto a specific connected display in `currentCoord` (falling
-    /// back to `focusedDisplay` if disconnected).
-    case createdOnDisplay(WindowID, DisplayID)
-    /// A new window placed directly onto a specific workspace and optional display (nil or a
+    /// A new window opened in `workspace` (nil uses `currentCoord`) on `display` (nil or a
     /// disconnected display falls back to `focusedDisplay`).
-    case createdInWorkspace(WindowID, Coord, display: DisplayID? = nil)
+    case created(WindowID, workspace: Coord? = nil, display: DisplayID? = nil)
     /// A tiled window was dragged by the user onto another connected display in `currentCoord`.
     case movedToDisplay(WindowID, DisplayID)
     case destroyed(WindowID)

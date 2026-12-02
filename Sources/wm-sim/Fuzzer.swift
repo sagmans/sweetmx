@@ -138,8 +138,8 @@ struct Fuzzer {
     ]
     private static let resizeAmounts: [Double] = [0.05, -0.05, 0.3, -0.3, 5, -5, 0, 1e308, .nan, .infinity, -.infinity]
 
-    /// Pool larger than `DisplayTopology.Limit.rememberedDisplays` (16) so reconnect-memory
-    /// eviction is exercised alongside repeated unplug/replug of the primary monitors.
+    /// Pool larger than typical monitor setups so repeated unplug/replug cycles exercise
+    /// evacuation and reconnect memory across many distinct display identifiers.
     private static let displayIDs = (UInt32(1) ... UInt32(20)).map(DisplayID.init)
     private static let emptyDisplayListOdds = 2
     private static let irregularDisplayFrameOdds = 5
@@ -151,18 +151,16 @@ struct Fuzzer {
     ]
 
     private enum EventKind: CaseIterable {
-        case created, createdOnDisplay, createdInWorkspace, movedToDisplay, destroyed, focused
+        case created, movedToDisplay, destroyed, focused
         case displayChanged, displaysChanged, enteredFullScreen, exitedFullScreen, minimumSize, gapsChanged
 
         var weight: Int {
             switch self {
-            case .created: 10
-            case .createdOnDisplay: 4
-            case .createdInWorkspace, .movedToDisplay: 3
+            case .created: 17
             case .destroyed: 8
             case .focused, .minimumSize: 5
             case .displaysChanged: 4
-            case .enteredFullScreen, .exitedFullScreen: 3
+            case .movedToDisplay, .enteredFullScreen, .exitedFullScreen: 3
             case .displayChanged, .gapsChanged: 2
             }
         }
@@ -266,11 +264,8 @@ struct Fuzzer {
 
     private mutating func nextEvent(_ kind: EventKind) -> WindowEvent {
         switch kind {
-        case .created where live.count < Fuzzer.windowCeiling: .created(openWindow())
-        case .createdOnDisplay where live.count < Fuzzer.windowCeiling: .createdOnDisplay(openWindow(), someDisplayID())
-        case .createdInWorkspace where live.count < Fuzzer.windowCeiling:
-            .createdInWorkspace(openWindow(), cell(), display: oneIn(2) ? nil : someDisplayID())
-        case .created, .createdOnDisplay, .createdInWorkspace, .destroyed: .destroyed(closeWindow())
+        case .created where live.count < Fuzzer.windowCeiling: nextCreatedEvent()
+        case .created, .destroyed: .destroyed(closeWindow())
         case .movedToDisplay: .movedToDisplay(someWindow(), someDisplayID())
         case .focused: .focused(someWindow())
         case .displayChanged: .displayChanged(pick(Fuzzer.screens, or: Fuzzer.screens[0]))
@@ -280,6 +275,12 @@ struct Fuzzer {
         case .minimumSize: .minimumSize(someWindow(), pick(Fuzzer.sizeLimits, or: .smallestWindow))
         case .gapsChanged: .gapsChanged(pick(Fuzzer.gapSettings, or: .none))
         }
+    }
+
+    private mutating func nextCreatedEvent() -> WindowEvent {
+        let workspace: Coord? = oneIn(5) ? cell() : nil
+        let display: DisplayID? = oneIn(2) ? someDisplayID() : nil
+        return .created(openWindow(), workspace: workspace, display: display)
     }
 
     private mutating func someDisplayID() -> DisplayID {

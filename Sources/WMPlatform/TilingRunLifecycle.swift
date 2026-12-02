@@ -262,7 +262,7 @@ extension TilingRun {
 
     private func applyDisplayUpdate(_ display: Display) {
         let previousIDs = Set(configuration.display.monitors.map(\.id))
-        let previousCorner = configuration.display.hidingCorner
+        let previousCorners = configuration.display.hidingCorners
         let nextIDs = Set(display.monitors.map(\.id))
         configuration.display = display
         StrandedWindows.updateDisplay(display)
@@ -270,7 +270,7 @@ extension TilingRun {
         step([.event(.displaysChanged(display.screens))], raise: false)
         if previousIDs != nextIDs {
             replace(managedWindowIDs)
-        } else if previousCorner != display.hidingCorner {
+        } else if previousCorners != display.hidingCorners {
             let hiddenIDs = tracked.filter { $0.value.placement == .hidden }.keys.sorted()
             replace(hiddenIDs)
         }
@@ -340,12 +340,19 @@ extension TilingRun {
             return
         }
         let ref = FocusTracker.WindowRef(window: focused, processID: known.processID)
-        guard focusTracker.shouldFollow(
+        switch focusTracker.decide(
             ref,
             isHidden: known.placement == .hidden,
             currentFocus: currentFocus,
-            trigger: trigger
-        ) else { return }
-        step([.event(.focused(focused))], raise: false)
+            trigger: trigger,
+            canRestore: !WindowServer.isDragging
+        ) {
+        case .ignore:
+            return
+        case .follow:
+            step([.event(.focused(focused))], raise: false)
+        case let .restore(target):
+            _ = attempt(on: target) { window throws(AccessibilityFailure) in try window.raise() }
+        }
     }
 }

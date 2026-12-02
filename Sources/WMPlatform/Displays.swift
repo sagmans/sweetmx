@@ -93,11 +93,14 @@ public struct Display: Equatable, Sendable {
         monitors.map { DisplayScreen(id: $0.id, frame: $0.tilingArea) }
     }
 
-    /// Where hidden windows go. macOS has no call that hides one window of an app, so the window
-    /// moves until only a 1 pt edge stays on a display, at a corner where no other display
-    /// continues. Staying on the main display avoids cross-display transitions and height clamping
-    /// by a shorter secondary display.
-    let hidingCorner: HidingCorner
+    /// Default unobstructed outer bottom corner for displays whose own left and right edges are
+    /// both adjacent to other monitors (and fallback when a window's display ID is unavailable).
+    private let fallbackHidingCorner: HidingCorner
+    /// Per-monitor hiding corner: each display hides its own windows on an unobstructed outer
+    /// corner of itself whenever one exists so workspace switches never drag windows across
+    /// displays (avoiding height clamping and macOS cross-Space focus bounces), falling back to
+    /// `fallbackHidingCorner` for interior monitors.
+    let hidingCorners: [DisplayID: HidingCorner]
 
     /// How much of a hidden window stays on the display, in points. macOS moves a window back
     /// when no part of it is on any display.
@@ -108,9 +111,16 @@ public struct Display: Equatable, Sendable {
     private static let minimumTitleBarHeight = 40.0
     private static let screenNumberKey = NSDeviceDescriptionKey("NSScreenNumber")
 
-    /// True when `frame` rests at the hiding corner (within `tolerance`), away from the tiling area.
+    /// Hiding corner for windows owned by `displayID`, preferring an unobstructed outer corner on
+    /// that monitor before falling back to `fallbackHidingCorner`.
+    func hidingCorner(for displayID: DisplayID?) -> HidingCorner {
+        displayID.flatMap { hidingCorners[$0] } ?? fallbackHidingCorner
+    }
+
+    /// True when `frame` rests at any connected display's hiding corner (within `tolerance`), away
+    /// from the tiling area.
     public func isHidden(_ frame: Rect, tolerance: Double) -> Bool {
-        hidingCorner.holds(frame, tolerance: tolerance)
+        hidingCorners.values.contains { $0.holds(frame, tolerance: tolerance) }
     }
 
     /// The connected monitor containing the largest portion of `rect` (or nearest monitor when
@@ -191,7 +201,14 @@ public struct Display: Equatable, Sendable {
         }
         guard let primary = monitors.first else { return nil }
         let otherRects = monitors.dropFirst().map(\.frame)
-        return Display(monitors: monitors, hidingCorner: chooseHidingCorner(main: primary.frame, others: otherRects))
+        let fallbackCorner = chooseHidingCorner(main: primary.frame, others: otherRects)
+        var corners: [DisplayID: HidingCorner] = [:]
+        corners.reserveCapacity(monitors.count)
+        for monitor in monitors {
+            let siblings = monitors.compactMap { $0.id == monitor.id ? nil : $0.frame }
+            corners[monitor.id] = unobstructedCorner(for: monitor.frame, others: siblings) ?? fallbackCorner
+        }
+        return Display(monitors: monitors, fallbackHidingCorner: fallbackCorner, hidingCorners: corners)
     }
 
     private func isReachableOnConnectedMonitor(_ rect: Rect) -> Bool {
@@ -235,14 +252,23 @@ public struct Display: Equatable, Sendable {
         return dx * dx + dy * dy
     }
 
-    /// Picks an unobstructed outer bottom corner, preferring the main display so hidden windows
-    /// never cross displays or get shrunk to a shorter monitor's height.
-    private static func chooseHidingCorner(main: Rect, others: [Rect]) -> HidingCorner {
+    /// Returns an unobstructed outer bottom corner on `screen`, or `nil` when both sides meet
+    /// neighboring displays.
+    private static func unobstructedCorner(for screen: Rect, others: [Rect]) -> HidingCorner? {
         for edge in [HidingCorner.Edge.right, .left] {
-            let candidate = HidingCorner(screen: main, edge: edge)
+            let candidate = HidingCorner(screen: screen, edge: edge)
             if !others.contains(where: candidate.isBlocked(by:)) {
                 return candidate
             }
+        }
+        return nil
+    }
+
+    /// Picks an unobstructed outer bottom corner, preferring the main display so hidden windows
+    /// never cross displays or get shrunk to a shorter monitor's height.
+    private static func chooseHidingCorner(main: Rect, others: [Rect]) -> HidingCorner {
+        if let corner = unobstructedCorner(for: main, others: others) {
+            return corner
         }
         // Both sides of the main display meet another display (e.g. a center monitor or a
         // full-width display below it). Fall back to an outer corner of the arrangement, preferring
