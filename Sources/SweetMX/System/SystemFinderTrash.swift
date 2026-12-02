@@ -19,11 +19,17 @@ public nonisolated struct SystemFinderTrash: FinderTrashProtocol {
         static let consentRefused = -1743
         static let cancelled = -128
         static let timedOut = -1712
+        /// Carbon `paramErr`: returned when the caller passes a non-local or non-file URL.
+        static let invalidURL = -50
+        /// Carbon `errAEEventFailed`: fallback when a thrown Apple Event error carries code 0.
+        static let eventFailed = -10000
         static let none = 0
     }
 
-    /// A zero or negative timeout would mean "wait forever" to the Apple Event API.
+    /// A zero or negative timeout would mean "wait forever" to the Apple Event API; capping the upper
+    /// bound keeps the conversion to Apple Event ticks from overflowing into a negative sentinel.
     private static let minimumTimeout: Duration = .seconds(1)
+    private static let maximumTimeout: Duration = .seconds(3600)
     /// The Apple Event API counts its timeout in seconds.
     private static let apiTimeoutUnit: Duration = .seconds(1)
 
@@ -34,7 +40,10 @@ public nonisolated struct SystemFinderTrash: FinderTrashProtocol {
     public init() {}
 
     public func moveToTrash(_ url: URL, timeout: Duration) async -> FinderTrashOutcome {
-        let bounded = max(timeout, Self.minimumTimeout) / Self.apiTimeoutUnit
+        guard SystemFileManager.isLocalAbsoluteFileURL(url) else {
+            return .failed(code: ErrorCode.invalidURL)
+        }
+        let bounded = Self.boundedTimeoutSeconds(for: timeout)
         return await withCheckedContinuation { continuation in
             Self.sendQueue.async {
                 continuation.resume(returning: Self.send(url, timeout: bounded))
@@ -52,12 +61,19 @@ public nonisolated struct SystemFinderTrash: FinderTrashProtocol {
         )
         event.setParam(NSAppleEventDescriptor(fileURL: url), forKeyword: AEKeyword(keyDirectObject))
         do {
-            let reply = try event.sendEvent(options: [.waitForReply, .canInteract], timeout: timeout)
+            // `.canSwitchLayer` lets Finder bring its administrator dialog forward over SweetMX's
+            // floating non-activating panel.
+            let reply = try event.sendEvent(options: [.waitForReply, .canInteract, .canSwitchLayer], timeout: timeout)
             let code = Int(reply.paramDescriptor(forKeyword: Finder.errorNumberKeyword)?.int32Value ?? 0)
             return outcome(forCode: code)
         } catch {
-            return outcome(forCode: (error as NSError).code)
+            return outcome(forSendErrorCode: (error as NSError).code)
         }
+    }
+
+    /// Internal so tests can prove the timeout clamping without driving Finder.
+    static func boundedTimeoutSeconds(for timeout: Duration) -> TimeInterval {
+        min(max(timeout, minimumTimeout), maximumTimeout) / apiTimeoutUnit
     }
 
     /// Internal so a test can prove the mapping without driving Finder.
@@ -69,5 +85,11 @@ public nonisolated struct SystemFinderTrash: FinderTrashProtocol {
         case ErrorCode.timedOut: .timedOut
         default: .failed(code: code)
         }
+    }
+
+    /// Thrown Apple Event errors never report `.moved`, even if a system error carries code 0.
+    static func outcome(forSendErrorCode code: Int) -> FinderTrashOutcome {
+        guard code != ErrorCode.none else { return .failed(code: ErrorCode.eventFailed) }
+        return outcome(forCode: code)
     }
 }

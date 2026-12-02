@@ -491,15 +491,16 @@ final class UninstallSheetModelTests: XCTestCase {
     func testAdministratorLineFollowsTheFinderPolicy() async {
         world.makeAppFolderReadOnly()
 
-        let manual = await world.loadedModel()
+        let handOff = await world.loadedModel()
+        XCTAssertEqual(handOff.administratorNote, DesignTokens.Copy.uninstallFinderWillAsk)
+        XCTAssertTrue(handOff.canConfirm)
+
+        let manualWorld = UninstallSheetFixture(finderHandOffEnabled: false)
+        manualWorld.makeAppFolderReadOnly()
+        let manual = await manualWorld.loadedModel()
         XCTAssertEqual(manual.administratorNote, DesignTokens.Copy.uninstallMayNeedAdministrator)
         XCTAssertTrue(manual.canConfirm)
-
-        let handOffWorld = UninstallSheetFixture(finderHandOffEnabled: true)
-        handOffWorld.makeAppFolderReadOnly()
-        let handOff = await handOffWorld.loadedModel()
-        XCTAssertEqual(handOff.administratorNote, DesignTokens.Copy.uninstallFinderWillAsk)
-        handOffWorld.launcher.hide()
+        manualWorld.launcher.hide()
     }
 
     func testNoAdministratorLineForAWritableFolder() async {
@@ -642,6 +643,36 @@ final class UninstallSheetModelTests: XCTestCase {
         XCTAssertEqual(model.phase, .scanning)
         XCTAssertTrue(world.fileSystem.contentsOfDirectoryCalls.isEmpty)
         XCTAssertTrue(world.fileSystem.allocatedSizeCalls.isEmpty)
+    }
+
+    func testFinderConsentRefusalRevealsInFinderOnlyWhenLauncherClosed() async {
+        let model = await fullModel()
+        world.fileSystem.trashItemResults[Path.app] = .failure(
+            NSError(domain: NSCocoaErrorDomain, code: Fixture.permissionCode)
+        )
+        world.finder.defaultOutcome = .consentRefused
+
+        model.confirm()
+        world.launcher.hide()
+        model.sheetDidClose()
+        await model.moveTask?.value
+
+        XCTAssertEqual(world.workspace.revealInFinderCalls.map(\.path), [Path.app])
+        XCTAssertEqual(world.launcher.uninstall.pendingResults.first?.outcome, .notMoved(.finderConsentRefused))
+
+        // When the result sheet stays visible on screen, Finder must not steal focus away from it.
+        let openWorld = UninstallSheetFixture()
+        openWorld.fileSystem.trashItemResults[Path.app] = .failure(
+            NSError(domain: NSCocoaErrorDomain, code: Fixture.permissionCode)
+        )
+        openWorld.finder.defaultOutcome = .consentRefused
+        let openModel = await openWorld.loadedModel()
+        openModel.confirm()
+        await openModel.moveTask?.value
+
+        XCTAssertTrue(openWorld.workspace.revealInFinderCalls.isEmpty)
+        XCTAssertTrue(openModel.showsResults)
+        openWorld.launcher.hide()
     }
 
     func testShowInFinderClosesSheetAndLauncherThenReveals() async {

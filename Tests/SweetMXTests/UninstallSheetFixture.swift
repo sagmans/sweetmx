@@ -59,8 +59,8 @@ final class UninstallSheetFixture {
     let identity = MockCodeIdentity()
     let finder = MockFinderTrash()
     let launcher: LauncherModel
-    /// Switch on, as the sheet only exists for someone who turned the feature on.
-    let preferences = IsolatedPreferences(uninstallEnabled: true)
+    /// Key left unset so tests exercise the default-on behavior.
+    let preferences = IsolatedPreferences()
     /// The target's bundle ID; the bundle ID items are named after it.
     let bundleID: String
     /// The app index; the target itself by default, as a loaded index lists it. Nil means no index.
@@ -72,7 +72,7 @@ final class UninstallSheetFixture {
     /// Pinned so sizes read the same on every Mac.
     static let locale = Locale(identifier: "en_US")
 
-    init(bundleID: String = Path.bundleID, finderHandOffEnabled: Bool = false) {
+    init(bundleID: String = Path.bundleID, finderHandOffEnabled: Bool = UninstallPolicy.finderHandOffEnabled) {
         self.bundleID = bundleID
         let state = indexState
         let apps = AppSearchModel(

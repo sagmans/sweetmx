@@ -377,7 +377,8 @@ final class UninstallSheetModel {
     }
 
     /// All moved: the footer says so and the sheet closes. Anything left: the result list replaces the
-    /// rows. A launcher that closed meanwhile keeps the results for its next opening.
+    /// rows. A launcher that closed meanwhile keeps the results for its next opening, and reveals the
+    /// app in Finder right away when macOS Automation consent to control Finder was refused.
     private func finish(_ results: [UninstallItemResult]) {
         self.results = results
         phase = .finished
@@ -385,6 +386,11 @@ final class UninstallSheetModel {
         launcher.uninstall.finish(isShown ? [] : results)
         guard isShown else {
             onFinishedWithoutSheet()
+            if !launcher.isPresented, let app = results.first(where: \.isApp),
+               app.outcome == .notMoved(.finderConsentRefused)
+            {
+                dependencies.workspace.revealInFinder(app.url)
+            }
             return
         }
         if Self.allMoved(results) {

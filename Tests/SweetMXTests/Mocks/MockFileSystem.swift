@@ -102,6 +102,14 @@ final nonisolated class MockFileSystem: FileSystemProtocol, @unchecked Sendable 
         _modify { stateLock.lock(); defer { stateLock.unlock() }; yield &_trashItemResults }
     }
 
+    /// Optional side effect run right after a `trashItem` call finishes (outside `stateLock`), so
+    /// tests can simulate a filesystem race between a failed Trash move and the Finder hand-off.
+    private var _onTrashItem: (@Sendable (URL) -> Void)?
+    var onTrashItem: (@Sendable (URL) -> Void)? {
+        _read { stateLock.lock(); defer { stateLock.unlock() }; yield _onTrashItem }
+        _modify { stateLock.lock(); defer { stateLock.unlock() }; yield &_onTrashItem }
+    }
+
     /// Where an unscripted `trashItem` reports the item landed.
     private var _defaultTrashURL: URL? = URL(fileURLWithPath: "/Users/testuser/.Trash/trashed")
     var defaultTrashURL: URL? {
@@ -397,16 +405,23 @@ final nonisolated class MockFileSystem: FileSystemProtocol, @unchecked Sendable 
     }
 
     func trashItem(at url: URL) throws -> URL? {
-        try withStateLock {
-            _trashItemCalls.append(url)
-            guard let result = _trashItemResults[url.path] else {
+        let outcome: Result<URL?, Error>
+        let hook: (@Sendable (URL) -> Void)?
+        stateLock.lock()
+        _trashItemCalls.append(url)
+        hook = _onTrashItem
+        if let result = _trashItemResults[url.path] {
+            outcome = result
+            if case .success = result {
                 clearItem(at: url.path)
-                return _defaultTrashURL
             }
-            let trashURL = try result.get()
+        } else {
             clearItem(at: url.path)
-            return trashURL
+            outcome = .success(_defaultTrashURL)
         }
+        stateLock.unlock()
+        hook?(url)
+        return try outcome.get()
     }
 
     func isWritableDirectory(at url: URL) -> Bool {

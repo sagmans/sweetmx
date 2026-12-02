@@ -67,7 +67,15 @@ final class SystemUninstallSeamsTests: XCTestCase {
         try FileManager.default.createSymbolicLink(at: link, withDestinationURL: target)
 
         XCTAssertTrue(fileSystem.isSymbolicLink(at: link))
+        XCTAssertTrue(fileSystem.isSymbolicLink(at: URL(fileURLWithPath: link.path + "/")))
         XCTAssertFalse(fileSystem.isSymbolicLink(at: target))
+
+        // Swapping a directory for a link must still be detected when checked with the same URL value.
+        let swapped = try makeDirectory(Names.tree)
+        XCTAssertFalse(fileSystem.isSymbolicLink(at: swapped))
+        try FileManager.default.removeItem(at: swapped)
+        try FileManager.default.createSymbolicLink(at: swapped, withDestinationURL: target)
+        XCTAssertTrue(fileSystem.isSymbolicLink(at: swapped))
     }
 
     func testResolvingSymlinksFollowsTheLink() throws {
@@ -137,12 +145,26 @@ final class SystemUninstallSeamsTests: XCTestCase {
         XCTAssertNotNil(fileSystem.allocatedSize(at: tree, limit: 2))
     }
 
-    func testFinderOutcomeMapping() {
+    func testFinderOutcomeMapping() async throws {
         XCTAssertEqual(SystemFinderTrash.outcome(forCode: 0), .moved)
         XCTAssertEqual(SystemFinderTrash.outcome(forCode: -1743), .consentRefused)
         XCTAssertEqual(SystemFinderTrash.outcome(forCode: -128), .cancelled)
         XCTAssertEqual(SystemFinderTrash.outcome(forCode: -1712), .timedOut)
         XCTAssertEqual(SystemFinderTrash.outcome(forCode: Fixture.unmappedCode), .failed(code: Fixture.unmappedCode))
+        XCTAssertEqual(SystemFinderTrash.outcome(forSendErrorCode: 0), .failed(code: -10000))
+        XCTAssertEqual(SystemFinderTrash.outcome(forSendErrorCode: -1743), .consentRefused)
+        XCTAssertEqual(SystemFinderTrash.boundedTimeoutSeconds(for: .seconds(0)), 1)
+        XCTAssertEqual(SystemFinderTrash.boundedTimeoutSeconds(for: .seconds(-5)), 1)
+        XCTAssertEqual(SystemFinderTrash.boundedTimeoutSeconds(for: .seconds(120)), 120)
+        XCTAssertEqual(SystemFinderTrash.boundedTimeoutSeconds(for: .seconds(100_000)), 3600)
+
+        let nonFile = try XCTUnwrap(URL(string: "https://example.com/Sample.app"))
+        let remoteFile = try XCTUnwrap(URL(string: "file://remote-host/Applications/Sample.app"))
+        let finder = SystemFinderTrash()
+        let nonFileOutcome = await finder.moveToTrash(nonFile, timeout: .seconds(5))
+        let remoteOutcome = await finder.moveToTrash(remoteFile, timeout: .seconds(5))
+        XCTAssertEqual(nonFileOutcome, .failed(code: Fixture.unmappedCode))
+        XCTAssertEqual(remoteOutcome, .failed(code: Fixture.unmappedCode))
     }
 
     func testAllocatedSizeOfARegularFileIsItsOwnSize() throws {

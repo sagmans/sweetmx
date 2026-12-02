@@ -66,6 +66,16 @@ final class UninstallTargetResolverTests: XCTestCase {
         XCTAssertTrue(fileSystem.readDataCalls.isEmpty)
     }
 
+    func testRefusesAppBehindSymlinkedAncestorFolder() throws {
+        let nested = "/Applications/Linked/Sample.app"
+        fileSystem.addFile(at: nested, isDirectory: true)
+        try install(path: nested, info: [Fixture.plistKey: Fixture.thirdPartyID])
+        fileSystem.symbolicLinks.insert("/Applications/Linked")
+
+        XCTAssertEqual(resolve(path: nested), .failure(.symlinkedApp))
+        XCTAssertTrue(fileSystem.readDataCalls.isEmpty)
+    }
+
     func testRefusesAppThatResolvesUnderSystem() throws {
         try install(info: [Fixture.plistKey: Fixture.thirdPartyID])
         fileSystem.resolvedPaths[Fixture.bundlePath] = URL(fileURLWithPath: "/System/Applications/Sample.app")

@@ -1,14 +1,12 @@
 import Foundation
 
-/// Switches that decide how far uninstall may go on a system it has not been proven on.
+/// Switches and time limits that govern the uninstall flow.
 nonisolated enum UninstallPolicy {
-    /// Off because the Finder hand-off (Finder shows the administrator prompt) is unproven on this
-    /// macOS release. While it is off, a permission failure is reported as such, so the person can
-    /// finish the removal in Finder themselves. `UninstallExecutor` takes the value through its
-    /// initializer so tests cover both settings. Before this flag is turned on, the links on the target
-    /// must be checked again right before the Finder request, because Finder follows a link the move
-    /// check never saw; that check does not exist yet.
-    static let finderHandOffEnabled = false
+    /// On by default: when the current account cannot move an app directly to Trash, SweetMX
+    /// re-checks the target path (including every ancestor for symbolic links) and bundle identity
+    /// right before asking Finder to move it, so Finder owns any administrator password prompt.
+    /// `UninstallExecutor` takes the value through its initializer so tests cover both settings.
+    static let finderHandOffEnabled = true
 
     /// How long an app gets to quit after a polite request; a document with unsaved changes may
     /// keep it open, and the flow must stop waiting instead of forcing it closed. Policy, not a

@@ -467,16 +467,19 @@ final class LauncherModelTests: XCTestCase {
         XCTAssertFalse(model.uninstall.isEnabled)
     }
 
-    func testUninstallSwitchIsOffByDefaultAndReadLive() {
+    func testUninstallSwitchIsOnByDefaultAndReadLive() {
         let preferences = IsolatedPreferences()
         let settings = preferences.uninstallSettings
-        XCTAssertFalse(settings.isEnabled)
+        XCTAssertTrue(settings.isEnabled, "Uninstall must be enabled when the preference is unset")
+
+        preferences.defaults.set(false, forKey: UninstallSettings.preferenceKey)
+        XCTAssertFalse(settings.isEnabled, "An explicit false opt-out must apply without a new value")
 
         preferences.defaults.set(true, forKey: UninstallSettings.preferenceKey)
-        XCTAssertTrue(settings.isEnabled, "A changed preference must apply without a new value")
+        XCTAssertTrue(settings.isEnabled)
 
         preferences.defaults.removeObject(forKey: UninstallSettings.preferenceKey)
-        XCTAssertFalse(settings.isEnabled)
+        XCTAssertTrue(settings.isEnabled, "Removing the opt-out must restore the default-on state")
     }
 
     func testPresentRefusesWhenUninstallIsOff() {

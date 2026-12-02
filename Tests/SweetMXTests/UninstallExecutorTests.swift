@@ -75,7 +75,7 @@ final class UninstallExecutorTests: XCTestCase {
 
     private func executor(
         finder: FinderTrashProtocol? = nil,
-        finderHandOffEnabled: Bool = false,
+        finderHandOffEnabled: Bool = UninstallPolicy.finderHandOffEnabled,
         quitTimeout: Duration = Fixture.quitTimeout
     ) -> UninstallExecutor {
         UninstallExecutor(
@@ -410,6 +410,111 @@ final class UninstallExecutorTests: XCTestCase {
         XCTAssertEqual(fileSystem.trashItemCalls.map(\.path), [Fixture.appPath])
     }
 
+    func testFinderMovedButDanglingSymlinkLeftBehindIsReportedAsFailure() async {
+        fileSystem.trashItemResults[Fixture.appPath] = .failure(permissionError())
+        let symlinkingFinder = DanglingSymlinkFinder(fileSystem: fileSystem, base: finder)
+
+        let results = await run(executor(finder: symlinkingFinder, finderHandOffEnabled: true), items: [item(Fixture.cachePath)])
+
+        guard case let .notMoved(.other(domain, code)) = results.first?.outcome else {
+            return XCTFail("Expected an other failure")
+        }
+        XCTAssertFalse(domain.isEmpty)
+        XCTAssertEqual(code, 0)
+        XCTAssertEqual(reasons(results).last, .appDidNotMove)
+    }
+
+    func testDefaultPolicyEnablesFinderHandOff() async {
+        XCTAssertTrue(UninstallPolicy.finderHandOffEnabled)
+        fileSystem.trashItemResults[Fixture.appPath] = .failure(permissionError())
+        let clearing = FileClearingFinder(fileSystem: fileSystem, base: finder)
+        let defaultExecutor = UninstallExecutor(
+            fileSystem: fileSystem,
+            workspace: workspace,
+            finder: clearing,
+            resolver: UninstallTargetResolver(fileSystem: fileSystem, codeIdentity: identity, ownBundleID: nil),
+            library: UserLibrary(home: fileSystem.homeDirectoryForCurrentUser),
+            quitTimeout: Fixture.quitTimeout,
+            quitPollInterval: Fixture.pollInterval
+        )
+
+        let results = await run(defaultExecutor, items: [item(Fixture.cachePath)])
+
+        XCTAssertEqual(results.map(\.outcome), [.moved(to: nil), .moved(to: Fixture.trashedURL)])
+        XCTAssertEqual(finder.moveToTrashCalls.map(\.url.path), [Fixture.appPath])
+    }
+
+    func testPreFinderRefusesWhenAppBecomesSymlink() async throws {
+        fileSystem.trashItemResults[Fixture.appPath] = .failure(permissionError())
+        let fs = try XCTUnwrap(fileSystem)
+        fileSystem.onTrashItem = { _ in fs.symbolicLinks.insert(Fixture.appPath) }
+
+        let results = await run(executor(finderHandOffEnabled: true), items: [item(Fixture.cachePath)])
+
+        XCTAssertEqual(reasons(results), [.becameSymlink, .appDidNotMove])
+        XCTAssertTrue(finder.moveToTrashCalls.isEmpty)
+    }
+
+    func testPreFinderRefusesWhenAncestorFolderBecomesSymlink() async throws {
+        let nestedPath = "/Applications/Sub/Sample.app"
+        fileSystem.addFile(at: nestedPath, isDirectory: true)
+        let info: [String: Any] = [Fixture.plistKey: Fixture.bundleID]
+        let data = try? PropertyListSerialization.data(fromPropertyList: info, format: .xml, options: 0)
+        fileSystem.addFile(at: nestedPath + Fixture.infoSuffix, contents: data)
+        identity.setIdentifier(Fixture.bundleID, forBundleAt: URL(fileURLWithPath: nestedPath))
+        fileSystem.trashItemResults[nestedPath] = .failure(permissionError())
+        let fs = try XCTUnwrap(fileSystem)
+        fileSystem.onTrashItem = { _ in fs.symbolicLinks.insert("/Applications/Sub") }
+        let nestedTarget = UninstallTarget(
+            bundleURL: URL(fileURLWithPath: nestedPath),
+            displayName: "Sample",
+            bundleID: Fixture.bundleID,
+            identityConfirmed: true,
+            needsFinder: true
+        )
+
+        let results = await run(executor(finderHandOffEnabled: true), target: nestedTarget, items: [item(Fixture.cachePath)])
+
+        XCTAssertEqual(reasons(results), [.becameSymlink, .appDidNotMove])
+        XCTAssertTrue(finder.moveToTrashCalls.isEmpty)
+    }
+
+    func testPreFinderRefusesWhenPathRedirectsElsewhere() async throws {
+        fileSystem.trashItemResults[Fixture.appPath] = .failure(permissionError())
+        let fs = try XCTUnwrap(fileSystem)
+        fileSystem.onTrashItem = { _ in
+            fs.resolvedPaths[Fixture.appFolder] = URL(fileURLWithPath: "/Volumes/Elsewhere")
+        }
+
+        let results = await run(executor(finderHandOffEnabled: true), items: [item(Fixture.cachePath)])
+
+        XCTAssertEqual(reasons(results), [.becameSymlink, .appDidNotMove])
+        XCTAssertTrue(finder.moveToTrashCalls.isEmpty)
+    }
+
+    func testPreFinderRefusesWhenBundleOrSignatureChanges() async throws {
+        fileSystem.trashItemResults[Fixture.appPath] = .failure(permissionError())
+        let id = try XCTUnwrap(identity)
+        let url = appURL
+        fileSystem.onTrashItem = { _ in id.setIdentifier("com.example.forged", forBundleAt: url) }
+
+        let results = await run(executor(finderHandOffEnabled: true), items: [item(Fixture.cachePath)])
+
+        XCTAssertEqual(reasons(results), [.targetChanged, .appDidNotMove])
+        XCTAssertTrue(finder.moveToTrashCalls.isEmpty)
+    }
+
+    func testPreFinderRefusesWhenAppVanishes() async throws {
+        fileSystem.trashItemResults[Fixture.appPath] = .failure(permissionError())
+        let fs = try XCTUnwrap(fileSystem)
+        fileSystem.onTrashItem = { _ in fs.existingFiles[Fixture.appPath] = nil }
+
+        let results = await run(executor(finderHandOffEnabled: true), items: [item(Fixture.cachePath)])
+
+        XCTAssertEqual(reasons(results), [.missing, .appDidNotMove])
+        XCTAssertTrue(finder.moveToTrashCalls.isEmpty)
+    }
+
     // MARK: - App failures
 
     func testAppThatVanishesBeforeTheMoveIsReportedMissing() async {
@@ -439,6 +544,27 @@ final class UninstallExecutorTests: XCTestCase {
         XCTAssertTrue(fileSystem.removeItemCalls.isEmpty)
         XCTAssertTrue(fileSystem.moveItemCalls.isEmpty)
         XCTAssertTrue(fileSystem.copyItemCalls.isEmpty)
+    }
+}
+
+/// A Finder that clears the file entry but leaves a dangling symlink at the path, proving the
+/// post-Finder existence check catches links as well as regular entries.
+private final class DanglingSymlinkFinder: FinderTrashProtocol {
+    private let fileSystem: MockFileSystem
+    private let base: MockFinderTrash
+
+    init(fileSystem: MockFileSystem, base: MockFinderTrash) {
+        self.fileSystem = fileSystem
+        self.base = base
+    }
+
+    func moveToTrash(_ url: URL, timeout: Duration) async -> FinderTrashOutcome {
+        let outcome = await base.moveToTrash(url, timeout: timeout)
+        if outcome == .moved {
+            fileSystem.existingFiles[url.path] = nil
+            fileSystem.symbolicLinks.insert(url.path)
+        }
+        return outcome
     }
 }
 

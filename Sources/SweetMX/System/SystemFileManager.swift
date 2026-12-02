@@ -101,7 +101,9 @@ public final nonisolated class SystemFileManager: FileSystemProtocol, @unchecked
     }
 
     public func isSymbolicLink(at url: URL) -> Bool {
-        (try? url.resourceValues(forKeys: [.isSymbolicLinkKey]))?.isSymbolicLink == true
+        // Fresh non-directory URL avoids cached resource values and trailing slashes that follow links.
+        let fresh = URL(fileURLWithPath: url.path, isDirectory: false)
+        return (try? fresh.resourceValues(forKeys: [.isSymbolicLinkKey]))?.isSymbolicLink == true
     }
 
     public func resolvingSymlinks(_ url: URL) -> URL {
@@ -120,7 +122,7 @@ public final nonisolated class SystemFileManager: FileSystemProtocol, @unchecked
         return firstID.isEqual(secondID)
     }
 
-    private static func isLocalAbsoluteFileURL(_ url: URL) -> Bool {
+    static func isLocalAbsoluteFileURL(_ url: URL) -> Bool {
         guard url.isFileURL, url.path.hasPrefix(rootPathPrefix) else { return false }
         guard let host = url.host(percentEncoded: false), !host.isEmpty else { return true }
         return host.lowercased() == localHostName

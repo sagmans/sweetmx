@@ -140,8 +140,13 @@ final class UninstallExecutor {
     /// main actor because it reads the bundle and checks its signature.
     private func targetStillMatches(_ target: UninstallTarget) async -> Bool {
         let resolver = resolver
-        let path = target.bundleURL.path
-        let result = await Task.detached { resolver.resolve(bundlePath: path) }.value
+        return await Task.detached { Self.resolvedTargetMatches(target, using: resolver) }.value
+    }
+
+    private nonisolated static func resolvedTargetMatches(
+        _ target: UninstallTarget, using resolver: UninstallTargetResolver
+    ) -> Bool {
+        let result = resolver.resolve(bundlePath: target.bundleURL.path)
         guard case let .success(current) = result, current.bundleID == target.bundleID else { return false }
         return !(target.identityConfirmed && !current.identityConfirmed)
     }
@@ -151,16 +156,27 @@ final class UninstallExecutor {
         let url = target.bundleURL
         let outcome = await Task.detached { Self.trashApp(url, using: fileSystem) }.value
         guard finderHandOffEnabled, outcome == .notMoved(.permissionDenied) else { return outcome }
-        return await moveThroughFinder(url)
+        return await moveThroughFinder(target)
     }
 
-    /// Finder shows the administrator prompt, so SweetMX never handles a password. The app must really
-    /// be gone afterwards: a "moved" answer alone is not trusted with the person's data.
-    private func moveThroughFinder(_ url: URL) async -> UninstallItemResult.Outcome {
+    /// Finder shows the administrator prompt, so SweetMX never handles a password. Because Finder
+    /// follows symlinks in the path, every component and the resolved bundle identity are checked
+    /// again right before the request, and the app must really be gone afterwards: a "moved" answer
+    /// alone is not trusted with the person's data.
+    private func moveThroughFinder(_ target: UninstallTarget) async -> UninstallItemResult.Outcome {
+        let fileSystem = fileSystem
+        let resolver = resolver
+        let url = target.bundleURL
+        if let reason = await Task.detached(operation: {
+            Self.verifyAppForFinder(target, resolver: resolver, fileSystem: fileSystem)
+        }).value {
+            return .notMoved(reason)
+        }
         switch await finder.moveToTrash(url, timeout: UninstallPolicy.finderTrashTimeout) {
         case .moved:
-            let fileSystem = fileSystem
-            let stillThere = await Task.detached { fileSystem.fileExists(atPath: url.path) }.value
+            let stillThere = await Task.detached {
+                fileSystem.fileExists(atPath: url.path) || fileSystem.isSymbolicLink(at: url)
+            }.value
             if stillThere {
                 return .notMoved(.other(domain: Self.stillPresentDomain, code: Self.stillPresentCode))
             }
@@ -174,6 +190,20 @@ final class UninstallExecutor {
         case let .failed(code):
             return .notMoved(.other(domain: Self.finderErrorDomain, code: code))
         }
+    }
+
+    /// Runs the pre-Finder link and identity checks in one off-main-actor pass so links are rejected
+    /// before reading the bundle and again immediately after signature validation.
+    private nonisolated static func verifyAppForFinder(
+        _ target: UninstallTarget, resolver: UninstallTargetResolver, fileSystem: FileSystemProtocol
+    ) -> UninstallItemResult.Reason? {
+        if let reason = verifyAppPath(target.bundleURL, using: fileSystem) {
+            return reason
+        }
+        guard resolvedTargetMatches(target, using: resolver) else {
+            return .targetChanged
+        }
+        return verifyAppPath(target.bundleURL, using: fileSystem)
     }
 
     private func moveRelated(_ item: RelatedItem) async -> UninstallItemResult.Outcome {
@@ -213,10 +243,36 @@ final class UninstallExecutor {
         return trash(url, using: fileSystem)
     }
 
-    /// A link at the app's path could point the move at something else, so it is refused right before the move.
+    /// A link anywhere along the app's path could point the move at something else, so the app and
+    /// every ancestor folder are checked right before the move.
     private nonisolated static func trashApp(_ url: URL, using fileSystem: FileSystemProtocol) -> UninstallItemResult.Outcome {
-        guard !fileSystem.isSymbolicLink(at: url) else { return .notMoved(.targetChanged) }
+        if let reason = verifyAppPath(url, using: fileSystem) {
+            return .notMoved(reason)
+        }
         return trash(url, using: fileSystem)
+    }
+
+    /// Fails closed if the app path is not a standardized local file URL, if the app or any folder
+    /// above it is a symbolic link, if resolving links redirects elsewhere, or if the app is gone.
+    private nonisolated static func verifyAppPath(
+        _ url: URL, using fileSystem: FileSystemProtocol
+    ) -> UninstallItemResult.Reason? {
+        guard SystemFileManager.isLocalAbsoluteFileURL(url), url.path == url.standardizedFileURL.path else {
+            return .targetChanged
+        }
+        if UninstallTargetResolver.hasSymbolicLinkComponent(at: url, using: fileSystem) {
+            return .becameSymlink
+        }
+        let resolvedPath = fileSystem.resolvingSymlinks(url).standardizedFileURL.path
+        // Case- and canonical-Unicode-insensitive comparison matches APFS spelling normalization
+        // while rejecting any symlink redirection to a different path.
+        guard resolvedPath.compare(url.path, options: [.caseInsensitive]) == .orderedSame else {
+            return .becameSymlink
+        }
+        guard fileSystem.fileExists(atPath: url.path) else {
+            return .missing
+        }
+        return nil
     }
 
     /// The single removal call of the flow. It is a Trash move, so nothing is deleted for good.
