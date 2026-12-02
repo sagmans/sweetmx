@@ -1,8 +1,9 @@
-// Startup and deferred crash rescue built atop `CrashRescueStore` and `StrandedWindows`.
+// Startup and deferred crash rescue built atop `CrashRescueStore`, `CrashRescue`, and
+// `StrandedWindows`.
 //
 // Separated from `CrashRescueStore` so low-level POSIX snapshot persistence stays decoupled from
-// WindowServer ownership checks and Accessibility restoration. Runs before `CrashRescue` enables
-// live mirroring so an empty initial state can never unlink an unread `wm-rescue.json`.
+// WindowServer ownership checks and Accessibility restoration. All disk mutations route through
+// `CrashRescue`, and both launch-time and later deferred retries run through one unified pipeline.
 
 import Dispatch
 import Foundation
@@ -19,6 +20,23 @@ enum LaunchRescue {
         let isTrusted: @Sendable () -> Bool
         let queue: DispatchQueue
         let logger: Logger
+
+        init(
+            rescueFileURL: URL,
+            isTrusted: @escaping @Sendable () -> Bool,
+            queue: DispatchQueue,
+            logger: Logger
+        ) {
+            self.rescueFileURL = rescueFileURL
+            self.isTrusted = isTrusted
+            self.queue = queue
+            self.logger = logger
+        }
+
+        init?(configuration: WindowEngine.Configuration, queue: DispatchQueue, logger: Logger) {
+            guard let rescueFileURL = configuration.rescueFileURL else { return nil }
+            self.init(rescueFileURL: rescueFileURL, isTrusted: configuration.isTrusted, queue: queue, logger: logger)
+        }
     }
 
     private enum Retry {
@@ -26,112 +44,144 @@ enum LaunchRescue {
         static let limit = 120
     }
 
-    /// Prevents overlapping deferred retry timers if multiple events trigger rescue.
-    private static let isRetrying = Atomic<Bool>(false)
+    private struct RetryState {
+        var isRetrying = false
+        var lastDisplay: Display?
+    }
 
-    /// Reads `context.rescueFileURL` before `CrashRescue` begins mirroring, restores every live
-    /// accessible hidden window onto a connected visible display, retains deferred / stalled /
-    /// off-Space records in `CrashRescue`'s deferred slot, and queues failed AX moves in
-    /// `StrandedWindows`.
+    /// Serialized solely to satisfy Swift 6 strict concurrency; all mutations run on `queue`.
+    private static let retryState = Mutex(RetryState())
+
+    /// Reads `context.rescueFileURL` once before `CrashRescue` enables live mirroring, seeds
+    /// `CrashRescue`, and runs the unified deferred-rescue pipeline.
     static func restoreOnLaunch(context: Context, display: Display?) {
         switch CrashRescueStore.load(from: context.rescueFileURL) {
         case .missing:
-            CrashRescue.initializeDisk(fileURL: context.rescueFileURL, deferred: [], alreadyPersisted: [])
+            CrashRescue.seedScanned(fileURL: context.rescueFileURL, deferred: [], alreadyPersisted: [])
         case .unsafe:
-            // Refuse to read, modify, or unlink an unsafe directory or file.
             context.logger.error("Refused unsafe window rescue snapshot: operation=startup-rescue")
-            CrashRescue.initializeDisk(fileURL: context.rescueFileURL, deferred: [], alreadyPersisted: nil)
+            CrashRescue.markUnsafe(fileURL: context.rescueFileURL)
         case .corrupt:
             context.logger.error("Discarding corrupt window rescue snapshot: operation=startup-rescue")
-            _ = CrashRescueStore.remove(at: context.rescueFileURL)
-            CrashRescue.initializeDisk(fileURL: context.rescueFileURL, deferred: [], alreadyPersisted: [])
-        case let .valid(records):
-            restoreLoaded(records, context: context, display: display)
+            CrashRescue.discardOwnedSnapshot(fileURL: context.rescueFileURL)
+        case let .valid(records, bootTime):
+            if let bootTime, let current = CrashRescueStore.currentBootTime(), bootTime != current {
+                context.logger.info("Discarding pre-reboot window rescue snapshot: operation=startup-rescue")
+                CrashRescue.discardOwnedSnapshot(fileURL: context.rescueFileURL)
+                return
+            }
+            // Leaving `alreadyPersisted` nil when `records` is empty ensures an empty valid file on
+            // disk is cleaned up on sync rather than left behind.
+            CrashRescue.seedScanned(
+                fileURL: context.rescueFileURL,
+                deferred: records,
+                alreadyPersisted: records.isEmpty ? nil : records
+            )
+            rescueDeferred(context: context, display: display, isInitial: true)
         }
     }
 
     /// Retries any unresolved startup rescue records once Accessibility trust, a connected display,
-    /// an unresponsive app, or another macOS Space becomes reachable. If launch ran before a display
-    /// existed (e.g. clamshell closed), loads `context.rescueFileURL` on demand first.
+    /// an unresponsive app, or another macOS Space becomes reachable.
     static func retryDeferred(context: Context, display: Display) {
         if !CrashRescue.hasScanned(fileURL: context.rescueFileURL) {
             restoreOnLaunch(context: context, display: display)
             return
         }
+        rescueDeferred(context: context, display: display, isInitial: false)
+    }
+
+    /// Unified rescue pipeline shared by `restoreOnLaunch` and `retryDeferred`. Prunes dead
+    /// windows, defers safely when permission or display is absent, restores live accessible
+    /// windows, commits `stranded` + `deferred` in a single disk sync, and keeps periodic retry
+    /// running whenever deferred records remain.
+    private static func rescueDeferred(context: Context, display: Display?, isInitial: Bool) {
+        if let display {
+            retryState.withLock { $0.lastDisplay = display }
+        }
         let deferred = CrashRescue.deferredRecords()
-        guard !deferred.isEmpty else { return }
+        guard !deferred.isEmpty else {
+            if isInitial {
+                CrashRescue.setDeferred([])
+            }
+            return
+        }
         let liveRecords = deferred.filter { WindowServer.ownerPID(of: $0.id) == $0.processID }
         guard !liveRecords.isEmpty else {
             CrashRescue.setDeferred([])
             return
         }
-        guard context.isTrusted() else {
-            CrashRescue.setDeferred(liveRecords)
-            return
-        }
-        Accessibility.limitMessageTime()
-        let lookup = lookupAccessibleWindows(for: liveRecords)
-        let unrestored = StrandedWindows.restore(lookup.entries, clampTo: display)
-        StrandedWindows.add(unrestored, display: display, retryOn: context.queue)
-        CrashRescue.setDeferred(lookup.pendingRecords)
-        let remaining = lookup.pendingRecords.count + unrestored.count
-        let restored = liveRecords.count - remaining
-        if restored > 0 {
-            context.logger.info("Deferred window rescue progress: restored=\(restored, privacy: .public) remaining=\(remaining, privacy: .public)")
-        }
-    }
-
-    private static func restoreLoaded(
-        _ records: [RescueSnapshot.WindowRecord],
-        context: Context,
-        display: Display?
-    ) {
-        let liveRecords = records.filter { WindowServer.ownerPID(of: $0.id) == $0.processID }
-        guard !liveRecords.isEmpty else {
-            CrashRescue.initializeDisk(fileURL: context.rescueFileURL, deferred: [], alreadyPersisted: records)
-            CrashRescue.syncDiskNow()
-            return
-        }
         guard let display, context.isTrusted() else {
-            let cause = display == nil ? "no-display" : "permission-missing"
-            context.logger.notice("Deferred startup window rescue: cause=\(cause, privacy: .public) windows=\(liveRecords.count, privacy: .public)")
-            CrashRescue.initializeDisk(fileURL: context.rescueFileURL, deferred: liveRecords, alreadyPersisted: records)
-            CrashRescue.syncDiskNow()
+            if isInitial {
+                let cause = display == nil ? "no-display" : "permission-missing"
+                context.logger.notice("Deferred startup window rescue: cause=\(cause, privacy: .public) windows=\(liveRecords.count, privacy: .public)")
+            }
+            CrashRescue.setDeferred(liveRecords)
+            startDeferredRetryIfNeeded(context: context)
             return
         }
         Accessibility.limitMessageTime()
 
         let lookup = lookupAccessibleWindows(for: liveRecords)
         let unrestored = StrandedWindows.restore(lookup.entries, clampTo: display)
-        // Seed `CrashRescue` before `StrandedWindows.add` so `publish()` merges `pendingRecords`
-        // and `unrestored` atomically into one on-disk snapshot instead of dropping either set.
-        CrashRescue.initializeDisk(fileURL: context.rescueFileURL, deferred: lookup.pendingRecords, alreadyPersisted: records)
-        StrandedWindows.updateDisplay(display)
-        StrandedWindows.add(unrestored, display: display, retryOn: context.queue)
-        CrashRescue.syncDiskNow()
-        if !lookup.pendingRecords.isEmpty, isRetrying.compareExchange(expected: false, desired: true, ordering: .acquiringAndReleasing).exchanged {
-            scheduleDeferredRetry(context: context, fallbackDisplay: display, attempt: 1)
+        StrandedWindows.recordRescue(
+            unrestored: unrestored,
+            deferred: lookup.pendingRecords,
+            display: display,
+            retryOn: context.queue
+        )
+        if !lookup.pendingRecords.isEmpty {
+            startDeferredRetryIfNeeded(context: context)
         }
 
         let remainingCount = lookup.pendingRecords.count + unrestored.count
         let restoredCount = liveRecords.count - remainingCount
-        context.logger.info("Startup window rescue completed: restored=\(restoredCount, privacy: .public) remaining=\(remainingCount, privacy: .public)")
+        if isInitial || restoredCount > 0 {
+            context.logger.info("Window rescue progress: restored=\(restoredCount, privacy: .public) remaining=\(remainingCount, privacy: .public)")
+        }
     }
 
-    private static func scheduleDeferredRetry(context: Context, fallbackDisplay: Display, attempt: Int) {
+    private static func startDeferredRetryIfNeeded(context: Context) {
+        let shouldStart = retryState.withLock { state -> Bool in
+            guard !state.isRetrying else { return false }
+            state.isRetrying = true
+            return true
+        }
+        guard shouldStart else { return }
+        scheduleDeferredRetry(context: context, attempt: 1)
+    }
+
+    private static func scheduleDeferredRetry(context: Context, attempt: Int) {
         context.queue.asyncAfter(deadline: .now() + Retry.delay) {
             guard !CrashRescue.deferredRecords().isEmpty else {
-                isRetrying.store(false, ordering: .releasing)
+                retryState.withLock { $0.isRetrying = false }
                 return
             }
-            let display = StrandedWindows.currentDisplay ?? fallbackDisplay
-            retryDeferred(context: context, display: display)
-            guard !CrashRescue.deferredRecords().isEmpty, attempt < Retry.limit else {
-                isRetrying.store(false, ordering: .releasing)
+            if let display = retryState.withLock(\.lastDisplay) {
+                rescueDeferred(context: context, display: display, isInitial: false)
+                continueDeferredRetry(context: context, attempt: attempt)
                 return
             }
-            scheduleDeferredRetry(context: context, fallbackDisplay: display, attempt: attempt + 1)
+            // Launched with no display (e.g. clamshell closed): hop asynchronously to main without
+            // blocking `context.queue` to check whether a display has appeared.
+            DispatchQueue.main.async {
+                let freshDisplay = MainActor.assumeIsolated { Display.current() }
+                context.queue.async {
+                    if let freshDisplay {
+                        rescueDeferred(context: context, display: freshDisplay, isInitial: false)
+                    }
+                    continueDeferredRetry(context: context, attempt: attempt)
+                }
+            }
         }
+    }
+
+    private static func continueDeferredRetry(context: Context, attempt: Int) {
+        guard !CrashRescue.deferredRecords().isEmpty, attempt < Retry.limit else {
+            retryState.withLock { $0.isRetrying = false }
+            return
+        }
+        scheduleDeferredRetry(context: context, attempt: attempt + 1)
     }
 
     /// Resolves live rescue records to Accessibility elements without pre-clamping `original`, so

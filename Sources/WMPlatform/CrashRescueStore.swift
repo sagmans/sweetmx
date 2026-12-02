@@ -4,6 +4,8 @@
 // - Parent directory created/verified with mode `0700`, owned by `geteuid()`, `O_NOFOLLOW`.
 // - Snapshot file written atomically via temp file (`O_CREAT | O_EXCL | O_NOFOLLOW`, `0600`),
 //   `fsync`, and `renameat` inside the verified directory descriptor.
+// - Snapshots record the macOS boot timestamp (`kern.boottime`) so a pre-reboot file can never
+//   match an unrelated post-reboot `(CGWindowID, pid_t)` pair.
 // - Reads distinguish missing, corrupt, and unsafe (symlink, foreign owner, bad permissions, or
 //   hardlink) states explicitly without relying on stale ambient `errno`.
 
@@ -46,10 +48,13 @@ struct RescueSnapshot: Codable, Equatable, Sendable {
     }
 
     let version: Int
+    /// System boot epoch seconds (`kern.boottime`) when the snapshot was written, guarding against
+    /// post-reboot `(CGWindowID, pid_t)` reuse after a power loss or kernel panic.
+    let bootTime: Int64?
     let windows: [WindowRecord]
 }
 
-/// Low-level POSIX persistence for `wm-rescue.json`. All writes go through `CrashRescue` so one
+/// Low-level POSIX persistence for `wm-rescue.json`. All mutations go through `CrashRescue` so one
 /// owner coordinates active, stranded, and deferred startup records.
 enum CrashRescueStore {
     enum Limit {
@@ -64,7 +69,7 @@ enum CrashRescueStore {
 
     enum LoadOutcome: Equatable {
         case missing
-        case valid([RescueSnapshot.WindowRecord])
+        case valid(windows: [RescueSnapshot.WindowRecord], bootTime: Int64?)
         /// Owned regular file with private permissions whose JSON payload failed schema validation.
         case corrupt
         /// Parent directory or file failed ownership, symlink, hardlink, permission, or size checks.
@@ -77,6 +82,17 @@ enum CrashRescueStore {
         case unsafe
     }
 
+    /// System boot time in whole Unix epoch seconds from `kern.boottime`, or nil on sysctl failure.
+    static func currentBootTime() -> Int64? {
+        var mib: [Int32] = [CTL_KERN, KERN_BOOTTIME]
+        var boot = timeval()
+        var size = MemoryLayout<timeval>.stride
+        guard sysctl(&mib, UInt32(mib.count), &boot, &size, nil, 0) == 0, boot.tv_sec > 0 else {
+            return nil
+        }
+        return Int64(boot.tv_sec)
+    }
+
     /// Writes `records` atomically to `url` with `0700`/`0600` permissions, or deletes `url` when
     /// `records` is empty. Returns true on success.
     @discardableResult
@@ -84,7 +100,9 @@ enum CrashRescueStore {
         if records.isEmpty {
             return remove(at: url)
         }
-        guard let payload = encode(records), payload.count <= Limit.maxBytes,
+        guard records.count <= Limit.maxRecords,
+              let payload = encode(records),
+              payload.count <= Limit.maxBytes,
               case let .opened(dirFD) = openVerifiedDirectory(url.deletingLastPathComponent(), createIfMissing: true)
         else { return false }
         defer { close(dirFD) }
@@ -136,7 +154,7 @@ enum CrashRescueStore {
               snapshot.windows.count <= Limit.maxRecords,
               snapshot.windows.allSatisfy(\.isValid)
         else { return .corrupt }
-        return .valid(snapshot.windows)
+        return .valid(windows: snapshot.windows, bootTime: snapshot.bootTime)
     }
 
     /// Safely unlinks the rescue file inside its verified non-symlink parent directory.
@@ -154,7 +172,11 @@ enum CrashRescueStore {
     }
 
     private static func encode(_ records: [RescueSnapshot.WindowRecord]) -> Data? {
-        let snapshot = RescueSnapshot(version: RescueSnapshot.currentVersion, windows: records)
+        let snapshot = RescueSnapshot(
+            version: RescueSnapshot.currentVersion,
+            bootTime: currentBootTime(),
+            windows: records
+        )
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
         return try? encoder.encode(snapshot)
@@ -218,10 +240,14 @@ enum CrashRescueStore {
             return nil
         }
         let expected = Int(info.st_size)
-        guard let data = try? handle.read(upToCount: expected + 1), data.count == expected else {
+        do {
+            // `FileHandle.read(upToCount:)` returns nil on EOF (including 0-byte files); coalesce
+            // EOF to empty `Data` so truncated 0-byte files classify as `.corrupt`, not `.unsafe`.
+            let data = try handle.read(upToCount: expected + 1) ?? Data()
+            return data.count == expected ? data : nil
+        } catch {
             return nil
         }
-        return data
     }
 
     private static func writeAll(_ data: Data, to fd: Int32) -> Bool {

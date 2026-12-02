@@ -111,7 +111,7 @@ public extension WMState {
     }
 
     private func visibilityViolations(_ presentation: Presentation, allWindows: Set<WindowID>) -> [Violation] {
-        let expectedVisible = Set(orderedDisplays.flatMap { (grid.cells[$0.current] ?? Workspace()).visibleWindows })
+        let expectedVisible = Set(orderedDisplays.flatMap { grid.workspace(at: $0.current).visibleWindows })
         let visible = Set(presentation.frames.map(\.window))
         let hidden = Set(presentation.hidden)
         var found: [Violation] = []

@@ -267,13 +267,7 @@ public final class WindowEngine: @unchecked Sendable {
         Accessibility.limitMessageTime()
         // Rescue any deferred or unscanned crash-rescue records before enabling live mirroring or
         // scanning windows, so previously hidden windows return to their true frames first.
-        if let rescueFileURL = configuration.rescueFileURL {
-            let context = LaunchRescue.Context(
-                rescueFileURL: rescueFileURL,
-                isTrusted: configuration.isTrusted,
-                queue: queue,
-                logger: logger
-            )
+        if let context = LaunchRescue.Context(configuration: configuration, queue: queue, logger: logger) {
             LaunchRescue.retryDeferred(context: context, display: configuration.display)
         }
         CrashRescue.configure(fileURL: configuration.rescueFileURL)

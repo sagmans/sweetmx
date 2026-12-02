@@ -3,14 +3,15 @@ import Foundation
 import Synchronization
 import WMCore
 
-/// Puts hidden windows back when SweetMX dies of a fault, and owns the on-disk mirror
-/// (`CrashRescueStore`) so the next launch restores every hidden or stranded window even after
-/// `SIGKILL`.
+/// Puts hidden windows back when SweetMX dies of a fault, and owns all disk mutations to
+/// `wm-rescue.json` (`CrashRescueStore`) so the next launch restores every hidden or stranded
+/// window even after `SIGKILL`.
 ///
 /// The signal handler is best-effort by nature: it never allocates, never touches disk, has a
 /// 2-second alarm, and never blocks on a held lock. Disk persistence lives under its own Mutex
-/// combining three slots (`hidden`, `stranded`, and unresolved startup `deferred` records) so no
-/// subsystem can wipe another's unrescued windows.
+/// with an explicit target-mode state machine (`.disabled`, `.refusedUnsafe`, `.active`) combining
+/// `hidden`, `stranded`, and `deferred` slots so no subsystem can clobber another or touch an
+/// unsafe path.
 enum CrashRescue {
     /// Distinguishes active tiling hidden windows from stranded retries in both the signal handler
     /// and the disk snapshot.
@@ -33,15 +34,19 @@ enum CrashRescue {
         let origin: AXValue
     }
 
+    /// Explicit persistence target mode so an `.unsafe` path stays strictly untouched across later
+    /// calls instead of being unlinked when an empty snapshot syncs.
+    private enum Target: Equatable {
+        case disabled
+        case refusedUnsafe(URL)
+        case active(url: URL, scanned: Bool, lastPersisted: [RescueSnapshot.WindowRecord]?)
+    }
+
     private struct DiskState {
-        var fileURL: URL?
-        /// Tracks which rescue file path has already completed initial launch scanning so live
-        /// mirroring can never delete an unread file from a prior crash.
-        var scannedFileURL: URL?
+        var target: Target = .disabled
         var hidden: [RescueSnapshot.WindowRecord] = []
         var stranded: [RescueSnapshot.WindowRecord] = []
         var deferred: [RescueSnapshot.WindowRecord] = []
-        var lastPersisted: [RescueSnapshot.WindowRecord]?
     }
 
     /// The faults that end a Swift process: a failed check, a bad access, `abort`.
@@ -57,40 +62,67 @@ enum CrashRescue {
     private static let entries = Mutex<(hidden: [Entry], stranded: [Entry])>(([], []))
     private static let disk = Mutex(DiskState())
 
-    /// Seeds disk state immediately after `LaunchRescue` has read `fileURL`, preserving any
-    /// unresolved `deferred` records and avoiding a blind initial overwrite.
-    static func initializeDisk(
+    /// Seeds disk state immediately after `LaunchRescue` has loaded `fileURL` (`.missing` or
+    /// `.valid`), preserving any initial `deferred` records without touching disk yet.
+    static func seedScanned(
         fileURL: URL,
         deferred: [RescueSnapshot.WindowRecord],
         alreadyPersisted: [RescueSnapshot.WindowRecord]?
     ) {
         disk.withLock { state in
-            state.fileURL = fileURL
-            state.scannedFileURL = fileURL
+            state.target = .active(url: fileURL, scanned: true, lastPersisted: alreadyPersisted)
             state.deferred = deferred
-            state.lastPersisted = alreadyPersisted
+        }
+    }
+
+    /// Marks `fileURL` as unsafe after ownership, symlink, or permission verification failed,
+    /// blocking all subsequent reads, writes, and unlinks for that URL in this process.
+    static func markUnsafe(fileURL: URL) {
+        disk.withLock { state in
+            state.target = .refusedUnsafe(fileURL)
+            state.deferred = []
+        }
+    }
+
+    /// Removes a corrupt or pre-reboot owned `0600` snapshot through the single disk owner and
+    /// marks `fileURL` scanned.
+    static func discardOwnedSnapshot(fileURL: URL) {
+        syncDisk { state in
+            state.target = .active(url: fileURL, scanned: true, lastPersisted: nil)
+            state.deferred = []
         }
     }
 
     /// Configures the on-disk rescue file path for an active tiling run (`nil` disables disk
-    /// mirroring, e.g. in isolated benchmarks). Preserves existing `deferred` records when `fileURL`
-    /// already matched launch rescue.
+    /// mirroring, e.g. in isolated benchmarks). Preserves `.refusedUnsafe(url)` and already-scanned
+    /// `deferred` state for the same URL.
     static func configure(fileURL: URL?) {
         disk.withLock { state in
-            guard state.fileURL != fileURL else { return }
-            state.fileURL = fileURL
-            if fileURL == nil {
-                state.lastPersisted = nil
-            } else if state.scannedFileURL != fileURL {
+            guard let fileURL else {
+                state.target = .disabled
+                return
+            }
+            switch state.target {
+            case let .refusedUnsafe(refused) where refused == fileURL:
+                return
+            case let .active(url, _, _) where url == fileURL:
+                return
+            default:
+                state.target = .active(url: fileURL, scanned: false, lastPersisted: nil)
                 state.deferred = []
-                state.lastPersisted = nil
             }
         }
     }
 
-    /// True when `LaunchRescue` has already read `fileURL` in this process.
+    /// True when `LaunchRescue` has already scanned (or refused as unsafe) `fileURL`.
     static func hasScanned(fileURL: URL) -> Bool {
-        disk.withLock { $0.scannedFileURL == fileURL }
+        disk.withLock { state in
+            switch state.target {
+            case let .refusedUnsafe(url): url == fileURL
+            case let .active(url, scanned, _): url == fileURL && scanned
+            case .disabled: false
+            }
+        }
     }
 
     /// Current startup rescue records awaiting permission, a display, an app, or a Space switch.
@@ -101,6 +133,22 @@ enum CrashRescue {
     /// Replaces unresolved startup rescue records and syncs the merged snapshot to disk.
     static func setDeferred(_ records: [RescueSnapshot.WindowRecord]) {
         syncDisk { $0.deferred = records }
+    }
+
+    /// Atomically updates both `stranded` (for signal rescue and disk) and `deferred` in a single
+    /// disk write so launch rescue never produces an intermediate stale-deferred snapshot.
+    static func commitRescue(
+        stranded: [WindowRecord],
+        deferred: [RescueSnapshot.WindowRecord],
+        clampTo display: Display?
+    ) {
+        let signalEntries = makeSignalEntries(stranded, clampTo: display)
+        entries.withLock { $0.stranded = signalEntries }
+        let strandedSnapshots = snapshotRecords(stranded)
+        syncDisk { state in
+            state.stranded = strandedSnapshots
+            state.deferred = deferred
+        }
     }
 
     /// Transfers a deferred record's pre-tiling frame to an active tiling run that discovered the
@@ -117,30 +165,20 @@ enum CrashRescue {
     /// Records the hidden or stranded windows for both the crash signal handler and the on-disk
     /// snapshot.
     static func remember(_ windows: [WindowRecord], slot: Slot, clampTo display: Display? = nil) {
-        let signalEntries = windows.compactMap { record -> Entry? in
-            let target = display?.clampToVisible(record.original) ?? record.original
-            return entry(record.window, target.origin)
-        }
+        let signalEntries = makeSignalEntries(windows, clampTo: display)
         entries.withLock { store in
             switch slot {
             case .hidden: store.hidden = signalEntries
             case .stranded: store.stranded = signalEntries
             }
         }
-        let snapshotRecords = windows.map {
-            RescueSnapshot.WindowRecord(windowID: $0.window.id, processID: $0.processID, frame: $0.original)
-        }
+        let snapshots = snapshotRecords(windows)
         syncDisk { state in
             switch slot {
-            case .hidden: state.hidden = snapshotRecords
-            case .stranded: state.stranded = snapshotRecords
+            case .hidden: state.hidden = snapshots
+            case .stranded: state.stranded = snapshots
             }
         }
-    }
-
-    /// Synchronizes any pending difference between in-memory slots and disk immediately.
-    static func syncDiskNow() {
-        syncDisk { _ in }
     }
 
     /// Forces the current hidden/stranded/deferred snapshot to disk (for example right before sleep).
@@ -148,20 +186,35 @@ enum CrashRescue {
         syncDisk(force: true) { _ in }
     }
 
+    private static func makeSignalEntries(_ windows: [WindowRecord], clampTo display: Display?) -> [Entry] {
+        windows.compactMap { record -> Entry? in
+            let target = display?.clampToVisible(record.original) ?? record.original
+            return entry(record.window, target.origin)
+        }
+    }
+
+    private static func snapshotRecords(_ windows: [WindowRecord]) -> [RescueSnapshot.WindowRecord] {
+        windows.map {
+            RescueSnapshot.WindowRecord(windowID: $0.window.id, processID: $0.processID, frame: $0.original)
+        }
+    }
+
     private static func syncDisk(force: Bool = false, _ update: (inout DiskState) -> Void) {
         let work: (url: URL, records: [RescueSnapshot.WindowRecord])? = disk.withLock { state in
             update(&state)
-            guard let url = state.fileURL else { return nil }
+            guard case let .active(url, _, lastPersisted) = state.target else { return nil }
             let merged = combinedRecords(state)
-            guard force || merged != state.lastPersisted else { return nil }
+            guard force || merged != lastPersisted else { return nil }
             return (url, merged)
         }
         guard let work else { return }
         if CrashRescueStore.save(work.records, to: work.url) {
             disk.withLock { state in
-                if state.fileURL == work.url, combinedRecords(state) == work.records {
-                    state.lastPersisted = work.records
-                }
+                guard case let .active(url, scanned, _) = state.target,
+                      url == work.url,
+                      combinedRecords(state) == work.records
+                else { return }
+                state.target = .active(url: url, scanned: scanned, lastPersisted: work.records)
             }
         }
     }

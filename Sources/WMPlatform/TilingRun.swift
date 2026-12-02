@@ -190,6 +190,7 @@ final class TilingRun: @unchecked Sendable {
     /// until its app answers again.
     func end() -> [StrandedWindows.Entry] {
         phase = .stopped
+        clearPendingNotifications()
         for watched in applications.values {
             watched.observer?.invalidate()
             watched.exit.cancel()

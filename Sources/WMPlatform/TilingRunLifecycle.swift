@@ -51,12 +51,21 @@ extension TilingRun {
         applications[processID]?.observer = observer
     }
 
+    /// Clears every debounced per-app reconcile and geometry-settle flag whenever tiling pauses
+    /// or stops so no timer fired outside `.active` can ever leave a PID permanently locked out.
+    func clearPendingNotifications() {
+        pendingReconcile.removeAll()
+        pendingSettle.removeAll()
+    }
+
     /// The app is gone: its windows leave the layout and the others take the room. While sleeping
     /// or wake-settling, updates model state and crash rescue without emitting Accessibility calls.
     func detach(_ processID: pid_t) {
         guard !phase.isStopped, let watched = applications.removeValue(forKey: processID) else { return }
         watched.observer?.invalidate()
         watched.exit.cancel()
+        pendingReconcile.removeValue(forKey: processID)
+        pendingSettle.remove(processID)
         focusTracker.forget(processID: processID)
         let inputs = windows(of: processID).compactMap(drop)
         if phase.isActive {
@@ -78,7 +87,9 @@ extension TilingRun {
             pendingReconcile[processID] = (pendingReconcile[processID] ?? false) || change == .focus
             guard !alreadyScheduled else { return }
             later(.now() + Timing.reconcileDelay) { run in
-                guard run.phase.isActive, let sawFocus = run.pendingReconcile.removeValue(forKey: processID) else { return }
+                // Always consume the scheduled flag before checking `phase.isActive` so a timer
+                // firing during sleep/wake can never leave `processID` wedged.
+                guard let sawFocus = run.pendingReconcile.removeValue(forKey: processID), run.phase.isActive else { return }
                 run.reconcile([processID], trigger: sawFocus ? .explicit(processID) : .passive)
             }
         case .geometry:
@@ -168,8 +179,7 @@ extension TilingRun {
             return
         }
         phase = .sleeping(pendingDisplay: phase.pendingDisplay)
-        pendingReconcile.removeAll()
-        pendingSettle.removeAll()
+        clearPendingNotifications()
         CrashRescue.flushToDisk()
         logger.info("Window tiling paused for sleep: operation=sleep windows=\(self.tracked.count, privacy: .public)")
     }
@@ -183,6 +193,7 @@ extension TilingRun {
         nextWakeGeneration &+= 1
         let generation = nextWakeGeneration
         phase = .waking(generation: generation, pendingDisplay: latestDisplay)
+        clearPendingNotifications()
         later(.now() + Timing.wakeSettleDelay) { run in
             run.completeWake(generation: generation)
         }
@@ -191,16 +202,21 @@ extension TilingRun {
     private func completeWake(generation: UInt64) {
         guard case let .waking(currentGeneration, pendingDisplay) = phase, currentGeneration == generation else { return }
         phase = .active
+        clearPendingNotifications()
         reattachObserversAfterWake()
+        var wakeInputs: [Input] = []
         if let display = pendingDisplay, display != configuration.display {
             configuration.display = display
             StrandedWindows.updateDisplay(display)
-            step([.event(.displaysChanged(display.screens))], raise: false)
+            wakeInputs.append(.event(.displaysChanged(display.screens)))
+        }
+        if configuration.gaps != state.gaps {
+            wakeInputs.append(.event(.gapsChanged(configuration.gaps)))
+        }
+        if !wakeInputs.isEmpty {
+            step(wakeInputs, raise: false)
         }
         retryDeferredRescue()
-        if configuration.gaps != state.gaps {
-            step([.event(.gapsChanged(configuration.gaps))], raise: false)
-        }
         reconcile(applications.keys.sorted())
         replace(managedWindowIDs)
         logger.info("Window tiling resumed after wake: operation=wake displays=\(self.configuration.display.monitors.count, privacy: .public) windows=\(self.tracked.count, privacy: .public)")
@@ -261,13 +277,7 @@ extension TilingRun {
     }
 
     private func retryDeferredRescue() {
-        guard let rescueFileURL = configuration.rescueFileURL else { return }
-        let context = LaunchRescue.Context(
-            rescueFileURL: rescueFileURL,
-            isTrusted: configuration.isTrusted,
-            queue: queue,
-            logger: logger
-        )
+        guard let context = LaunchRescue.Context(configuration: configuration, queue: queue, logger: logger) else { return }
         LaunchRescue.retryDeferred(context: context, display: configuration.display)
     }
 

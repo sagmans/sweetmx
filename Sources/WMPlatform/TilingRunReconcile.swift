@@ -136,17 +136,12 @@ extension TilingRun {
         found: inout [(window: AccessibleWindow, processID: pid_t, frame: Rect)]
     ) {
         if let known = tracked[window.id] {
-            if known.placement == .fullScreen {
-                tracked[window.id]?.knownSize = nil
-                tracked[window.id]?.placement = .tiled(settled: nil)
-                if state.isFullScreen(window.id) {
-                    inputs.append(.event(.exitedFullScreen(window.id)))
-                } else {
-                    inputs.append(creationInput(for: window.id, processID: processID, frame: nil, initialDiscovery: false))
-                }
-            } else if known.placement == .floating {
-                tracked[window.id]?.knownSize = nil
-                tracked[window.id]?.placement = .tiled(settled: nil)
+            guard !known.placement.isManagedInTree else { return }
+            tracked[window.id]?.knownSize = nil
+            tracked[window.id]?.placement = .tiled(settled: nil)
+            if known.placement == .fullScreen, state.isFullScreen(window.id) {
+                inputs.append(.event(.exitedFullScreen(window.id)))
+            } else {
                 inputs.append(creationInput(for: window.id, processID: processID, frame: nil, initialDiscovery: false))
             }
         } else if let frame = attempt(processID, { () throws(AccessibilityFailure) in try window.frame() }) {
@@ -225,7 +220,11 @@ extension TilingRun {
 
     func settleLater(_ processID: pid_t) {
         later(.now() + Timing.settleDelay) { run in
-            guard run.phase.isActive, run.pendingSettle.contains(processID) else { return }
+            guard run.pendingSettle.contains(processID) else { return }
+            guard run.phase.isActive else {
+                run.pendingSettle.remove(processID)
+                return
+            }
             guard !WindowServer.isDragging else {
                 run.settleLater(processID)
                 return

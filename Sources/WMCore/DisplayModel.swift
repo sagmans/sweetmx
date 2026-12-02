@@ -103,10 +103,6 @@ struct DisplayTopology: Equatable, Sendable {
         remembered = []
     }
 
-    var count: Int {
-        entries.count
-    }
-
     /// Connected displays sorted by identifier for deterministic layout, reporting, and checking.
     var ordered: [DisplayState] {
         entries.keys.sorted().compactMap { id in
