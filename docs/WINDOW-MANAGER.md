@@ -154,8 +154,8 @@ letter workspaces on row `1`).
 
 ### `[bindings]`
 
-Maps normalized key combinations to actions. Each key combination binds to at
-most one action.
+Maps normalized key combinations and trackpad gestures to actions. Each key
+combination or gesture binds to at most one action.
 
 ```toml
 [bindings]
@@ -164,11 +164,14 @@ most one action.
 "cmd+1" = "goto 1"
 "opt+w" = "goto W"
 "ctrl+opt+r" = "reload config"
+"swipe-left-4" = "grid right"
+"pinch-out-4" = "zoom in"
 ```
 
-Omitting `[bindings]` keeps the built-in bindings. Providing `[bindings]`
-replaces the default table completely so you can remove or rebind any default
-shortcut (an empty `[bindings]` section unbinds every window manager shortcut).
+Omitting `[bindings]` keeps the built-in keyboard and trackpad bindings.
+Providing `[bindings]` replaces the default table completely so you can
+override or unbind any default shortcut or gesture (an empty `[bindings]`
+section unbinds every window manager shortcut and gesture).
 
 ### `[[rules]]`
 
@@ -218,6 +221,38 @@ number. Names are matched case-insensitively using ASCII folding.
   `cmd`, `opt`, or `ctrl` so normal typing cannot be stolen accidentally.
   Function keys (`f1`–`f20`) may be bound with or without modifiers.
 
+## Trackpad gestures
+
+When **Window Manager** is turned on and at least one trackpad gesture is bound
+in `[bindings]`, SweetMX listens for 4-finger swipes and 4- or 5-finger pinches
+(human pinches on MacBook trackpads naturally place the thumb plus four
+fingers). One-, two-, and three-finger contacts are ignored completely so normal
+pointer movement, 2-finger scrolling, 2-finger pinch-to-zoom in Safari and
+Preview, and 3-finger dragging stay untouched.
+
+- **One command per placement:** A gesture fires at most once per hand
+  placement and resets only after every finger lifts off the trackpad.
+- **Natural direction defaults:** 4-finger swipes move the workspace sheet with
+  your fingers on both axes (`swipe-left-4` -> `grid right`, `swipe-right-4` ->
+  `grid left`, `swipe-up-4` -> `grid down`, `swipe-down-4` -> `grid up`), and
+  4/5-finger pinches match macOS pinch zoom (`pinch-out-4` -> `zoom in`,
+  `pinch-in-4` -> `zoom out`). Override or omit any entry in `[bindings]` to
+  customize or disable it.
+- **Allowed gesture names:** Gestures come from a fixed allowlist in
+  `Sources/WMCore/Gesture.swift`: `swipe-left-4`, `swipe-right-4`,
+  `swipe-up-4`, `swipe-down-4`, `pinch-in-4`, and `pinch-out-4` (case-
+  insensitive ASCII, plus space-separated spellings such as `"swipe left 4"`).
+  Any unknown gesture name, modifier + gesture chord, or duplicate gesture
+  binding is rejected with its line number while keeping the previous running
+  config active.
+- **Conflicting macOS system gestures:** When you first enable **Window
+  Manager** with trackpad gestures active, SweetMX inspects your macOS Trackpad
+  and Dock gesture preferences read-only and shows a one-time non-blocking
+  notice (and a menu shortcut while conflicts remain) listing which options
+  under **System Settings → Trackpad → More Gestures** to turn off or move to
+  3 fingers: **Swipe between full-screen applications**, **Mission Control**,
+  **App Exposé**, **Launchpad**, and **Show Desktop**.
+
 ## Commands
 
 | Command | Effect |
@@ -250,6 +285,8 @@ number. Names are matched case-insensitively using ASCII folding.
 | Jump to letter workspace | `Opt+A, B, D, G, I, M, O, P, R, S, U, V, W, X, Y, Z` |
 | Send window to letter workspace | `Opt+Shift+<letter>` for the same 16 letters |
 | Reload configuration | `Ctrl+Opt+R` |
+| Trackpad grid moves (natural) | `swipe-left-4` (`grid right`), `swipe-right-4` (`grid left`), `swipe-up-4` (`grid down`), `swipe-down-4` (`grid up`) |
+| Trackpad zoom (natural) | `pinch-out-4` (`zoom in`), `pinch-in-4` (`zoom out`) |
 
 ### Keyboard layout and macOS notes
 
@@ -301,6 +338,12 @@ Clipboard History, and the Window Manager:
   validated binding table using Carbon's `RegisterEventHotKey` under its own
   event signature (`'SWMK'`), separate from `HotkeyManager`. Unbound keystrokes
   never enter SweetMX.
+- **Isolated private touch loader:** Only `Sources/WMPlatform/Touch.swift` loads
+  `MultitouchSupport.framework` dynamically via `dlopen`/`dlsym` (never linked
+  in `Package.swift`). If the framework or any required symbol is unavailable on
+  a future macOS release, gestures turn off cleanly, SweetMX logs one warning,
+  and all keyboard shortcuts keep working unaffected. System trackpad
+  preferences are read-only and never mutated by SweetMX.
 - **Untrusted config handling:** Config files are opened non-blocking, verified
   to be regular files owned by the current user and not world-writable, capped
   at 256 KiB, and parsed strictly.

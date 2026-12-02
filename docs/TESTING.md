@@ -209,27 +209,31 @@ exit status with the expected result. The checks are in
 make wm-scenarios
 ```
 
-| Scenario                                         | Passes when                                            |
-| ------------------------------------------------ | ------------------------------------------------------ |
-| `wm-sim --version`                               | It prints `wm-sim` and the model version.              |
-| `wm-sim` with no argument                        | It prints the usage text and exits 64.                 |
-| `wm-sim` with an unknown flag                    | It prints the usage text and exits 64.                 |
-| `wm-sim --version` with an extra argument        | It prints the usage text and exits 64.                 |
-| `wm-sim` with a file that does not exist         | It says it cannot read the file and exits 66.          |
-| `wm-sim --fuzz 0`, or a seed of `x`              | It prints the usage text and exits 64.                 |
-| `wm-sim --fuzz-config 0`                         | It prints the usage text and exits 64.                 |
-| Each file in `Tests/WMScenarios/`                | The output equals its `.expected` file.                |
-| Each file in `Tests/WMScenarios/invalid/`        | It prints the one expected error, exits 65.            |
-| `wm-sim --check-defaults`                        | Every default binding parses and matches expected.     |
-| `wm-sim --check-config` on example TOML          | Example config matches built-in defaults identically.  |
-| Each file in `Tests/WMScenarios/config/`         | Parsed summary matches its `.expected` file.           |
-| Each file in `Tests/WMScenarios/config/invalid/` | It prints the expected line-numbered error, exits 65.  |
-| `wm-sim --fuzz-config 10000`                     | Random/adversarial TOML never crashes or breaks rules. |
-| `wm-sim --fuzz 100000`                           | Every rule holds after each random input.              |
-| `wmctl` with no request                          | It prints the usage text and exits 64.                 |
-| `wmctl` with a request it does not know          | It prints the usage text and exits 64.                 |
-| `wmctl query` with no build listening            | It says no build listens and exits 69.                 |
-| `wmctl` with a socket path that is too long      | It refuses the path and exits 64.                      |
+| Scenario                                           | Passes when                                            |
+| -------------------------------------------------- | ------------------------------------------------------ |
+| `wm-sim --version`                                 | It prints `wm-sim` and the model version.              |
+| `wm-sim` with no argument                          | It prints the usage text and exits 64.                 |
+| `wm-sim` with an unknown flag                      | It prints the usage text and exits 64.                 |
+| `wm-sim --version` with an extra argument          | It prints the usage text and exits 64.                 |
+| `wm-sim` with a file that does not exist           | It says it cannot read the file and exits 66.          |
+| `wm-sim --fuzz 0`, or a seed of `x`                | It prints the usage text and exits 64.                 |
+| `wm-sim --fuzz-config 0`                           | It prints the usage text and exits 64.                 |
+| `wm-sim --fuzz-gesture 0`                          | It prints the usage text and exits 64.                 |
+| Each file in `Tests/WMScenarios/`                  | The output equals its `.expected` file.                |
+| Each file in `Tests/WMScenarios/invalid/`          | It prints the one expected error, exits 65.            |
+| `wm-sim --check-defaults`                          | Every default binding parses and matches expected.     |
+| `wm-sim --check-config` on example TOML            | Example config matches built-in defaults identically.  |
+| Each file in `Tests/WMScenarios/config/`           | Parsed summary matches its `.expected` file.           |
+| Each file in `Tests/WMScenarios/config/invalid/`   | It prints the expected line-numbered error, exits 65.  |
+| `wm-sim --fuzz-config 10000`                       | Random/adversarial TOML never crashes or breaks rules. |
+| Each file in `Tests/WMScenarios/gestures/`         | Replayed gesture output equals its `.expected` file.   |
+| Each file in `Tests/WMScenarios/gestures/invalid/` | It prints the expected error, exits 65.                |
+| `wm-sim --fuzz-gesture 10000`                      | Random/adversarial touch frames keep all latch rules.  |
+| `wm-sim --fuzz 100000`                             | Every rule holds after each random input.              |
+| `wmctl` with no request                            | It prints the usage text and exits 64.                 |
+| `wmctl` with a request it does not know            | It prints the usage text and exits 64.                 |
+| `wmctl query` with no build listening              | It says no build listens and exits 69.                 |
+| `wmctl` with a socket path that is too long        | It refuses the path and exits 64.                      |
 
 The model version is `WMVersion.current` in `Sources/WMCore`. It is apart from
 the app version in `Resources/Info.plist`.
@@ -270,6 +274,18 @@ screen after each line. The run fails when the output is not equal to the
 
 The first seven are the proof that the window manager plan asks for. The run
 fails when one of them is missing.
+
+`Tests/WMScenarios/gestures/` holds the 20 real MacBook trackpad JSONL captures
+from the S1 spike (`01-swipe-left-4.jsonl` through `20-pinch-out-4.jsonl`) plus
+synthetic negative and latch checks (`21-two-finger-scroll.jsonl` through
+`28-two-placements.jsonl`). In S1 captures `10-swipe-up-4.jsonl`,
+`12-swipe-up-4.jsonl`, and `13-swipe-down-4.jsonl`, the recorded vertical motion
+went the opposite direction (`dy = -0.315`, `-0.313`, `+0.379`), so their
+`.expected` files match the actual touch coordinates (`swipe-down-4`,
+`swipe-down-4`, `swipe-up-4`). `Tests/SweetMXTests/TouchGestureTests.swift`
+verifies the renamed-symbol and missing-framework fail-closed fallback,
+single-warning latch, key-binding isolation, and read-only system gesture
+conflict detection.
 
 One line is one input. A line that starts with `#` is a comment.
 
