@@ -29,7 +29,7 @@ enum UninstallPrompt {
             guard let model else { return }
             presentPendingResults(for: model, over: window)
         }
-        guard show(sheetModel, title: DesignTokens.Copy.uninstallTitle(sheetModel.displayName), over: window) else { return }
+        guard show(sheetModel, over: window) else { return }
         sheetModel.start()
     }
 
@@ -44,7 +44,7 @@ enum UninstallPrompt {
             return
         }
         let sheetModel = UninstallSheetModel(results: results, launcher: model)
-        guard show(sheetModel, title: DesignTokens.Copy.uninstallResultTitle, over: window) else {
+        guard show(sheetModel, over: window) else {
             // Kept for the next opening rather than lost, ahead of anything that arrived meanwhile.
             model.uninstall.putBack(results)
             return
@@ -52,8 +52,8 @@ enum UninstallPrompt {
     }
 
     /// Hosts the sheet the same way as the clipboard prompt: glass, no title bar, never main.
-    private static func show(_ sheetModel: UninstallSheetModel, title: String, over window: NSWindow) -> Bool {
-        let sheet = ConfirmationSheetPanel.present(
+    private static func show(_ sheetModel: UninstallSheetModel, over window: NSWindow) -> Bool {
+        guard ConfirmationSheetPanel.present(
             over: window,
             keyHandler: { [weak sheetModel] event, _ in
                 guard let sheetModel else { return false }
@@ -61,23 +61,22 @@ enum UninstallPrompt {
             },
             onEnd: { sheetModel.sheetDidClose() },
             content: { sheet in
-                // Hidden on screen, but VoiceOver announces it when the sheet takes focus.
-                sheet.title = title
-                sheet.setAccessibilityLabel(title)
-                sheet.canCancel = { [weak sheetModel] in sheetModel?.canCancel ?? true }
-                sheetModel.onSizeChange = { [weak sheet] size in fit(sheet, to: size) }
-                sheetModel.onTitleChange = { [weak sheet] newTitle in
+                // Hidden on screen, but VoiceOver announces it when the sheet takes focus or changes phase.
+                let applyTitle: (String) -> Void = { [weak sheet] newTitle in
                     sheet?.title = newTitle
                     sheet?.setAccessibilityLabel(newTitle)
                 }
+                applyTitle(sheetModel.title)
+                sheet.canCancel = { [weak sheetModel] in sheetModel?.canCancel ?? true }
+                sheetModel.onSizeChange = { [weak sheet] size in fit(sheet, to: size) }
+                sheetModel.onTitleChange = applyTitle
                 sheetModel.onClose = { [weak sheet] in
                     guard let sheet, let parent = sheet.sheetParent else { return }
                     parent.endSheet(sheet, returnCode: .cancel)
                 }
                 return UninstallSheetView(model: sheetModel)
             }
-        )
-        guard sheet != nil else {
+        ) else {
             logger.error("Could not install the keyboard monitor for the uninstall sheet")
             return false
         }

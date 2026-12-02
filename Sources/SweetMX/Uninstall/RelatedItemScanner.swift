@@ -126,8 +126,7 @@ nonisolated struct RelatedItemScanner: Sendable {
         _ target: UninstallTarget, installedApps: [ApplicationInfo]?, registeredCopies: [URL], homebrew: HomebrewReceipt?
     ) -> [RelatedItem] {
         guard UninstallTargetResolver.isWellFormed(bundleID: target.bundleID) else { return [] }
-        let ownPath = Self.standardPath(target.bundleURL.path)
-        let registeredSecondCopy = hasRegisteredSecondCopy(target.bundleURL, ownPath: ownPath, in: registeredCopies)
+        let registeredSecondCopy = hasRegisteredSecondCopy(target.bundleURL, in: registeredCopies)
         let others = InstalledApps(apps: installedApps, target: target).others.map { apps in
             apps.map { OtherApp(info: $0, identity: readIdentity(of: $0)) }
         }
@@ -190,27 +189,19 @@ nonisolated struct RelatedItemScanner: Sendable {
     }
 
     /// The system may report the target under a second spelling of its own path (a symlink or an APFS
-    /// firmlink such as a `/System/Volumes/Data` prefix). Plain standardized paths are compared first
+    /// firmlink such as a `/System/Volumes/Data` prefix). Plain standardized paths are filtered first
     /// to skip disk I/O in the common case; only copies whose paths still differ resolve links and
     /// compare on-disk file identity, failing closed whenever identity cannot be read.
-    private func hasRegisteredSecondCopy(_ targetURL: URL, ownPath: String, in registeredCopies: [URL]) -> Bool {
-        var cachedResolvedOwn: (url: URL, path: String)?
-        return registeredCopies.contains { copy in
-            guard Self.standardPath(copy.path) != ownPath else { return false }
-            let resolvedOwn: (url: URL, path: String)
-            if let existing = cachedResolvedOwn {
-                resolvedOwn = existing
-            } else {
-                let url = fileSystem.resolvingSymlinks(targetURL)
-                let pair = (url: url, path: Self.standardPath(url.path))
-                cachedResolvedOwn = pair
-                resolvedOwn = pair
-            }
+    private func hasRegisteredSecondCopy(_ targetURL: URL, in registeredCopies: [URL]) -> Bool {
+        let ownPath = Self.standardPath(targetURL.path)
+        let differing = registeredCopies.filter { Self.standardPath($0.path) != ownPath }
+        guard !differing.isEmpty else { return false }
+        let resolvedOwn = fileSystem.resolvingSymlinks(targetURL)
+        let resolvedOwnPath = Self.standardPath(resolvedOwn.path)
+        return differing.contains { copy in
             let resolvedCopy = fileSystem.resolvingSymlinks(copy)
-            if Self.standardPath(resolvedCopy.path) == resolvedOwn.path {
-                return false
-            }
-            return !fileSystem.isSameItem(resolvedCopy, as: resolvedOwn.url)
+            return Self.standardPath(resolvedCopy.path) != resolvedOwnPath
+                && !fileSystem.isSameItem(resolvedCopy, as: resolvedOwn)
         }
     }
 

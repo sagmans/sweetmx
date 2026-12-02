@@ -36,16 +36,15 @@ final class ConfirmationSheetPanel: NSPanel {
     /// `content` receives the sheet before it hosts the view or opens, so callbacks and button actions
     /// bind to the sheet directly without late assignment or a separate hook. `keyHandler` sees only the
     /// sheet's own key-downs and returns true for a key it used. `onEnd` runs once the sheet closed,
-    /// after the key monitor is gone. Returns nil without opening anything when the key monitor cannot
-    /// be installed, because a sheet that cannot hear Escape could not be closed by keyboard; the caller
-    /// logs it under its own category.
-    @discardableResult
+    /// after the key monitor is gone. Returns false without opening anything when the key monitor cannot
+    /// be installed, because a sheet that cannot hear Escape could not be closed by keyboard; every caller
+    /// must handle the refusal and log it under its own category.
     static func present(
         over window: NSWindow,
         keyHandler: @escaping (NSEvent, ConfirmationSheetPanel) -> Bool,
         onEnd: @escaping () -> Void = {},
         content: (ConfirmationSheetPanel) -> some View
-    ) -> ConfirmationSheetPanel? {
+    ) -> Bool {
         let sheet = ConfirmationSheetPanel(
             contentRect: .zero,
             styleMask: [.titled, .fullSizeContentView, .nonactivatingPanel],
@@ -68,12 +67,12 @@ final class ConfirmationSheetPanel: NSPanel {
         guard let monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown, handler: { [weak sheet] event in
             guard let sheet, event.window === sheet else { return event }
             return keyHandler(event, sheet) ? nil : event
-        }) else { return nil }
+        }) else { return false }
 
         window.beginSheet(sheet) { _ in
             NSEvent.removeMonitor(monitor)
             onEnd()
         }
-        return sheet
+        return true
     }
 }

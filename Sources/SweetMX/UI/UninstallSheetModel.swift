@@ -70,8 +70,9 @@ final class UninstallSheetModel {
         target?.displayName ?? itemName(URL(fileURLWithPath: bundlePath).deletingPathExtension())
     }
 
-    /// Told the title once the load decides it, so the sheet window's title and VoiceOver label stop
-    /// asking a question the sheet cannot offer.
+    /// Told whenever the sheet's title changes (after the load resolves or refuses, or when partial
+    /// failures replace the confirmation with the result view), so the sheet window's title and
+    /// VoiceOver label always match what the sheet currently shows.
     @ObservationIgnored var onTitleChange: (String) -> Void = { _ in }
     /// Asks the sheet host to close the sheet; set by `UninstallPrompt`.
     @ObservationIgnored var onClose: () -> Void = {}

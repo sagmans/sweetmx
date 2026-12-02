@@ -71,7 +71,7 @@ enum ClipboardRemovalPrompt {
         }
 
         // A buttonless Cancel needs its own Escape handling, and both Return keys must ignore repeats.
-        let presented = ConfirmationSheetPanel.present(
+        if !ConfirmationSheetPanel.present(
             over: window,
             keyHandler: { event, sheet in
                 guard let parent = sheet.sheetParent else { return false }
@@ -95,8 +95,7 @@ enum ClipboardRemovalPrompt {
                     confirm(sheet)
                 })
             }
-        )
-        if presented == nil {
+        ) {
             logger.error("Could not install the keyboard monitor for single-clip confirmation")
         }
     }
