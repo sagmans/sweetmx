@@ -273,45 +273,28 @@ public struct Workspace: Equatable, Sendable {
     }
 }
 
-/// The workspaces on an endless 2D grid. A workspace exists only while it holds a window or is the
-/// current cell, so walking across empty cells leaves nothing behind.
+/// The workspaces on an endless 2D grid. A workspace exists only while it holds a window or is
+/// displayed on a connected monitor, so walking across empty cells leaves nothing behind.
 public struct Grid: Equatable, Sendable {
     public internal(set) var cells: [Coord: Workspace]
-    public internal(set) var current: Coord
 
-    init(cells: [Coord: Workspace] = [.origin: Workspace()], current: Coord = .origin) {
+    init(cells: [Coord: Workspace] = [.origin: Workspace()]) {
         self.cells = cells
-        self.current = current
     }
 
-    /// The workspace on the screen. An empty one stands in if the map lost the current cell, so a
-    /// reader never has to handle a missing workspace.
-    public var currentWorkspace: Workspace {
-        cells[current] ?? Workspace()
+    /// Returns the workspace at `coord`, or an empty workspace when that cell holds no window.
+    public func workspace(at coord: Coord) -> Workspace {
+        cells[coord] ?? Workspace()
     }
 }
 
 /// Everything the window manager knows. `reduce` is the only way to get a next one.
 public struct WMState: Equatable, Sendable {
-    enum Limit {
-        /// Caps remembered display-to-workspace assignments so repeated connect/disconnect churn
-        /// never grows state unboundedly.
-        static let rememberedDisplays = 16
-    }
-
     public internal(set) var grid: Grid
-    /// The tiling area of `focusedDisplay`. Kept synchronized with `displays[focusedDisplay]?.screen`
-    /// so single-display callers and scenarios read it directly.
-    public internal(set) var screen: Rect
-    /// Every currently connected display and its active workspace coordinate. All displays hold
-    /// distinct active coordinates.
-    public internal(set) var displays: [DisplayID: DisplayState]
-    /// The display targeted by grid moves, workspace jumps, and window-creation events.
-    public internal(set) var focusedDisplay: DisplayID
-    /// Most recent workspace shown on disconnected displays, in FIFO recency order.
-    var rememberedDisplays: [RememberedDisplay]
+    /// Single source of truth for connected displays, focused monitor, and reconnect memory.
+    var topology: DisplayTopology
     /// Saved workspace slots for windows temporarily in macOS native full screen.
-    public internal(set) var fullScreenSlots: [WindowID: FullScreenSlot]
+    var fullScreenSlots: [WindowID: FullScreenSlot]
     public internal(set) var gaps: Gaps
     public internal(set) var nodeIDs: NodeIDSource
     /// The smallest size each window is known to accept, for the windows that refused a smaller
@@ -323,10 +306,7 @@ public struct WMState: Equatable, Sendable {
     /// (see `Rect.isUsable`); the layout gives no frame on a screen that is not.
     public init(screen: Rect, gaps: Gaps = .none) {
         grid = Grid()
-        self.screen = screen
-        displays = [.main: DisplayState(id: .main, screen: screen, current: .origin)]
-        focusedDisplay = .main
-        rememberedDisplays = []
+        topology = DisplayTopology(screen: screen)
         fullScreenSlots = [:]
         self.gaps = gaps
         nodeIDs = NodeIDSource()
@@ -334,46 +314,70 @@ public struct WMState: Equatable, Sendable {
     }
 
     /// The starting state across one or more connected displays, assigning distinct numbered row-0
-    /// workspaces `(0, 0)`, `(1, 0)`, … in order and focusing the primary (first) display.
-    public init(displays screens: [DisplayScreen], gaps: Gaps = .none) {
-        let usable = WMState.uniqueUsableScreens(screens)
-        let resolved = usable.isEmpty ? [DisplayScreen(id: .main, frame: Rect(x: 0, y: 0, width: 1, height: 1))] : usable
+    /// workspaces `(0, 0)`, `(1, 0)`, … in order and focusing the primary (first) display. Returns
+    /// nil when `screens` contains no usable display rectangle.
+    public init?(displays screens: [DisplayScreen], gaps: Gaps = .none) {
+        guard let topology = DisplayTopology(screens: screens) else { return nil }
         var cells: [Coord: Workspace] = [:]
-        var displayMap: [DisplayID: DisplayState] = [:]
-        for (index, item) in resolved.enumerated() {
-            let coord = Coord(x: index, y: 0)
+        for coord in topology.activeCoords {
             cells[coord] = Workspace()
-            displayMap[item.id] = DisplayState(id: item.id, screen: item.frame, current: coord)
         }
-        grid = Grid(cells: cells, current: .origin)
-        screen = resolved[0].frame
-        displays = displayMap
-        focusedDisplay = resolved[0].id
-        rememberedDisplays = []
+        grid = Grid(cells: cells)
+        self.topology = topology
         fullScreenSlots = [:]
         self.gaps = gaps
         nodeIDs = NodeIDSource()
         minimumSizes = [:]
     }
 
+    /// The tiling area of `focusedDisplay`.
+    public var screen: Rect {
+        topology.focusedScreen
+    }
+
+    /// The grid coordinate currently shown on `focusedDisplay`.
+    public var currentCoord: Coord {
+        topology.focusedCoord
+    }
+
+    /// The workspace currently shown on `focusedDisplay`.
+    public var currentWorkspace: Workspace {
+        grid.workspace(at: currentCoord)
+    }
+
+    /// The display targeted by grid moves, workspace jumps, and window-creation events.
+    public var focusedDisplay: DisplayID {
+        topology.focused
+    }
+
     /// Connected displays sorted by identifier for deterministic layout, reporting, and checking.
     public var orderedDisplays: [DisplayState] {
-        displays.values.sorted { $0.id < $1.id }
+        topology.ordered
     }
 
     /// Workspace coordinates currently displayed on any connected monitor.
     public var activeCoords: Set<Coord> {
-        Set(displays.values.map(\.current))
+        topology.activeCoords
+    }
+
+    /// Managed windows currently in macOS native full screen, sorted by window ID.
+    public var fullScreenWindows: [WindowID] {
+        fullScreenSlots.keys.sorted()
+    }
+
+    /// True when `window` currently has a saved native full-screen slot in the model.
+    public func isFullScreen(_ window: WindowID) -> Bool {
+        fullScreenSlots[window] != nil
     }
 
     /// The connected display currently showing `coord`, or nil when `coord` is hidden.
     public func display(showing coord: Coord) -> DisplayID? {
-        orderedDisplays.first { $0.current == coord }?.id
+        topology.display(showing: coord)
     }
 
     /// The active workspace coordinate of `displayID`, or nil if that display is not connected.
     public func workspaceCoord(for displayID: DisplayID) -> Coord? {
-        displays[displayID]?.current
+        topology.coord(for: displayID)
     }
 
     /// The smallest size the layout gives `window` while there is room.
@@ -383,7 +387,7 @@ public struct WMState: Equatable, Sendable {
 
     /// Current grid cell and zoom depth of the focused display for UI indicators.
     public var workspaceSummary: WorkspaceSummary {
-        WorkspaceSummary(coord: grid.current, zoomDepth: grid.currentWorkspace.zoomDepth)
+        WorkspaceSummary(coord: currentCoord, zoomDepth: currentWorkspace.zoomDepth)
     }
 
     /// The grid cell currently holding `window`, or nil when the model does not manage it.
@@ -397,9 +401,10 @@ public struct WMState: Equatable, Sendable {
     public func preferredWindow(among candidates: Set<WindowID>) -> WindowID? {
         guard !candidates.isEmpty else { return nil }
         let visibleCoords = activeCoords
+        let focusedCoord = currentCoord
         var best: (tier: Int, y: Int, x: Int, id: WindowID)?
         for (coord, workspace) in grid.cells {
-            let isCurrent = coord == grid.current
+            let isCurrent = coord == focusedCoord
             let isDisplayed = visibleCoords.contains(coord)
             let focused = workspace.focusedWindow
             let visible: Set<WindowID> = isDisplayed ? Set(workspace.visibleWindows) : []
@@ -434,16 +439,6 @@ public struct WMState: Equatable, Sendable {
             return id == focused ? 3 : (visible.contains(id) ? 4 : 5)
         }
         return id == focused ? 6 : 7
-    }
-
-    /// Keeps only usable display rectangles, preserving primary-first order and deduplicating IDs.
-    static func uniqueUsableScreens(_ screens: [DisplayScreen]) -> [DisplayScreen] {
-        var seen: Set<DisplayID> = []
-        var result: [DisplayScreen] = []
-        for item in screens where item.frame.isUsable && seen.insert(item.id).inserted {
-            result.append(item)
-        }
-        return result
     }
 }
 

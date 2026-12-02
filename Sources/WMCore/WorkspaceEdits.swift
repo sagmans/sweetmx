@@ -80,15 +80,7 @@ extension Workspace {
     func fullScreenSlot(for window: WindowID, in coord: Coord) -> FullScreenSlot? {
         guard let root, let path = root.path(toWindow: window) else { return nil }
         guard let index = path.last, let parentNode = root.node(at: path.dropLast()), let parentSplit = parentNode.split else {
-            return FullScreenSlot(
-                workspace: coord,
-                parentNode: nil,
-                parentAxis: nil,
-                anchorNode: nil,
-                anchorWindow: nil,
-                insertAfterAnchor: true,
-                weight: Split.unitWeight
-            )
+            return FullScreenSlot(workspace: coord, location: .soleRoot)
         }
         let weight = parentSplit.children[index].weight
         let (sibling, insertAfter): (Node?, Bool)
@@ -105,12 +97,14 @@ extension Workspace {
         let anchorWindow = sibling?.descend { insertAfter ? $0.children.last?.node : $0.children.first?.node }.window
         return FullScreenSlot(
             workspace: coord,
-            parentNode: parentNode.id,
-            parentAxis: parentSplit.axis,
-            anchorNode: sibling?.id,
-            anchorWindow: anchorWindow,
-            insertAfterAnchor: insertAfter,
-            weight: weight
+            location: .split(
+                parentNode: parentNode.id,
+                axis: parentSplit.axis,
+                anchorNode: sibling?.id,
+                anchorWindow: anchorWindow,
+                insertAfterAnchor: insertAfter,
+                weight: weight
+            )
         )
     }
 
@@ -123,31 +117,27 @@ extension Workspace {
             focus = leaf.id
             return
         }
-        if let parentID = slot.parentNode, let parentPath = tree.path(to: parentID),
+        guard case let .split(parentNode, axis, anchorNode, anchorWindow, insertAfterAnchor, weight) = slot.location else {
+            insert(leaf, ids: &ids)
+            return
+        }
+        if let parentPath = tree.path(to: parentNode),
            let parentSplit = tree.node(at: parentPath)?.split
         {
-            let targetIndex = slotInsertionIndex(in: parentSplit, slot: slot)
-            tree.updateSplit(at: parentPath) { $0.insert(leaf, at: targetIndex, weight: slot.weight) }
+            let targetIndex = slotInsertionIndex(
+                in: parentSplit,
+                anchorNode: anchorNode,
+                anchorWindow: anchorWindow,
+                insertAfterAnchor: insertAfterAnchor
+            )
+            tree.updateSplit(at: parentPath) { $0.insert(leaf, at: targetIndex, weight: weight) }
             root = tree
             focusReturning(leaf)
             return
         }
-        if let anchorPath = anchorPath(in: tree, for: slot) {
-            let axis = slot.parentAxis ?? .horizontal
-            let wrappedID = tree.node(at: anchorPath)?.id
-            let wrapper = ids.make()
-            tree.update(at: anchorPath) { node in
-                let nodes = slot.insertAfterAnchor ? [node, leaf] : [leaf, node]
-                var split = Split(axis: axis, nodes: nodes)
-                let leafIndex = slot.insertAfterAnchor ? 1 : 0
-                let bounded = slot.weight.isFinite ? min(max(slot.weight, Split.minimumShare), Split.maximumRestoredWeight) : Split.unitWeight
-                split.children[leafIndex].weight = bounded
-                split.settleWeights()
-                node = Node(id: wrapper, content: .split(split))
-            }
-            if wrappedID == viewRoot {
-                viewRoot = wrapper
-            }
+        if let anchorPath = anchorPath(in: tree, anchorNode: anchorNode, anchorWindow: anchorWindow) {
+            wrap(&tree, at: anchorPath, axis: axis, ids: &ids) { [$0] }
+            tree.updateSplit(at: anchorPath) { $0.insert(leaf, at: insertAfterAnchor ? 1 : 0, weight: weight) }
             root = tree
             focusReturning(leaf)
             return
@@ -155,36 +145,41 @@ extension Workspace {
         insert(leaf, ids: &ids)
     }
 
-    private func slotInsertionIndex(in split: Split, slot: FullScreenSlot) -> Int {
-        if let anchorNode = slot.anchorNode,
+    private func slotInsertionIndex(
+        in split: Split,
+        anchorNode: NodeID?,
+        anchorWindow: WindowID?,
+        insertAfterAnchor: Bool
+    ) -> Int {
+        if let anchorNode,
            let index = split.children.firstIndex(where: { $0.node.id == anchorNode })
         {
-            return slot.insertAfterAnchor ? index + 1 : index
+            return insertAfterAnchor ? index + 1 : index
         }
-        if let anchorWindow = slot.anchorWindow,
+        if let anchorWindow,
            let index = split.children.firstIndex(where: { $0.node.path(toWindow: anchorWindow) != nil })
         {
-            return slot.insertAfterAnchor ? index + 1 : index
+            return insertAfterAnchor ? index + 1 : index
         }
-        return slot.insertAfterAnchor ? split.children.count : 0
+        return insertAfterAnchor ? split.children.count : 0
     }
 
-    private func anchorPath(in tree: Node, for slot: FullScreenSlot) -> NodePath? {
-        if let anchorNode = slot.anchorNode, let path = tree.path(to: anchorNode) {
+    private func anchorPath(in tree: Node, anchorNode: NodeID?, anchorWindow: WindowID?) -> NodePath? {
+        if let anchorNode, let path = tree.path(to: anchorNode) {
             return path
         }
-        if let anchorWindow = slot.anchorWindow, let path = tree.path(toWindow: anchorWindow) {
+        if let anchorWindow, let path = tree.path(toWindow: anchorWindow) {
             return path
         }
         return nil
     }
 
     private mutating func focusReturning(_ leaf: Node) {
-        if let window = leaf.window {
-            followFocus(to: window)
-        } else {
-            focus = leaf.id
+        guard let window = leaf.window else {
+            assertionFailure("WMCore: returning full-screen node must be a window")
+            return
         }
+        followFocus(to: window)
     }
 
     /// Follows a focus change that the system made. A window outside the zoomed view cannot have

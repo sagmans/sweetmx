@@ -74,7 +74,7 @@ public enum CommandText {
     }
 
     /// Accepts either `<workspace-name>` (one word) or `<x> <y>` (two bounded integers).
-    private static func parseWorkspaceTarget(_ words: inout Words, workspaces: WorkspaceMap) throws(TextSyntaxError) -> Coord {
+    public static func parseWorkspaceTarget(_ words: inout Words, workspaces: WorkspaceMap = .defaults) throws(TextSyntaxError) -> Coord {
         let count = words.rest.count
         if count == 0 {
             throw TextSyntaxError(message: "expected a workspace name or x y coordinates")

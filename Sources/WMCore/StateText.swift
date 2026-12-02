@@ -13,14 +13,15 @@ public enum StateText {
     private static let nothing = "-"
 
     public static func lines(_ state: WMState) -> [String] {
-        let workspace = state.grid.currentWorkspace
+        let workspace = state.currentWorkspace
         let presentation = Presentation(of: state)
         let hidden = presentation.hidden.map { String($0.rawValue) }
         var output = [
-            "grid \(state.grid.current.x),\(state.grid.current.y) workspaces \(state.grid.cells.count) zoom \(workspace.zoomDepth)",
+            "grid \(state.currentCoord.x),\(state.currentCoord.y) workspaces \(state.grid.cells.count) zoom \(workspace.zoomDepth)",
         ]
-        if state.displays.count > 1 {
-            for display in state.orderedDisplays {
+        let displays = state.orderedDisplays
+        if displays.count > 1 {
+            for display in displays {
                 let mark = display.id == state.focusedDisplay ? focusMark : ""
                 output.append("display \(display.id.rawValue) \(display.current.x),\(display.current.y) \(rect(display.screen))\(mark)")
             }
@@ -28,8 +29,9 @@ public enum StateText {
         output.append("tree \(workspace.root.map { tree($0, in: workspace) } ?? nothing)")
         output += presentation.frames.map { "frame \($0.window.rawValue) \(rect($0.frame))" }
         output.append("hidden \(hidden.isEmpty ? nothing : hidden.joined(separator: " "))")
-        if !state.fullScreenSlots.isEmpty {
-            let fullScreen = state.fullScreenSlots.keys.sorted().map { String($0.rawValue) }.joined(separator: " ")
+        let fullScreenWindows = state.fullScreenWindows
+        if !fullScreenWindows.isEmpty {
+            let fullScreen = fullScreenWindows.map { String($0.rawValue) }.joined(separator: " ")
             output.append("fullscreen \(fullScreen)")
         }
         return output

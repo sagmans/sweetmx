@@ -11,8 +11,8 @@ public enum StateRule: String, CaseIterable, Sendable {
     /// Every split has a child, and the weights keep one scale: their mean is one and none is
     /// below `Split.minimumShare`.
     case splitShape = "split-shape"
-    /// Every connected display has a valid entry, a distinct active workspace, and `focusedDisplay`
-    /// stays synchronized with `grid.current` and `screen`.
+    /// Every connected display has a valid entry, a distinct active workspace, and a connected
+    /// `focusedDisplay`.
     case displays
     /// Every active display cell exists, and no inactive workspace is empty.
     case gridCells = "grid-cells"
@@ -62,24 +62,15 @@ public extension WMState {
 
     private func displayViolations() -> [Violation] {
         var found: [Violation] = []
-        guard !displays.isEmpty else {
+        guard !topology.entries.isEmpty else {
             return [Violation(rule: .displays, detail: "no connected display exists")]
         }
-        guard let focused = displays[focusedDisplay] else {
+        guard topology.entries[focusedDisplay] != nil else {
             found.append(Violation(rule: .displays, detail: "focusedDisplay \(focusedDisplay.rawValue) is not connected"))
             return found
         }
-        if focused.current != grid.current {
-            found.append(Violation(rule: .displays, detail: "grid.current \(grid.current) disagrees with focused display \(focused.current)"))
-        }
-        if focused.screen != screen {
-            found.append(Violation(rule: .displays, detail: "screen disagrees with focused display screen"))
-        }
         var seenCoords: [Coord: DisplayID] = [:]
-        for (key, display) in displays {
-            if key != display.id {
-                found.append(Violation(rule: .displays, detail: "display key \(key.rawValue) mismatches display id \(display.id.rawValue)"))
-            }
+        for display in orderedDisplays {
             if let existing = seenCoords[display.current] {
                 found.append(Violation(
                     rule: .displays,
@@ -95,7 +86,7 @@ public extension WMState {
     private func fullScreenViolations(_ presentation: Presentation, treeWindows: Set<WindowID>) -> [Violation] {
         var found: [Violation] = []
         let presented = Set(presentation.frames.map(\.window)).union(presentation.hidden)
-        for window in fullScreenSlots.keys.sorted() {
+        for window in fullScreenWindows {
             if treeWindows.contains(window) {
                 found.append(Violation(rule: .fullScreenSlots, detail: "window \(window.rawValue) is both in a workspace tree and in fullScreenSlots"))
             }
@@ -109,15 +100,9 @@ public extension WMState {
     private func displayFrameAndSizeViolations(_ presentation: Presentation, treeWindows: Set<WindowID>) -> [Violation] {
         let held = treeWindows.union(fullScreenSlots.keys)
         var found = minimumSizeMetadataViolations(held: held)
-        let ordered = orderedDisplays
-        if ordered.count <= 1 {
-            found += WMState.frameViolations(presentation.frames, screen: screen, gaps: gaps)
-            found += workspaceSizeViolations(presentation.frames, workspace: grid.currentWorkspace, screen: screen)
-            return found
-        }
         let framesByWindow = Dictionary(presentation.frames.map { ($0.window, $0) }, uniquingKeysWith: { first, _ in first })
-        for display in ordered {
-            let workspace = grid.cells[display.current] ?? Workspace()
+        for display in orderedDisplays {
+            let workspace = grid.workspace(at: display.current)
             let displayFrames = workspace.visibleWindows.compactMap { framesByWindow[$0] }
             found += WMState.frameViolations(displayFrames, screen: display.screen, gaps: gaps)
             found += workspaceSizeViolations(displayFrames, workspace: workspace, screen: display.screen)
@@ -342,21 +327,13 @@ private enum BrokenExample {
 
     private static let duplicateDisplayWorkspace: WMState = {
         var broken = state(Workspace(root: leaf(1, node: 1), viewRoot: NodeID(1), focus: NodeID(1)))
-        broken.displays[DisplayID(2)] = DisplayState(id: DisplayID(2), screen: screen, current: .origin)
+        broken.topology.entries[DisplayID(2)] = DisplayTopology.Entry(screen: screen, current: .origin)
         return broken
     }()
 
     private static let duplicateFullScreenWindow: WMState = {
         var broken = state(Workspace(root: leaf(1, node: 1), viewRoot: NodeID(1), focus: NodeID(1)))
-        broken.fullScreenSlots[WindowID(1)] = FullScreenSlot(
-            workspace: .origin,
-            parentNode: nil,
-            parentAxis: nil,
-            anchorNode: nil,
-            anchorWindow: nil,
-            insertAfterAnchor: true,
-            weight: Split.unitWeight
-        )
+        broken.fullScreenSlots[WindowID(1)] = FullScreenSlot(workspace: .origin, location: .soleRoot)
         return broken
     }()
 

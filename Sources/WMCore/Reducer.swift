@@ -33,7 +33,7 @@ extension WMState {
         case let .resize(direction, amount): editCurrent { workspace, _ in workspace.resizeFocused(direction, by: amount) }
         case .zoomIn: editCurrent { workspace, _ in workspace.zoomIn() }
         case .zoomOut: editCurrent { workspace, _ in workspace.zoomOut() }
-        case let .gridMove(direction): grid.current.neighbor(direction).map { show($0) }
+        case let .gridMove(direction): currentCoord.neighbor(direction).map { show($0) }
         case let .gotoWorkspace(coord): show(coord)
         case let .sendToWorkspace(coord): sendFocused(to: coord)
         }
@@ -42,7 +42,7 @@ extension WMState {
     fileprivate mutating func apply(_ event: WindowEvent) {
         switch event {
         case let .created(window):
-            insertNewWindow(window, in: grid.current)
+            insertNewWindow(window, in: currentCoord)
         case let .createdInWorkspace(window, coord):
             insertNewWindow(window, in: coord)
         case let .destroyed(window):
@@ -50,7 +50,7 @@ extension WMState {
         case let .focused(window):
             focusWindow(window)
         case let .displayChanged(rect):
-            updateFocusedScreen(rect)
+            topology.resizeFocused(to: rect)
         case let .displaysChanged(screens):
             updateDisplays(screens)
         case let .enteredFullScreen(window):
@@ -80,12 +80,6 @@ extension WMState {
         guard let coord = workspaceCoord(of: window) else { return }
         show(coord)
         edit(coord) { workspace, _ in workspace.followFocus(to: window) }
-    }
-
-    private mutating func updateFocusedScreen(_ rect: Rect) {
-        guard rect.isUsable else { return }
-        displays[focusedDisplay]?.screen = rect
-        screen = rect
     }
 
     private mutating func enterFullScreen(_ window: WindowID) {
@@ -123,15 +117,15 @@ extension WMState {
     }
 
     private mutating func editCurrent(_ body: (inout Workspace, inout NodeIDSource) -> Void) {
-        edit(grid.current, body)
+        edit(currentCoord, body)
     }
 
     /// Every change to a workspace goes through here, so one place keeps the grid rule: a
     /// workspace exists only while it holds a window or is displayed on a connected monitor.
     private mutating func edit(_ coord: Coord, _ body: (inout Workspace, inout NodeIDSource) -> Void) {
-        var workspace = grid.cells[coord] ?? Workspace()
+        var workspace = grid.workspace(at: coord)
         body(&workspace, &nodeIDs)
-        let isDisplayed = displays.values.contains { $0.current == coord }
+        let isDisplayed = activeCoords.contains(coord)
         grid.cells[coord] = workspace.root == nil && !isDisplayed ? nil : workspace
     }
 
@@ -139,138 +133,33 @@ extension WMState {
     /// An empty cell becomes an empty workspace on arrival, and an empty workspace is dropped when
     /// no display shows it, so the map never grows from walking.
     private mutating func show(_ coord: Coord) {
-        if let owner = display(showing: coord) {
-            guard owner != focusedDisplay else { return }
-            focusedDisplay = owner
-            syncFocusedDisplayFields()
-            return
-        }
-        let left = grid.current
-        guard coord != left else { return }
-        displays[focusedDisplay]?.current = coord
-        grid.current = coord
+        guard let left = topology.show(coord) else { return }
         if grid.cells[coord] == nil {
             grid.cells[coord] = Workspace()
         }
-        let leftStillDisplayed = displays.values.contains { $0.current == left }
-        if !leftStillDisplayed, grid.cells[left]?.root == nil {
+        if !activeCoords.contains(left), grid.cells[left]?.root == nil {
             grid.cells[left] = nil
         }
     }
 
-    /// Reconciles connected displays after resolution change, connect, or disconnect while keeping
-    /// distinct active workspaces per display and ensuring no window is orphaned off-screen.
+    /// Reconciles connected displays via `DisplayTopology`, materializing newly active empty cells
+    /// and pruning empty inactive cells.
     private mutating func updateDisplays(_ incomingScreens: [DisplayScreen]) {
-        let usable = WMState.uniqueUsableScreens(incomingScreens)
-        guard let primary = usable.first else { return }
-        let incomingIDs = Set(usable.map(\.id))
-
-        let disconnected = orderedDisplays.filter { !incomingIDs.contains($0.id) }
-        for lost in disconnected {
-            rememberDisplay(lost.id, coord: lost.current)
-        }
-        var handoffCoords = prioritizedHandoffCoords(disconnected: disconnected, incomingIDs: incomingIDs)
-
-        var nextDisplays: [DisplayID: DisplayState] = [:]
-        var usedCoords: Set<Coord> = []
-        for item in usable {
-            if var kept = displays[item.id] {
-                kept.screen = item.frame
-                nextDisplays[item.id] = kept
-                usedCoords.insert(kept.current)
-            }
-        }
-        for item in usable where nextDisplays[item.id] == nil {
-            let coord = pickWorkspaceForNewDisplay(item.id, handoffCoords: &handoffCoords, usedCoords: usedCoords)
-            nextDisplays[item.id] = DisplayState(id: item.id, screen: item.frame, current: coord)
-            usedCoords.insert(coord)
-        }
-        if !incomingIDs.contains(focusedDisplay),
-           let adopted = handoffCoords.first(where: { !usedCoords.contains($0) }),
-           var primaryState = nextDisplays[primary.id],
-           grid.cells[primaryState.current]?.root == nil
-        {
-            usedCoords.remove(primaryState.current)
-            primaryState.current = adopted
-            nextDisplays[primary.id] = primaryState
-            usedCoords.insert(adopted)
-        }
-
-        displays = nextDisplays
-        if displays[focusedDisplay] == nil {
-            focusedDisplay = primary.id
+        guard let usedCoords = topology.reconcile(incomingScreens, isOccupied: { grid.cells[$0]?.root != nil }) else {
+            return
         }
         for coord in usedCoords where grid.cells[coord] == nil {
             grid.cells[coord] = Workspace()
         }
-        pruneEmptyCells(keeping: usedCoords)
-        syncFocusedDisplayFields()
-    }
-
-    private func prioritizedHandoffCoords(
-        disconnected: [DisplayState],
-        incomingIDs: Set<DisplayID>
-    ) -> [Coord] {
-        var handoff: [Coord] = []
-        if let focusedOld = displays[focusedDisplay], !incomingIDs.contains(focusedDisplay),
-           grid.cells[focusedOld.current]?.root != nil
-        {
-            handoff.append(focusedOld.current)
-        }
-        for lost in disconnected where lost.id != focusedDisplay && grid.cells[lost.current]?.root != nil {
-            handoff.append(lost.current)
-        }
-        return handoff
-    }
-
-    private mutating func pickWorkspaceForNewDisplay(
-        _ id: DisplayID,
-        handoffCoords: inout [Coord],
-        usedCoords: Set<Coord>
-    ) -> Coord {
-        if let remembered = popRememberedWorkspace(for: id), !usedCoords.contains(remembered) {
-            handoffCoords.removeAll { $0 == remembered }
-            return remembered
-        }
-        if let index = handoffCoords.firstIndex(where: { !usedCoords.contains($0) }) {
-            return handoffCoords.remove(at: index)
-        }
-        var column = 0
-        while usedCoords.contains(Coord(x: column, y: 0)) {
-            column += 1
-        }
-        return Coord(x: column, y: 0)
-    }
-
-    private mutating func rememberDisplay(_ id: DisplayID, coord: Coord) {
-        rememberedDisplays.removeAll { $0.id == id }
-        rememberedDisplays.append(RememberedDisplay(id: id, coord: coord))
-        if rememberedDisplays.count > Limit.rememberedDisplays {
-            rememberedDisplays.removeFirst(rememberedDisplays.count - Limit.rememberedDisplays)
-        }
-    }
-
-    private mutating func popRememberedWorkspace(for id: DisplayID) -> Coord? {
-        guard let index = rememberedDisplays.firstIndex(where: { $0.id == id }) else { return nil }
-        return rememberedDisplays.remove(at: index).coord
-    }
-
-    private mutating func pruneEmptyCells(keeping active: Set<Coord>) {
         grid.cells = grid.cells.filter { coord, workspace in
-            workspace.root != nil || active.contains(coord)
+            workspace.root != nil || usedCoords.contains(coord)
         }
-    }
-
-    private mutating func syncFocusedDisplayFields() {
-        guard let active = displays[focusedDisplay] else { return }
-        grid.current = active.current
-        screen = active.screen
     }
 
     /// The focused window goes to another workspace and the user stays here. The window keeps its
     /// node, takes the focus there, and is hidden until the user goes to that workspace.
     private mutating func sendFocused(to coord: Coord) {
-        guard coord != grid.current, let window = grid.currentWorkspace.focusedWindow else { return }
+        guard coord != currentCoord, let window = currentWorkspace.focusedWindow else { return }
         var sent: Node?
         editCurrent { workspace, _ in sent = workspace.remove(window) }
         guard let sent else { return }

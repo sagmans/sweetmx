@@ -15,13 +15,13 @@ public struct Presentation: Equatable, Sendable {
     public init(of state: WMState) {
         var placed: [WindowFrame] = []
         for display in state.orderedDisplays {
-            let workspace = state.grid.cells[display.current] ?? Workspace()
+            let workspace = state.grid.workspace(at: display.current)
             placed += layout(workspace, screenRect: display.screen, gaps: state.gaps, minimumSizes: state.minimumSizes)
         }
         frames = placed
         let visible = Set(placed.map(\.window))
         hidden = state.grid.cells.values.flatMap(\.windows).filter { !visible.contains($0) }.sorted()
-        focus = state.grid.currentWorkspace.focusedWindow
+        focus = state.currentWorkspace.focusedWindow
     }
 
     /// A presentation made by hand, for the state check's examples of a broken layout.
