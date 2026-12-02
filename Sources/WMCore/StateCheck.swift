@@ -11,17 +11,22 @@ public enum StateRule: String, CaseIterable, Sendable {
     /// Every split has a child, and the weights keep one scale: their mean is one and none is
     /// below `Split.minimumShare`.
     case splitShape = "split-shape"
-    /// The current cell exists, and no other workspace is empty.
+    /// Every connected display has a valid entry, a distinct active workspace, and `focusedDisplay`
+    /// stays synchronized with `grid.current` and `screen`.
+    case displays
+    /// Every active display cell exists, and no inactive workspace is empty.
     case gridCells = "grid-cells"
-    /// Visible frames never overlap.
+    /// Full-screen slot entries never duplicate a tiled/hidden window or leak into presentation.
+    case fullScreenSlots = "fullscreen-slots"
+    /// Visible frames never overlap on a display.
     case overlap
-    /// Visible frames stay on the screen and, with no gaps, cover all of it.
+    /// Visible frames stay on their display and, with no gaps, cover all of it.
     case coverage
-    /// A size limit names a window the model holds and is a real size, and while the view has
-    /// room every visible window has at least its smallest size.
+    /// A size limit names a window the model holds and is a real size, and while a display's view
+    /// has room every visible window on that display has at least its smallest size.
     case smallestSize = "smallest-size"
-    /// Every window across all workspaces is either visible inside the current view or hidden;
-    /// no window on an inactive workspace or outside `viewRoot` may appear on screen.
+    /// Every window across all workspaces is either visible inside a display's active view or
+    /// hidden; no window on an inactive workspace or outside `viewRoot` may appear on screen.
     case workspaceVisibility = "workspace-visibility"
 }
 
@@ -35,42 +40,112 @@ public extension WMState {
     /// Every rule this state breaks; empty for a sound state. A caller that already made the
     /// state's presentation passes it in, so a check after every input does the layout once.
     func violations(presentation: Presentation? = nil) -> [Violation] {
-        var found = duplicateNames()
-        if grid.cells[grid.current] == nil {
-            found.append(Violation(rule: .gridCells, detail: "current cell \(grid.current) has no workspace"))
+        var found = duplicateNames() + displayViolations()
+        let active = activeCoords
+        for coord in active where grid.cells[coord] == nil {
+            found.append(Violation(rule: .gridCells, detail: "active display cell \(coord) has no workspace"))
         }
         for (coord, workspace) in grid.cells {
-            if workspace.root == nil, coord != grid.current {
+            if workspace.root == nil, !active.contains(coord) {
                 found.append(Violation(rule: .gridCells, detail: "empty workspace kept at \(coord)"))
             }
             found += workspace.brokenReferences().map { Violation(rule: .references, detail: "\(coord): \($0)") }
             found += (workspace.root?.brokenSplits() ?? []).map { Violation(rule: .splitShape, detail: "\(coord): \($0)") }
         }
         let presentation = presentation ?? Presentation(of: self)
-        let frames = presentation.frames
-        let allWindows = Set(grid.cells.values.flatMap(\.windows))
-        return found + WMState.frameViolations(frames, screen: screen, gaps: gaps)
-            + sizeViolations(frames, held: allWindows) + visibilityViolations(presentation, allWindows: allWindows)
+        let treeWindows = Set(grid.cells.values.flatMap(\.windows))
+        return found
+            + fullScreenViolations(presentation, treeWindows: treeWindows)
+            + displayFrameAndSizeViolations(presentation, treeWindows: treeWindows)
+            + visibilityViolations(presentation, allWindows: treeWindows)
     }
 
-    private func visibilityViolations(_ presentation: Presentation, allWindows: Set<WindowID>) -> [Violation] {
-        let expectedVisible = Set(grid.currentWorkspace.visibleWindows)
-        let visible = Set(presentation.frames.map(\.window))
-        let hidden = Set(presentation.hidden)
+    private func displayViolations() -> [Violation] {
         var found: [Violation] = []
-        if !visible.isDisjoint(with: hidden) {
-            found.append(Violation(rule: .workspaceVisibility, detail: "a window appears in both frames and hidden"))
+        guard !displays.isEmpty else {
+            return [Violation(rule: .displays, detail: "no connected display exists")]
         }
-        if visible != expectedVisible {
-            found.append(Violation(rule: .workspaceVisibility, detail: "visible frames do not match the current workspace view"))
+        guard let focused = displays[focusedDisplay] else {
+            found.append(Violation(rule: .displays, detail: "focusedDisplay \(focusedDisplay.rawValue) is not connected"))
+            return found
         }
-        if hidden != allWindows.subtracting(expectedVisible) {
-            found.append(Violation(rule: .workspaceVisibility, detail: "hidden windows do not cover every window outside the current view"))
+        if focused.current != grid.current {
+            found.append(Violation(rule: .displays, detail: "grid.current \(grid.current) disagrees with focused display \(focused.current)"))
+        }
+        if focused.screen != screen {
+            found.append(Violation(rule: .displays, detail: "screen disagrees with focused display screen"))
+        }
+        var seenCoords: [Coord: DisplayID] = [:]
+        for (key, display) in displays {
+            if key != display.id {
+                found.append(Violation(rule: .displays, detail: "display key \(key.rawValue) mismatches display id \(display.id.rawValue)"))
+            }
+            if let existing = seenCoords[display.current] {
+                found.append(Violation(
+                    rule: .displays,
+                    detail: "displays \(existing.rawValue) and \(display.id.rawValue) both show workspace \(display.current)"
+                ))
+            } else {
+                seenCoords[display.current] = display.id
+            }
         }
         return found
     }
 
-    private func sizeViolations(_ frames: [WindowFrame], held: Set<WindowID>) -> [Violation] {
+    private func fullScreenViolations(_ presentation: Presentation, treeWindows: Set<WindowID>) -> [Violation] {
+        var found: [Violation] = []
+        let presented = Set(presentation.frames.map(\.window)).union(presentation.hidden)
+        for window in fullScreenSlots.keys.sorted() {
+            if treeWindows.contains(window) {
+                found.append(Violation(rule: .fullScreenSlots, detail: "window \(window.rawValue) is both in a workspace tree and in fullScreenSlots"))
+            }
+            if presented.contains(window) {
+                found.append(Violation(rule: .fullScreenSlots, detail: "full-screen window \(window.rawValue) leaked into presentation"))
+            }
+        }
+        return found
+    }
+
+    private func displayFrameAndSizeViolations(_ presentation: Presentation, treeWindows: Set<WindowID>) -> [Violation] {
+        let held = treeWindows.union(fullScreenSlots.keys)
+        var found = minimumSizeMetadataViolations(held: held)
+        let ordered = orderedDisplays
+        if ordered.count <= 1 {
+            found += WMState.frameViolations(presentation.frames, screen: screen, gaps: gaps)
+            found += workspaceSizeViolations(presentation.frames, workspace: grid.currentWorkspace, screen: screen)
+            return found
+        }
+        let framesByWindow = Dictionary(presentation.frames.map { ($0.window, $0) }, uniquingKeysWith: { first, _ in first })
+        for display in ordered {
+            let workspace = grid.cells[display.current] ?? Workspace()
+            let displayFrames = workspace.visibleWindows.compactMap { framesByWindow[$0] }
+            found += WMState.frameViolations(displayFrames, screen: display.screen, gaps: gaps)
+            found += workspaceSizeViolations(displayFrames, workspace: workspace, screen: display.screen)
+        }
+        return found
+    }
+
+    private func visibilityViolations(_ presentation: Presentation, allWindows: Set<WindowID>) -> [Violation] {
+        let expectedVisible = Set(orderedDisplays.flatMap { (grid.cells[$0.current] ?? Workspace()).visibleWindows })
+        let visible = Set(presentation.frames.map(\.window))
+        let hidden = Set(presentation.hidden)
+        var found: [Violation] = []
+        if presentation.frames.count != visible.count {
+            found.append(Violation(rule: .workspaceVisibility, detail: "a window appears more than once in presentation frames"))
+        }
+        if !visible.isDisjoint(with: hidden) {
+            found.append(Violation(rule: .workspaceVisibility, detail: "a window appears in both frames and hidden"))
+        }
+        if visible != expectedVisible {
+            found.append(Violation(rule: .workspaceVisibility, detail: "visible frames do not match the active display views"))
+        }
+        if hidden != allWindows.subtracting(expectedVisible) {
+            found.append(Violation(rule: .workspaceVisibility, detail: "hidden windows do not cover every window outside active display views"))
+        }
+        return found
+    }
+
+    private func minimumSizeMetadataViolations(held: Set<WindowID>) -> [Violation] {
         var found: [Violation] = []
         for (window, size) in minimumSizes {
             if !held.contains(window) {
@@ -80,7 +155,12 @@ public extension WMState {
                 found.append(Violation(rule: .smallestSize, detail: "window \(window.rawValue) has a size limit that is not a real size"))
             }
         }
-        guard viewHasRoom(grid.currentWorkspace, screenRect: screen, gaps: gaps, minimumSizes: minimumSizes) else { return found }
+        return found
+    }
+
+    private func workspaceSizeViolations(_ frames: [WindowFrame], workspace: Workspace, screen: Rect) -> [Violation] {
+        guard viewHasRoom(workspace, screenRect: screen, gaps: gaps, minimumSizes: minimumSizes) else { return [] }
+        var found: [Violation] = []
         for placed in frames {
             let smallest = minimumSize(of: placed.window)
             // Each edge is rounded to a whole point by itself, so a frame can lose up to one.
@@ -236,6 +316,9 @@ private enum BrokenExample {
         (.splitShape, state(row([leaf(1, node: 1), leaf(2, node: 2)], weights: [0.5, 0.5])).violations()),
         (.splitShape, state(Workspace(root: Node(id: NodeID(0), content: .split(Split(axis: .horizontal, nodes: []))), viewRoot: NodeID(0), focus: nil)).violations()),
         (.gridCells, state(Workspace(), extra: [Coord(x: 1, y: 0): Workspace()]).violations()),
+        // Two displays showing the same workspace, and a full-screen window duplicated in the tree.
+        (.displays, duplicateDisplayWorkspace.violations()),
+        (.fullScreenSlots, duplicateFullScreenWindow.violations()),
         (.overlap, WMState.frameViolations([WindowFrame(window: WindowID(1), frame: screen), WindowFrame(window: WindowID(2), frame: half)], screen: screen, gaps: .none)),
         (.coverage, WMState.frameViolations([WindowFrame(window: WindowID(1), frame: half)], screen: screen, gaps: .none)),
         (.coverage, WMState.frameViolations([WindowFrame(window: WindowID(1), frame: aside)], screen: screen, gaps: someGaps)),
@@ -256,6 +339,26 @@ private enum BrokenExample {
         Workspace(root: leaf(1, node: 1), viewRoot: NodeID(1), focus: NodeID(1)),
         extra: [Coord(x: 1, y: 0): Workspace(root: leaf(2, node: 2), viewRoot: NodeID(2), focus: NodeID(2))]
     )
+
+    private static let duplicateDisplayWorkspace: WMState = {
+        var broken = state(Workspace(root: leaf(1, node: 1), viewRoot: NodeID(1), focus: NodeID(1)))
+        broken.displays[DisplayID(2)] = DisplayState(id: DisplayID(2), screen: screen, current: .origin)
+        return broken
+    }()
+
+    private static let duplicateFullScreenWindow: WMState = {
+        var broken = state(Workspace(root: leaf(1, node: 1), viewRoot: NodeID(1), focus: NodeID(1)))
+        broken.fullScreenSlots[WindowID(1)] = FullScreenSlot(
+            workspace: .origin,
+            parentNode: nil,
+            parentAxis: nil,
+            anchorNode: nil,
+            anchorWindow: nil,
+            insertAfterAnchor: true,
+            weight: Split.unitWeight
+        )
+        return broken
+    }()
 
     /// A screen with room for `wide` and one window of the smallest size beside it.
     private static let roomy = Rect(x: 0, y: 0, width: 1000, height: 100)

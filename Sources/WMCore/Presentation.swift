@@ -2,22 +2,26 @@
 // the next. The reducer changes the state only; effects are always the difference between two
 // presentations, so no rule can forget to move, hide or focus a window.
 
-/// What the screen must show for one state: a frame for each visible window, the windows that are
-/// hidden, and the window with the focus.
+/// What the screen must show for one state: a frame for each visible window across all connected
+/// displays, the windows that are hidden, and the window with the focus.
 public struct Presentation: Equatable, Sendable {
-    /// Windows inside the current workspace's view, in tree order.
+    /// Windows inside each connected display's active view, ordered by display then tree order.
     public let frames: [WindowFrame]
-    /// Every other window the model knows, in ascending order: windows outside the zoomed view and
-    /// windows on other workspaces.
+    /// Every other window the model knows, in ascending order: windows outside zoomed views and
+    /// windows on workspaces not currently shown on any display.
     public let hidden: [WindowID]
     public let focus: WindowID?
 
     public init(of state: WMState) {
-        let current = state.grid.currentWorkspace
-        frames = layout(current, screenRect: state.screen, gaps: state.gaps, minimumSizes: state.minimumSizes)
-        let visible = Set(frames.map(\.window))
+        var placed: [WindowFrame] = []
+        for display in state.orderedDisplays {
+            let workspace = state.grid.cells[display.current] ?? Workspace()
+            placed += layout(workspace, screenRect: display.screen, gaps: state.gaps, minimumSizes: state.minimumSizes)
+        }
+        frames = placed
+        let visible = Set(placed.map(\.window))
         hidden = state.grid.cells.values.flatMap(\.windows).filter { !visible.contains($0) }.sorted()
-        focus = current.focusedWindow
+        focus = state.grid.currentWorkspace.focusedWindow
     }
 
     /// A presentation made by hand, for the state check's examples of a broken layout.

@@ -60,6 +60,7 @@ struct TOMLDocument: Sendable {
     struct Section: Sendable {
         let name: String
         let line: Int
+        let isArrayTable: Bool
         var entries: [Entry]
     }
 
@@ -68,15 +69,17 @@ struct TOMLDocument: Sendable {
     let sections: [Section]
 }
 
-/// Strict TOML 1.0 subset parser supporting single-segment `[section]` headers, bare and quoted
-/// keys, single-line strings, integers, finite floats, booleans, single-line scalar arrays, and
-/// `#` comments. Unsupported TOML constructs fail closed with the offending line number.
+/// Strict TOML 1.0 subset parser supporting single-segment `[section]` headers, single-segment
+/// `[[section]]` array tables, bare and quoted keys, single-line strings, integers, finite floats,
+/// booleans, single-line scalar arrays, and `#` comments. Unsupported TOML constructs fail closed
+/// with the offending line number.
 enum TOMLReader {
     enum Limit {
         /// Config files are a few kilobytes; this blocks accidentally loading a huge file.
         static let fileBytes = 256 * 1024
         static let lines = 10000
         static let entries = 2048
+        static let arrayTables = 256
         static let arrayElements = 64
         static let stringBytes = 1024
     }
@@ -111,7 +114,9 @@ enum TOMLReader {
         let lines = try splitAndValidateLines(scalars)
         var rootEntries: [TOMLDocument.Entry] = []
         var sections: [TOMLDocument.Section] = []
-        var sectionLines: [String: Int] = [:]
+        var regularSectionLines: [String: Int] = [:]
+        var arraySectionLines: [String: Int] = [:]
+        var totalArrayTables = 0
         var totalEntries = 0
 
         for (offset, slice) in lines.enumerated() {
@@ -122,12 +127,15 @@ enum TOMLReader {
                 continue
             }
             if cursor.peek == Scalar.openBracket {
-                let name = try parseSectionHeader(&cursor)
-                if let firstLine = sectionLines[name] {
-                    throw ConfigError(line: lineNumber, message: "duplicate section '[\(name)]' (first defined on line \(firstLine))")
-                }
-                sectionLines[name] = lineNumber
-                sections.append(TOMLDocument.Section(name: name, line: lineNumber, entries: []))
+                let header = try parseSectionHeader(&cursor)
+                try recordSectionHeader(
+                    header,
+                    line: lineNumber,
+                    regular: &regularSectionLines,
+                    arrays: &arraySectionLines,
+                    totalArrays: &totalArrayTables
+                )
+                sections.append(TOMLDocument.Section(name: header.name, line: lineNumber, isArrayTable: header.isArrayTable, entries: []))
                 continue
             }
             totalEntries += 1
@@ -142,6 +150,35 @@ enum TOMLReader {
             }
         }
         return TOMLDocument(rootEntries: rootEntries, sections: sections)
+    }
+
+    private static func recordSectionHeader(
+        _ header: (name: String, isArrayTable: Bool),
+        line: Int,
+        regular: inout [String: Int],
+        arrays: inout [String: Int],
+        totalArrays: inout Int
+    ) throws(ConfigError) {
+        if header.isArrayTable {
+            if let firstLine = regular[header.name] {
+                throw ConfigError(line: line, message: "section '[\(header.name)]' on line \(firstLine) cannot also be an array table '[[\(header.name)]]'")
+            }
+            totalArrays += 1
+            guard totalArrays <= Limit.arrayTables else {
+                throw ConfigError(line: line, message: "config exceeds maximum of \(Limit.arrayTables) array table entries")
+            }
+            if arrays[header.name] == nil {
+                arrays[header.name] = line
+            }
+        } else {
+            if let firstLine = regular[header.name] {
+                throw ConfigError(line: line, message: "duplicate section '[\(header.name)]' (first defined on line \(firstLine))")
+            }
+            if let firstLine = arrays[header.name] {
+                throw ConfigError(line: line, message: "array table '[[\(header.name)]]' on line \(firstLine) cannot also be a section '[\(header.name)]'")
+            }
+            regular[header.name] = line
+        }
     }
 
     // MARK: - Line Splitting & Control-Character Validation
@@ -188,10 +225,11 @@ enum TOMLReader {
 
     // MARK: - Headers & Entries
 
-    private static func parseSectionHeader(_ cursor: inout LineCursor) throws(ConfigError) -> String {
+    private static func parseSectionHeader(_ cursor: inout LineCursor) throws(ConfigError) -> (name: String, isArrayTable: Bool) {
         cursor.advance()
-        if cursor.peek == Scalar.openBracket {
-            throw cursor.error("array tables '[[' are not supported")
+        let isArrayTable = cursor.peek == Scalar.openBracket
+        if isArrayTable {
+            cursor.advance()
         }
         cursor.skipWhitespace()
         let name = try parseKey(&cursor)
@@ -206,8 +244,14 @@ enum TOMLReader {
             throw cursor.error("expected ']' to close section header")
         }
         cursor.advance()
+        if isArrayTable {
+            guard cursor.peek == Scalar.closeBracket else {
+                throw cursor.error("expected ']]' to close array table header")
+            }
+            cursor.advance()
+        }
         try cursor.expectEndOfLine()
-        return name
+        return (name, isArrayTable)
     }
 
     private static func parseEntry(_ cursor: inout LineCursor) throws(ConfigError) -> TOMLDocument.Entry {

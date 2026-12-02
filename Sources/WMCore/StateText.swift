@@ -16,11 +16,23 @@ public enum StateText {
         let workspace = state.grid.currentWorkspace
         let presentation = Presentation(of: state)
         let hidden = presentation.hidden.map { String($0.rawValue) }
-        return [
+        var output = [
             "grid \(state.grid.current.x),\(state.grid.current.y) workspaces \(state.grid.cells.count) zoom \(workspace.zoomDepth)",
-            "tree \(workspace.root.map { tree($0, in: workspace) } ?? nothing)",
-        ] + presentation.frames.map { "frame \($0.window.rawValue) \(rect($0.frame))" }
-            + ["hidden \(hidden.isEmpty ? nothing : hidden.joined(separator: " "))"]
+        ]
+        if state.displays.count > 1 {
+            for display in state.orderedDisplays {
+                let mark = display.id == state.focusedDisplay ? focusMark : ""
+                output.append("display \(display.id.rawValue) \(display.current.x),\(display.current.y) \(rect(display.screen))\(mark)")
+            }
+        }
+        output.append("tree \(workspace.root.map { tree($0, in: workspace) } ?? nothing)")
+        output += presentation.frames.map { "frame \($0.window.rawValue) \(rect($0.frame))" }
+        output.append("hidden \(hidden.isEmpty ? nothing : hidden.joined(separator: " "))")
+        if !state.fullScreenSlots.isEmpty {
+            let fullScreen = state.fullScreenSlots.keys.sorted().map { String($0.rawValue) }.joined(separator: " ")
+            output.append("fullscreen \(fullScreen)")
+        }
+        return output
     }
 
     public static func effect(_ effect: Effect) -> String {

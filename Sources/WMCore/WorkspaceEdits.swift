@@ -75,6 +75,118 @@ extension Workspace {
         return leaf
     }
 
+    /// Captures the tree slot of `window` before it leaves for macOS native full screen so exiting
+    /// full screen restores it beside the same sibling and split axis whenever possible.
+    func fullScreenSlot(for window: WindowID, in coord: Coord) -> FullScreenSlot? {
+        guard let root, let path = root.path(toWindow: window) else { return nil }
+        guard let index = path.last, let parentNode = root.node(at: path.dropLast()), let parentSplit = parentNode.split else {
+            return FullScreenSlot(
+                workspace: coord,
+                parentNode: nil,
+                parentAxis: nil,
+                anchorNode: nil,
+                anchorWindow: nil,
+                insertAfterAnchor: true,
+                weight: Split.unitWeight
+            )
+        }
+        let weight = parentSplit.children[index].weight
+        let (sibling, insertAfter): (Node?, Bool)
+        if index > 0 {
+            sibling = parentSplit.children[index - 1].node
+            insertAfter = true
+        } else if index + 1 < parentSplit.children.count {
+            sibling = parentSplit.children[index + 1].node
+            insertAfter = false
+        } else {
+            sibling = nil
+            insertAfter = true
+        }
+        let anchorWindow = sibling?.descend { insertAfter ? $0.children.last?.node : $0.children.first?.node }.window
+        return FullScreenSlot(
+            workspace: coord,
+            parentNode: parentNode.id,
+            parentAxis: parentSplit.axis,
+            anchorNode: sibling?.id,
+            anchorWindow: anchorWindow,
+            insertAfterAnchor: insertAfter,
+            weight: weight
+        )
+    }
+
+    /// Re-inserts `leaf` into its saved full-screen slot, restoring either its place in a surviving
+    /// parent split or re-wrapping a sibling that was hoisted when a 2-child split collapsed.
+    mutating func insert(_ leaf: Node, at slot: FullScreenSlot, ids: inout NodeIDSource) {
+        guard var tree = root else {
+            root = leaf
+            viewRoot = leaf.id
+            focus = leaf.id
+            return
+        }
+        if let parentID = slot.parentNode, let parentPath = tree.path(to: parentID),
+           let parentSplit = tree.node(at: parentPath)?.split
+        {
+            let targetIndex = slotInsertionIndex(in: parentSplit, slot: slot)
+            tree.updateSplit(at: parentPath) { $0.insert(leaf, at: targetIndex, weight: slot.weight) }
+            root = tree
+            focusReturning(leaf)
+            return
+        }
+        if let anchorPath = anchorPath(in: tree, for: slot) {
+            let axis = slot.parentAxis ?? .horizontal
+            let wrappedID = tree.node(at: anchorPath)?.id
+            let wrapper = ids.make()
+            tree.update(at: anchorPath) { node in
+                let nodes = slot.insertAfterAnchor ? [node, leaf] : [leaf, node]
+                var split = Split(axis: axis, nodes: nodes)
+                let leafIndex = slot.insertAfterAnchor ? 1 : 0
+                let bounded = slot.weight.isFinite ? min(max(slot.weight, Split.minimumShare), Split.maximumRestoredWeight) : Split.unitWeight
+                split.children[leafIndex].weight = bounded
+                split.settleWeights()
+                node = Node(id: wrapper, content: .split(split))
+            }
+            if wrappedID == viewRoot {
+                viewRoot = wrapper
+            }
+            root = tree
+            focusReturning(leaf)
+            return
+        }
+        insert(leaf, ids: &ids)
+    }
+
+    private func slotInsertionIndex(in split: Split, slot: FullScreenSlot) -> Int {
+        if let anchorNode = slot.anchorNode,
+           let index = split.children.firstIndex(where: { $0.node.id == anchorNode })
+        {
+            return slot.insertAfterAnchor ? index + 1 : index
+        }
+        if let anchorWindow = slot.anchorWindow,
+           let index = split.children.firstIndex(where: { $0.node.path(toWindow: anchorWindow) != nil })
+        {
+            return slot.insertAfterAnchor ? index + 1 : index
+        }
+        return slot.insertAfterAnchor ? split.children.count : 0
+    }
+
+    private func anchorPath(in tree: Node, for slot: FullScreenSlot) -> NodePath? {
+        if let anchorNode = slot.anchorNode, let path = tree.path(to: anchorNode) {
+            return path
+        }
+        if let anchorWindow = slot.anchorWindow, let path = tree.path(toWindow: anchorWindow) {
+            return path
+        }
+        return nil
+    }
+
+    private mutating func focusReturning(_ leaf: Node) {
+        if let window = leaf.window {
+            followFocus(to: window)
+        } else {
+            focus = leaf.id
+        }
+    }
+
     /// Follows a focus change that the system made. A window outside the zoomed view cannot have
     /// the focus while hidden, so the view widens to the nearest node that holds both.
     mutating func followFocus(to window: WindowID) {

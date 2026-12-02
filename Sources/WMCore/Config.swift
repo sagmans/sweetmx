@@ -7,7 +7,7 @@
 
 import Foundation
 
-/// Validated window manager configuration: gaps, named workspaces, and key bindings.
+/// Validated window manager configuration: gaps, named workspaces, key bindings, and per-app rules.
 public struct WMConfig: Equatable, Sendable {
     public enum Limit {
         public static let fileBytes = TOMLReader.Limit.fileBytes
@@ -18,6 +18,7 @@ public struct WMConfig: Equatable, Sendable {
         static let gaps = "gaps"
         static let workspaces = "workspaces"
         static let bindings = "bindings"
+        static let rules = "rules"
     }
 
     private enum GapKey {
@@ -28,47 +29,39 @@ public struct WMConfig: Equatable, Sendable {
     public let gaps: Gaps
     public let workspaces: WorkspaceMap
     public let bindings: BindingTable
+    public let rules: AppRuleTable
 
     /// Builds the built-in default config validated against `reserved`.
     public static func defaults(reserved: [ReservedShortcut] = ReservedShortcut.defaults) throws(ConfigError) -> WMConfig {
         let bindings = try defaultBindings(workspaces: .defaults, workspacesLine: nil, reserved: reserved)
-        return WMConfig(gaps: .none, workspaces: .defaults, bindings: bindings)
+        return WMConfig(gaps: .none, workspaces: .defaults, bindings: bindings, rules: .empty)
     }
 
     /// Parses and validates TOML config text against `reserved` SweetMX shortcuts.
     ///
     /// Missing sections fall back to their defaults (`[gaps]` -> none, `[workspaces]` -> built-in
-    /// grid map, `[bindings]` -> built-in bindings). When `[bindings]` is present, it replaces the
-    /// default binding table completely so users can unbind or rebind any default shortcut.
+    /// grid map, `[bindings]` -> built-in bindings, `[[rules]]` -> empty). When `[bindings]` is
+    /// present, it replaces the default binding table completely so users can unbind or rebind any
+    /// default shortcut.
     public static func parse(_ text: String, reserved: [ReservedShortcut] = ReservedShortcut.defaults) throws(ConfigError) -> WMConfig {
         let document = try TOMLReader.parse(text)
         if let first = document.rootEntries.first {
             throw ConfigError(
                 line: first.line,
-                message: "setting '\(first.key)' must appear inside [\(SectionName.gaps)], [\(SectionName.workspaces)], or [\(SectionName.bindings)]"
+                message: "setting '\(first.key)' must appear inside [\(SectionName.gaps)], [\(SectionName.workspaces)], [\(SectionName.bindings)], or [[\(SectionName.rules)]]"
             )
         }
 
-        var gapsSection: TOMLDocument.Section?
-        var workspacesSection: TOMLDocument.Section?
-        var bindingsSection: TOMLDocument.Section?
-        for section in document.sections {
-            switch section.name {
-            case SectionName.gaps: gapsSection = section
-            case SectionName.workspaces: workspacesSection = section
-            case SectionName.bindings: bindingsSection = section
-            default: throw ConfigError(line: section.line, message: "unknown section '[\(section.name)]'")
-            }
-        }
-
-        let gaps = try gapsSection.map(parseGaps) ?? .none
-        let workspaces = try workspacesSection.map(parseWorkspaces) ?? .defaults
-        let bindings: BindingTable = if let bindingsSection {
+        let sections = try classifySections(document.sections)
+        let gaps = try sections.gaps.map(parseGaps) ?? .none
+        let workspaces = try sections.workspaces.map(parseWorkspaces) ?? .defaults
+        let bindings: BindingTable = if let bindingsSection = sections.bindings {
             try parseBindings(bindingsSection, workspaces: workspaces, reserved: reserved)
         } else {
-            try defaultBindings(workspaces: workspaces, workspacesLine: workspacesSection?.line, reserved: reserved)
+            try defaultBindings(workspaces: workspaces, workspacesLine: sections.workspaces?.line, reserved: reserved)
         }
-        return WMConfig(gaps: gaps, workspaces: workspaces, bindings: bindings)
+        let rules = try AppRuleTable.parse(sections.rules, workspaces: workspaces)
+        return WMConfig(gaps: gaps, workspaces: workspaces, bindings: bindings, rules: rules)
     }
 
     /// Deterministic line-by-line text summary used by `wm-sim` scenario checks.
@@ -80,10 +73,47 @@ public struct WMConfig: Equatable, Sendable {
         for binding in bindings.entries {
             lines.append("bind \(binding.chord.displayName) -> \(binding.action.canonicalText)")
         }
+        for rule in rules.entries {
+            lines.append("rule \(rule.appID) \(rule.action.summaryText)")
+        }
         return lines
     }
 
     // MARK: - Section Validators
+
+    private struct ClassifiedSections {
+        var gaps: TOMLDocument.Section?
+        var workspaces: TOMLDocument.Section?
+        var bindings: TOMLDocument.Section?
+        var rules: [TOMLDocument.Section] = []
+    }
+
+    private static func classifySections(_ raw: [TOMLDocument.Section]) throws(ConfigError) -> ClassifiedSections {
+        var classified = ClassifiedSections()
+        for section in raw {
+            if section.isArrayTable {
+                switch section.name {
+                case SectionName.rules:
+                    classified.rules.append(section)
+                case SectionName.gaps, SectionName.workspaces, SectionName.bindings:
+                    throw ConfigError(line: section.line, message: "section '[\(section.name)]' cannot be an array table")
+                default:
+                    throw ConfigError(line: section.line, message: "unknown array table '[[\(section.name)]]'")
+                }
+            } else {
+                switch section.name {
+                case SectionName.gaps: classified.gaps = section
+                case SectionName.workspaces: classified.workspaces = section
+                case SectionName.bindings: classified.bindings = section
+                case SectionName.rules:
+                    throw ConfigError(line: section.line, message: "use '[[\(SectionName.rules)]]' to define per-app rules")
+                default:
+                    throw ConfigError(line: section.line, message: "unknown section '[\(section.name)]'")
+                }
+            }
+        }
+        return classified
+    }
 
     private static func parseGaps(_ section: TOMLDocument.Section) throws(ConfigError) -> Gaps {
         var inner: Double?

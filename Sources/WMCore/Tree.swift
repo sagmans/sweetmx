@@ -6,10 +6,14 @@
 typealias NodePath = [Int]
 
 extension Split {
-    /// A new child takes the mean weight, which is always one, so it gets the same share as an
-    /// average sibling whatever the earlier resizes were.
-    mutating func insert(_ child: Node, at index: Int) {
-        children.insert(Child(node: child, weight: Split.unitWeight), at: index)
+    /// Upper bound on a restored slot weight so returning from full screen never overwhelms siblings.
+    static let maximumRestoredWeight = 10.0
+
+    /// A new child takes the mean weight (`unitWeight`), or a clamped saved weight when returning
+    /// from native full screen, then settles weights back onto one scale.
+    mutating func insert(_ child: Node, at index: Int, weight: Double = Split.unitWeight) {
+        let bounded = weight.isFinite ? min(max(weight, Split.minimumShare), Split.maximumRestoredWeight) : Split.unitWeight
+        children.insert(Child(node: child, weight: bounded), at: index)
         settleWeights()
     }
 
