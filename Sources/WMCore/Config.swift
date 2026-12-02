@@ -73,6 +73,9 @@ public struct WMConfig: Equatable, Sendable {
         for binding in bindings.entries {
             lines.append("bind \(binding.chord.displayName) -> \(binding.action.canonicalText)")
         }
+        for binding in bindings.gestureEntries {
+            lines.append("bind \(binding.gesture.displayName) -> \(binding.action.canonicalText)")
+        }
         for rule in rules.entries {
             lines.append("rule \(rule.appID) \(rule.action.summaryText)")
         }

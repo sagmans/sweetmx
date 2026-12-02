@@ -1,4 +1,5 @@
 import AppKit
+import WMCore
 
 /// The window manager in the status menu: the on and off switch, and a line that says why tiling
 /// is not running when the user asked for it.
@@ -12,6 +13,9 @@ final class WindowManagerMenu: NSObject {
         static let reload = "Reload Window Manager Config"
         static let reloadHelp = "Reads window-manager.toml again and replaces active shortcuts if valid."
         static let configError = "Window Manager Config Error"
+        static let gestureGuidance = "Turn Off Conflicting System Gestures…"
+        static let gestureUnavailable = "Trackpad Gestures Unavailable"
+        static let gestureUnavailableHelp = "The macOS multitouch framework could not be loaded. Trackpad gestures are off, and all keyboard shortcuts keep working."
         static let permission = "Window Manager Needs Permission…"
         /// Names the parent pane only: the permission sits under "Accessibility" on macOS 26 and
         /// under "Device Control & Data Access" on macOS 27.
@@ -31,6 +35,10 @@ final class WindowManagerMenu: NSObject {
     /// Informational line shown only when the last config load or reload failed; tooltip holds the
     /// exact line number and reason.
     let configErrorItem = NSMenuItem(title: Title.configError, action: nil, keyEquivalent: "")
+    /// Shown while tiling is on with active gesture bindings and conflicting macOS 4-finger settings.
+    let gestureGuidanceItem = NSMenuItem(title: Title.gestureGuidance, action: #selector(openTrackpadSettings), keyEquivalent: "")
+    /// Shown only when the private touch framework failed to load; keyboard bindings stay active.
+    let gestureUnavailableItem = NSMenuItem(title: Title.gestureUnavailable, action: nil, keyEquivalent: "")
     /// Shown only while tiling is wanted and not allowed, so the cause is in the menu the user
     /// opens to see why windows stopped moving.
     let permissionItem = NSMenuItem(title: Title.permission, action: #selector(openSettings), keyEquivalent: "")
@@ -44,17 +52,30 @@ final class WindowManagerMenu: NSObject {
         reloadItem.target = self
         reloadItem.toolTip = Title.reloadHelp
         configErrorItem.isEnabled = false
+        gestureGuidanceItem.target = self
+        gestureUnavailableItem.isEnabled = false
+        gestureUnavailableItem.toolTip = Title.gestureUnavailableHelp
         permissionItem.target = self
         permissionItem.toolTip = Title.permissionHelp
         controller.onStatusChange = { [weak self] in self?.show($0) }
         controller.onConfigErrorChange = { [weak self] in self?.showConfigError($0) }
+        controller.onGestureConflictsChange = { [weak self] in self?.showGestureConflicts($0) }
+        controller.onGestureUnavailableChange = { [weak self] in self?.showGestureUnavailable($0) }
         controller.onWorkspaceIndicatorChange = { [weak self] indicator in
             self?.showWorkspace(indicator)
             onWorkspaceChange()
         }
         show(controller.status)
         showConfigError(controller.lastConfigError)
+        showGestureConflicts(controller.gestureConflicts)
+        showGestureUnavailable(controller.gestureUnavailableReason)
         showWorkspace(controller.workspaceIndicator)
+    }
+
+    /// Re-checks live macOS trackpad preferences when the status menu opens so disabled system
+    /// gestures clear the guidance item immediately.
+    func refreshOnMenuOpen() {
+        controller.refreshGestureConflicts()
     }
 
     @objc private func toggleEnabled() {
@@ -73,6 +94,10 @@ final class WindowManagerMenu: NSObject {
         NSWorkspace.shared.open(url)
     }
 
+    @objc private func openTrackpadSettings() {
+        TrackpadSettingsLink.open()
+    }
+
     private func show(_ status: WindowManagerController.Status) {
         // The dash says "chosen, not running", which the line below explains.
         item.state = switch status {
@@ -82,11 +107,24 @@ final class WindowManagerMenu: NSObject {
         }
         reloadItem.isHidden = status != .on
         permissionItem.isHidden = status != .needsPermission
+        if status != .on {
+            gestureGuidanceItem.isHidden = true
+            gestureUnavailableItem.isHidden = true
+        }
     }
 
     private func showConfigError(_ error: String?) {
         configErrorItem.isHidden = error == nil
         configErrorItem.toolTip = error
+    }
+
+    private func showGestureConflicts(_ conflicts: [SystemGestureConflict]) {
+        gestureGuidanceItem.isHidden = controller.status != .on || conflicts.isEmpty
+        gestureGuidanceItem.toolTip = conflicts.isEmpty ? nil : SystemGestureConflict.tooltipText(for: conflicts)
+    }
+
+    private func showGestureUnavailable(_ reason: String?) {
+        gestureUnavailableItem.isHidden = controller.status != .on || reason == nil
     }
 
     /// Updates the dropdown workspace status item; hidden when tiling is off.

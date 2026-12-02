@@ -38,6 +38,12 @@
             let status: String
             /// Number of active Carbon hotkeys registered by the window manager.
             let bindingsCount: Int
+            /// Number of active trackpad gesture bindings loaded from `window-manager.toml`.
+            let gestureBindingsCount: Int
+            /// Runtime status of the trackpad gesture monitor.
+            let gesturesStatus: String
+            /// Conflicting macOS 4/5-finger trackpad settings currently enabled.
+            let gestureConflicts: [String]
             /// Number of active per-app rules loaded from `window-manager.toml`.
             let rulesCount: Int
             /// Present when the last config load or reload failed.
@@ -50,6 +56,8 @@
             let menuWorkspaceLine: String?
             /// The most recently dispatched window manager hotkey, for live key and latency checks.
             let lastHotkey: ReportHotkey?
+            /// The most recently dispatched trackpad gesture, for live gesture and latency checks.
+            let lastGesture: ReportGesture?
             /// Current workspace identity, grid cell, and zoom depth; absent while tiling is off.
             let workspace: ReportWorkspace?
             /// All active workspaces in the grid with their per-workspace windows.
@@ -90,6 +98,15 @@
             let sequence: UInt64
             let chord: String
             let action: String
+            let dispatchedAtNs: UInt64
+        }
+
+        /// Metadata captured when a trackpad gesture dispatches, including recognition and dispatch uptime.
+        private struct ReportGesture: Encodable {
+            let sequence: UInt64
+            let gesture: String
+            let action: String
+            let recognizedAtNs: UInt64
             let dispatchedAtNs: UInt64
         }
 
@@ -170,6 +187,8 @@
         private var socket: ControlSocket?
         private var lastHotkey: ReportHotkey?
         private var hotkeySequence: UInt64 = 0
+        private var lastGesture: ReportGesture?
+        private var gestureSequence: UInt64 = 0
 
         init(
             controller: WindowManagerController,
@@ -192,6 +211,18 @@
                     sequence: hotkeySequence,
                     chord: chord.displayName,
                     action: action.canonicalText,
+                    dispatchedAtNs: dispatchedAt
+                )
+            }
+            controller.onGestureDispatched = { [weak self] gesture, action, recognizedAtNs in
+                let dispatchedAt = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
+                guard let self else { return }
+                gestureSequence &+= 1
+                lastGesture = ReportGesture(
+                    sequence: gestureSequence,
+                    gesture: gesture.displayName,
+                    action: action.canonicalText,
+                    recognizedAtNs: recognizedAtNs,
                     dispatchedAtNs: dispatchedAt
                 )
             }
@@ -305,12 +336,16 @@
             let report = Report(
                 status: statusText,
                 bindingsCount: controller.activeBindingsCount,
+                gestureBindingsCount: controller.activeGestureBindingsCount,
+                gesturesStatus: controller.touchStatus.summaryText,
+                gestureConflicts: controller.gestureConflicts.map(\.settingName),
                 rulesCount: controller.activeRulesCount,
                 configError: controller.lastConfigError,
                 launcherShortcuts: launcherShortcuts(),
                 menuBarTitle: menuBarTitle(),
                 menuWorkspaceLine: menuWorkspaceLine(),
                 lastHotkey: lastHotkey,
+                lastGesture: lastGesture,
                 workspace: currentWorkspace,
                 workspaces: workspaceCells,
                 displays: reportDisplays,

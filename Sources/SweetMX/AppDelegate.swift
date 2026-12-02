@@ -200,6 +200,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         menu.addItem(windowManagerMenu.workspaceItem)
         menu.addItem(windowManagerMenu.reloadItem)
         menu.addItem(windowManagerMenu.configErrorItem)
+        menu.addItem(windowManagerMenu.gestureGuidanceItem)
+        menu.addItem(windowManagerMenu.gestureUnavailableItem)
         menu.addItem(windowManagerMenu.permissionItem)
         menu.addItem(.separator())
         menu.addItem(loginItemMenu.item)
@@ -207,6 +209,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         item.menu = menu
         statusItem = item
         pasteRelaunch.onAttentionChange = { [weak self] needed in self?.showStatusBadge(needed) }
+        pasteRelaunch.onMenuOpen = { [weak self] in self?.windowManagerMenu.refreshOnMenuOpen() }
         pasteRelaunch.checkPermissionAtLaunch()
         updateStatusButton()
     }

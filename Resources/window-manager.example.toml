@@ -147,6 +147,15 @@ Z = [15, 1]
 "opt+z" = "goto Z"
 "opt+shift+z" = "send Z"
 
+# Trackpad gestures (4-finger swipes move across the grid naturally; 4/5-finger pinches zoom).
+# Disable macOS's conflicting 4-finger gestures under System Settings -> Trackpad -> More Gestures.
+"swipe-left-4" = "grid right"
+"swipe-right-4" = "grid left"
+"swipe-up-4" = "grid down"
+"swipe-down-4" = "grid up"
+"pinch-out-4" = "zoom in"
+"pinch-in-4" = "zoom out"
+
 # Optional per-app rules (uncomment and customize to match your apps).
 # Each [[rules]] block matches one macOS bundle identifier (`app_id`) and sets
 # either `float = true` (never tiled) or `workspace = "<name>"` (must exist in

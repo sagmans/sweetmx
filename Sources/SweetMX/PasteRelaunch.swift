@@ -24,6 +24,8 @@ final class PasteRelaunchMenu: NSObject, NSMenuDelegate, NSMenuItemValidation {
     private var needsAttention = false
     /// Lets the owner of the status item show or clear its badge; the menu does not own the button.
     var onAttentionChange: ((Bool) -> Void)?
+    /// Runs whenever the status menu opens so sibling menu controllers can refresh live macOS state.
+    var onMenuOpen: (() -> Void)?
     let item = NSMenuItem(title: Title.relaunch, action: #selector(relaunch), keyEquivalent: "")
 
     init(eventSource: EventSourceProtocol = SystemEventSource(), workspace: WorkspaceProtocol = SystemWorkspace()) {
@@ -44,6 +46,7 @@ final class PasteRelaunchMenu: NSObject, NSMenuDelegate, NSMenuItemValidation {
     /// later in the process, so the item is checked again each time the menu opens.
     func menuNeedsUpdate(_: NSMenu) {
         refresh()
+        onMenuOpen?()
     }
 
     private func refresh() {

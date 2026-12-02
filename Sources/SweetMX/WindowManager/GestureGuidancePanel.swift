@@ -1,0 +1,121 @@
+// Non-blocking first-enable notice explaining which macOS 4-finger trackpad gestures conflict
+// with SweetMX's window manager bindings, with a one-click jump to Trackpad -> More Gestures.
+//
+// Uses a floating non-modal NSPanel rather than `NSAlert.runModal()` so showing guidance never
+// blocks hotkeys, tiling reconciliation, or the launcher.
+
+import AppKit
+import SwiftUI
+import WMCore
+
+/// Opens System Settings directly at Trackpad -> More Gestures.
+enum TrackpadSettingsLink {
+    static let moreGesturesURL = URL(string: "x-apple.systempreferences:com.apple.Trackpad-Settings.extension?MoreGestures")
+
+    static func open() {
+        guard let url = moreGesturesURL else { return }
+        NSWorkspace.shared.open(url)
+    }
+}
+
+/// Non-blocking floating guidance panel presented once when the user first turns on the window
+/// manager while conflicting macOS 4-finger gestures are still enabled.
+final class GestureGuidancePanel {
+    private enum Copy {
+        static let windowTitle = "Trackpad Gesture Setup"
+        static let heading = "Turn Off Conflicting macOS Gestures"
+        static let openSettings = "Open Trackpad Settings"
+        static let dismiss = "Dismiss"
+    }
+
+    private enum Metrics {
+        static let width: CGFloat = 440
+        static let padding: CGFloat = 20
+        static let spacing: CGFloat = 12
+        static let buttonSpacing: CGFloat = 10
+        static let iconSize: CGFloat = 22
+    }
+
+    static let shared = GestureGuidancePanel()
+
+    private var panel: NSPanel?
+
+    private init() {}
+
+    /// Presents the non-blocking guidance panel listing every active `conflict`.
+    func show(conflicts: [SystemGestureConflict]) {
+        guard !conflicts.isEmpty else { return }
+        close()
+
+        let content = GestureGuidanceView(
+            heading: Copy.heading,
+            bodyText: SystemGestureConflict.noticeBody(for: conflicts),
+            openSettingsTitle: Copy.openSettings,
+            dismissTitle: Copy.dismiss,
+            onOpenSettings: { [weak self] in
+                TrackpadSettingsLink.open()
+                self?.close()
+            },
+            onDismiss: { [weak self] in
+                self?.close()
+            }
+        )
+        let host = NSHostingView(rootView: content)
+        let panel = NSPanel(
+            contentRect: NSRect(origin: .zero, size: host.fittingSize),
+            styleMask: [.titled, .closable, .nonactivatingPanel],
+            backing: .buffered,
+            defer: false
+        )
+        panel.title = Copy.windowTitle
+        panel.level = .floating
+        panel.isReleasedWhenClosed = false
+        panel.contentView = host
+        panel.setContentSize(host.fittingSize)
+        panel.center()
+        panel.orderFront(nil)
+        self.panel = panel
+    }
+
+    /// Closes the guidance panel if currently displayed.
+    func close() {
+        panel?.close()
+        panel = nil
+    }
+
+    private struct GestureGuidanceView: View {
+        let heading: String
+        let bodyText: String
+        let openSettingsTitle: String
+        let dismissTitle: String
+        let onOpenSettings: () -> Void
+        let onDismiss: () -> Void
+
+        var body: some View {
+            VStack(alignment: .leading, spacing: Metrics.spacing) {
+                HStack(spacing: Metrics.buttonSpacing) {
+                    Image(systemName: "hand.draw.fill")
+                        .font(.system(size: Metrics.iconSize))
+                        .foregroundStyle(.secondary)
+                        .accessibilityHidden(true)
+                    Text(heading)
+                        .font(.headline)
+                }
+                Text(bodyText)
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                HStack(spacing: Metrics.buttonSpacing) {
+                    Spacer()
+                    Button(dismissTitle, action: onDismiss)
+                        .keyboardShortcut(.cancelAction)
+                    Button(openSettingsTitle, action: onOpenSettings)
+                        .keyboardShortcut(.defaultAction)
+                        .buttonStyle(.borderedProminent)
+                }
+            }
+            .padding(Metrics.padding)
+            .frame(width: Metrics.width)
+        }
+    }
+}
