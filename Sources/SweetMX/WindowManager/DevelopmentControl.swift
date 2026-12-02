@@ -71,13 +71,20 @@
             let focused: Bool
             let workspace: ReportCoord
             let workspaceName: String?
+            let zoomDepth: Int
+            let focus: UInt32?
+            let windows: [UInt32]
             let screen: ReportFrame
 
-            init(_ display: DisplayState, focused: Bool, workspaces: WorkspaceMap) {
+            init(_ display: DisplayState, state: WMState, workspaces: WorkspaceMap) {
                 id = display.id.rawValue
-                self.focused = focused
-                workspace = ReportCoord(display.current)
-                workspaceName = workspaces.name(for: display.current)
+                focused = display.id == state.focusedDisplay
+                workspace = ReportCoord(state.currentCoord)
+                workspaceName = workspaces.name(for: state.currentCoord)
+                let tree = state.workspace(at: state.currentCoord, on: display.id)
+                zoomDepth = tree.zoomDepth
+                focus = tree.focusedWindow?.rawValue
+                windows = tree.windows.map(\.rawValue)
                 screen = ReportFrame(display.screen)
             }
         }
@@ -118,12 +125,13 @@
             let focus: UInt32?
             let windows: [UInt32]
 
-            init(coord: Coord, cell: Workspace, workspaces: WorkspaceMap) {
+            init(coord: Coord, cell: WorkspaceCell, focusedDisplay: DisplayID, workspaces: WorkspaceMap) {
                 name = workspaces.name(for: coord)
                 x = coord.x
                 y = coord.y
-                zoomDepth = cell.zoomDepth
-                focus = cell.focusedWindow?.rawValue
+                let focusedTree = cell.tree(for: focusedDisplay)
+                zoomDepth = focusedTree.zoomDepth
+                focus = focusedTree.focusedWindow?.rawValue
                 windows = cell.windows.map(\.rawValue)
             }
         }
@@ -153,6 +161,8 @@
             let pid: Int32
             /// Grid cell holding this window; absent while tiling is off or untracked.
             let workspace: ReportCoord?
+            /// Connected display holding this window; absent while tiling is off or untracked.
+            let display: UInt32?
             /// Absent while the model hides the window.
             let frame: ReportFrame?
             /// Absent when the window's app did not answer.
@@ -285,13 +295,23 @@
 
         private func encode(snapshot: WindowEngine.Snapshot?) -> ControlSocket.Reply {
             let workspaces = controller.activeWorkspaces
-            let currentWorkspace = snapshot?.state.map { ReportWorkspace(summary: $0.workspaceSummary, workspaces: workspaces) }
-            let workspaceCells = (snapshot?.state?.grid.cells ?? [:])
-                .sorted { ($0.key.y, $0.key.x) < ($1.key.y, $1.key.x) }
-                .map { ReportWorkspaceCell(coord: $0.key, cell: $0.value, workspaces: workspaces) }
-            let reportDisplays = (snapshot?.state?.orderedDisplays ?? []).map { display in
-                ReportDisplay(display, focused: display.id == snapshot?.state?.focusedDisplay, workspaces: workspaces)
-            }
+            let state = snapshot?.state
+            let currentWorkspace = state.map { ReportWorkspace(summary: $0.workspaceSummary, workspaces: workspaces) }
+            let workspaceCells = state.map { activeState in
+                activeState.grid.cells
+                    .sorted { ($0.key.y, $0.key.x) < ($1.key.y, $1.key.x) }
+                    .map {
+                        ReportWorkspaceCell(
+                            coord: $0.key,
+                            cell: $0.value,
+                            focusedDisplay: activeState.focusedDisplay,
+                            workspaces: workspaces
+                        )
+                    }
+            } ?? []
+            let reportDisplays = state.map { activeState in
+                activeState.orderedDisplays.map { ReportDisplay($0, state: activeState, workspaces: workspaces) }
+            } ?? []
             let report = Report(
                 status: statusText,
                 bindingsCount: controller.activeBindingsCount,
@@ -304,14 +324,16 @@
                 workspace: currentWorkspace,
                 workspaces: workspaceCells,
                 displays: reportDisplays,
-                fullScreenWindows: (snapshot?.state?.fullScreenWindows ?? []).map(\.rawValue),
-                screen: (snapshot?.state?.screen).map(ReportFrame.init),
-                state: snapshot?.state.map(StateText.lines) ?? [],
+                fullScreenWindows: (state?.fullScreenWindows ?? []).map(\.rawValue),
+                screen: (state?.screen).map(ReportFrame.init),
+                state: state.map(StateText.lines) ?? [],
                 windows: (snapshot?.windows ?? []).map { window in
-                    ReportWindow(
+                    let placement = state?.location(of: window.id)
+                    return ReportWindow(
                         id: window.id.rawValue,
                         pid: window.processID,
-                        workspace: snapshot?.state?.workspaceCoord(of: window.id).map(ReportCoord.init),
+                        workspace: placement.map { ReportCoord($0.coord) },
+                        display: placement?.display.rawValue,
                         frame: window.frame.map(ReportFrame.init),
                         actual: window.actual.map(ReportFrame.init)
                     )

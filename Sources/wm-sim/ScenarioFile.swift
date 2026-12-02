@@ -92,9 +92,12 @@ struct Simulation {
             case .create:
                 windowsOpened += 1
                 input = .event(.created(WindowID(windowsOpened)))
-            case let .createInWorkspace(coord):
+            case let .createOnDisplay(display):
                 windowsOpened += 1
-                input = .event(.createdInWorkspace(WindowID(windowsOpened), coord))
+                input = .event(.createdOnDisplay(WindowID(windowsOpened), display))
+            case let .createInWorkspace(coord, display):
+                windowsOpened += 1
+                input = .event(.createdInWorkspace(WindowID(windowsOpened), coord, display: display))
             case let .input(given):
                 input = given
             }

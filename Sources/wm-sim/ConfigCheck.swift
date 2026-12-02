@@ -136,13 +136,16 @@ enum ConfigCheck {
     ]
     private static let keySamples = [
         "ctrl+opt+h", "opt+ctrl+h", "cmd+space", "opt+space", "ctrl+opt+=", "ctrl+opt+-", "ctrl+opt+\\\\",
-        "ctrl+opt+return", "cmd+1", "opt+w", "f13", "a", "shift+a", "ctrl+ctrl+h", "ctrl+opt+nope", "ctrl+opt+0x31",
+        "ctrl+opt+return", "ctrl+opt+]", "ctrl+opt+[", "ctrl+opt+shift+]", "ctrl+opt+shift+[",
+        "cmd+1", "cmd+opt+1", "cmd+opt+0", "opt+w", "f13", "a", "shift+a", "ctrl+ctrl+h", "ctrl+opt+nope", "ctrl+opt+0x31",
         "inner", "outer", "W", "1", "bad name", "", "ctrl+opt+I",
         "app_id", "float", "workspace", "exec",
     ]
     private static let valueSamples = [
-        "\"focus left\"", "\"grid right\"", "\"zoom in\"", "\"zoom out\"", "\"split horizontal\"", "\"split vertical\"",
-        "\"move up\"", "\"resize left 0.1\"", "\"goto 1\"", "\"goto W\"", "\"goto 0 0\"", "\"send 1\"", "\"reload config\"",
+        "\"focus left\"", "\"focus display next\"", "\"focus display prev\"", "\"focus display left\"", "\"focus display bad\"",
+        "\"move up\"", "\"move display right\"", "\"move display next\"", "\"move display\"",
+        "\"grid right\"", "\"zoom in\"", "\"zoom out\"", "\"split horizontal\"", "\"split vertical\"",
+        "\"resize left 0.1\"", "\"goto 1\"", "\"goto W\"", "\"goto 0 0\"", "\"send 1\"", "\"reload config\"",
         "\"goto -9223372036854775808 0\"", "\"fly away\"", "\"goto MISSING\"", "'focus right'",
         "\"com.apple.TextEdit\"", "\"com.mitchellh.ghostty\"", "\"COM.APPLE.TEXTEDIT\"", "\"bad\"", "\"com..bad\"",
         "\".com.bad\"", "\"com.bad*\"", "\"1\"", "\"W\"", "\"MISSING\"",

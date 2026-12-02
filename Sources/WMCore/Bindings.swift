@@ -169,6 +169,11 @@ public struct BindingTable: Equatable, Sendable {
             ("ctrl+opt+right", "focus right"),
             ("ctrl+opt+up", "focus up"),
             ("ctrl+opt+down", "focus down"),
+            // Focus / move windows between displays
+            ("ctrl+opt+]", "focus display next"),
+            ("ctrl+opt+[", "focus display prev"),
+            ("ctrl+opt+shift+]", "move display next"),
+            ("ctrl+opt+shift+[", "move display prev"),
             // Move a window
             ("ctrl+opt+shift+h", "move left"),
             ("ctrl+opt+shift+j", "move down"),
@@ -180,13 +185,13 @@ public struct BindingTable: Equatable, Sendable {
             // Reload configuration
             ("ctrl+opt+r", "reload config"),
         ]
-        // Numbered workspaces: Cmd+1..9 -> 1..9, Cmd+0 -> 10 (and Cmd+Shift to send)
+        // Numbered workspaces: Cmd+1..9 -> 1..9, Cmd+0 -> 10 (and Cmd+Opt to send, avoiding macOS Cmd+Shift+3/4/5 screenshots)
         for index in 1 ... 9 {
             list.append(("cmd+\(index)", "goto \(index)"))
-            list.append(("cmd+shift+\(index)", "send \(index)"))
+            list.append(("cmd+opt+\(index)", "send \(index)"))
         }
         list.append(("cmd+0", "goto 10"))
-        list.append(("cmd+shift+0", "send 10"))
+        list.append(("cmd+opt+0", "send 10"))
         // Safe letter workspaces: Opt+<letter> to jump, Opt+Shift+<letter> to send
         for name in WorkspaceMap.defaultLetterNames {
             let key = name.asciiLowercased

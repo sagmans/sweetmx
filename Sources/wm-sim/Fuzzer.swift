@@ -151,13 +151,14 @@ struct Fuzzer {
     ]
 
     private enum EventKind: CaseIterable {
-        case created, createdInWorkspace, destroyed, focused, displayChanged, displaysChanged
-        case enteredFullScreen, exitedFullScreen, minimumSize, gapsChanged
+        case created, createdOnDisplay, createdInWorkspace, movedToDisplay, destroyed, focused
+        case displayChanged, displaysChanged, enteredFullScreen, exitedFullScreen, minimumSize, gapsChanged
 
         var weight: Int {
             switch self {
-            case .created: 12
-            case .createdInWorkspace: 3
+            case .created: 10
+            case .createdOnDisplay: 4
+            case .createdInWorkspace, .movedToDisplay: 3
             case .destroyed: 8
             case .focused, .minimumSize: 5
             case .displaysChanged: 4
@@ -168,16 +169,17 @@ struct Fuzzer {
     }
 
     private enum CommandKind: CaseIterable {
-        case focus, move, split, resize, zoomIn, zoomOut, gridMove, gotoWorkspace, sendToWorkspace
+        case focus, focusDisplay, move, moveToDisplay, split, resize, zoomIn, zoomOut
+        case gridMove, gotoWorkspace, sendToWorkspace
 
         var weight: Int {
             switch self {
-            case .move: 12
-            case .focus: 10
+            case .move: 11
+            case .focus: 9
             case .zoomIn: 8
             case .zoomOut: 7
             case .split, .resize, .gridMove: 6
-            case .sendToWorkspace: 4
+            case .sendToWorkspace, .focusDisplay, .moveToDisplay: 4
             case .gotoWorkspace: 3
             }
         }
@@ -265,8 +267,11 @@ struct Fuzzer {
     private mutating func nextEvent(_ kind: EventKind) -> WindowEvent {
         switch kind {
         case .created where live.count < Fuzzer.windowCeiling: .created(openWindow())
-        case .createdInWorkspace where live.count < Fuzzer.windowCeiling: .createdInWorkspace(openWindow(), cell())
-        case .created, .createdInWorkspace, .destroyed: .destroyed(closeWindow())
+        case .createdOnDisplay where live.count < Fuzzer.windowCeiling: .createdOnDisplay(openWindow(), someDisplayID())
+        case .createdInWorkspace where live.count < Fuzzer.windowCeiling:
+            .createdInWorkspace(openWindow(), cell(), display: oneIn(2) ? nil : someDisplayID())
+        case .created, .createdOnDisplay, .createdInWorkspace, .destroyed: .destroyed(closeWindow())
+        case .movedToDisplay: .movedToDisplay(someWindow(), someDisplayID())
         case .focused: .focused(someWindow())
         case .displayChanged: .displayChanged(pick(Fuzzer.screens, or: Fuzzer.screens[0]))
         case .displaysChanged: .displaysChanged(nextDisplays())
@@ -275,6 +280,14 @@ struct Fuzzer {
         case .minimumSize: .minimumSize(someWindow(), pick(Fuzzer.sizeLimits, or: .smallestWindow))
         case .gapsChanged: .gapsChanged(pick(Fuzzer.gapSettings, or: .none))
         }
+    }
+
+    private mutating func someDisplayID() -> DisplayID {
+        let connected = state.orderedDisplays.map(\.id)
+        if !connected.isEmpty, !oneIn(Fuzzer.strangerOdds) {
+            return pick(connected, or: .main)
+        }
+        return pick(Fuzzer.displayIDs, or: .main)
     }
 
     private mutating func nextDisplays() -> [DisplayScreen] {
@@ -316,7 +329,9 @@ struct Fuzzer {
     private mutating func nextCommand(_ kind: CommandKind) -> Command {
         switch kind {
         case .focus: .focus(direction())
+        case .focusDisplay: .focusDisplay(pick(DisplayTarget.allCases, or: .next))
         case .move: .move(direction())
+        case .moveToDisplay: .moveToDisplay(pick(DisplayTarget.allCases, or: .next))
         case .split: .split(pick(Axis.allCases, or: .horizontal))
         case .resize: .resize(direction(), amount: pick(Fuzzer.resizeAmounts, or: 0))
         case .zoomIn: .zoomIn

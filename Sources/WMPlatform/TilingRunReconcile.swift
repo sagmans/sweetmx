@@ -51,8 +51,7 @@ extension TilingRun {
     /// by per-app rule, or no longer a window to tile.
     func reconcile(
         _ processes: [pid_t],
-        trigger: FocusTracker.Trigger = .passive,
-        initialDiscovery: Bool = false
+        trigger: FocusTracker.Trigger = .passive
     ) {
         guard phase.isActive else { return }
         var inputs: [Input] = []
@@ -68,7 +67,7 @@ extension TilingRun {
                                          knownSize: frame.size,
                                          placement: first.isInPlace ? .tiled(settled: nil) : .hidden)
             _ = attempt(processID) { () throws(AccessibilityFailure) in try applications[processID]?.observer?.watch(window) }
-            inputs.append(creationInput(for: window.id, processID: processID, frame: first.isInPlace ? frame : nil, initialDiscovery: initialDiscovery))
+            inputs.append(creationInput(for: window.id, processID: processID, frame: first.placementFrame))
         }
         step(inputs, raise: false)
         followSystemFocus(trigger: trigger)
@@ -143,7 +142,11 @@ extension TilingRun {
             if known.placement == .fullScreen, state.isFullScreen(window.id) {
                 inputs.append(.event(.exitedFullScreen(window.id)))
             } else {
-                inputs.append(creationInput(for: window.id, processID: processID, frame: nil, initialDiscovery: false))
+                let frame = attempt(processID) { () throws(AccessibilityFailure) in try window.frame() }
+                let visibleFrame = frame.flatMap {
+                    configuration.display.isHidden($0, tolerance: AccessibleWindow.frameTolerance) ? nil : $0
+                }
+                inputs.append(creationInput(for: window.id, processID: processID, frame: visibleFrame))
             }
         } else if let frame = attempt(processID, { () throws(AccessibilityFailure) in try window.frame() }) {
             found.append((window, processID, frame))
@@ -153,18 +156,14 @@ extension TilingRun {
     private func creationInput(
         for id: WindowID,
         processID: pid_t,
-        frame: Rect?,
-        initialDiscovery: Bool
+        frame: Rect?
     ) -> Input {
+        let display = frame.map { configuration.display.displayID(containing: $0) }
         if case let .workspace(_, coord) = appRule(for: processID) {
-            return .event(.createdInWorkspace(id, coord))
+            return .event(.createdInWorkspace(id, coord, display: display))
         }
-        if initialDiscovery,
-           configuration.display.monitors.count > 1,
-           let frame,
-           let coord = state.workspaceCoord(for: configuration.display.displayID(containing: frame))
-        {
-            return .event(.createdInWorkspace(id, coord))
+        if let display {
+            return .event(.createdOnDisplay(id, display))
         }
         return .event(.created(id))
     }
@@ -172,14 +171,18 @@ extension TilingRun {
     /// The frame to give a new window back at the end. It is the frame the window has now,
     /// with two exceptions: a window an earlier stop or crash rescue could not restore keeps the
     /// frame on record, and any other window found parked at the hiding corner gets a place on the
-    /// screen. `isInPlace` is false when the window may still sit at the hiding corner.
-    private func firstFrame(of id: WindowID, now frame: Rect) -> (frame: Rect, isInPlace: Bool) {
+    /// screen. `isInPlace` is false when the window may still sit at the hiding corner, and
+    /// `placementFrame` identifies which physical display should own the window (nil falls back to
+    /// `focusedDisplay`).
+    private func firstFrame(of id: WindowID, now frame: Rect) -> (frame: Rect, isInPlace: Bool, placementFrame: Rect?) {
         if let recorded = StrandedWindows.adopt(id, clampTo: configuration.display) {
-            return (recorded.original, !recorded.needsReveal)
+            return (recorded.original, !recorded.needsReveal, recorded.original)
         }
-        guard configuration.display.hidingCorner.holds(frame, tolerance: AccessibleWindow.frameTolerance) else { return (frame, true) }
+        guard configuration.display.hidingCorner.holds(frame, tolerance: AccessibleWindow.frameTolerance) else {
+            return (frame, true, frame)
+        }
         let area = configuration.display.tilingArea
-        return (Rect(x: area.x, y: area.y, width: frame.width, height: frame.height), false)
+        return (Rect(x: area.x, y: area.y, width: frame.width, height: frame.height), false, nil)
     }
 
     /// Removes a managed window from the tiling tree while macOS holds it in native full screen,
@@ -235,12 +238,12 @@ extension TilingRun {
         }
     }
 
-    /// Puts back every tiled window of an app that moved away from its settled frame, routing any
-    /// native full-screen or floating classification change through `reconcile` so transitions live
-    /// in one place without extra `AXFullScreen` IPC on stationary windows.
+    /// Reconciles tiled windows of an app that moved away from their settled frames: reassigns a
+    /// genuine user drag across monitors to the target display's tree, routes native full-screen or
+    /// floating transitions through `reconcile`, and snaps same-display drags back into their tile.
     private func settle(_ processID: pid_t) {
         guard phase.isActive else { return }
-        var moved: [(id: WindowID, previousSettled: Rect?)] = []
+        var moved: [(id: WindowID, previousSettled: Rect?, actual: Rect)] = []
         var needsReconcile = false
         for id in windows(of: processID) {
             guard let placement = tracked[id]?.placement else { continue }
@@ -256,7 +259,7 @@ extension TilingRun {
                 if attempt(on: id, { window throws(AccessibilityFailure) in try window.classify() }) != .tileable {
                     needsReconcile = true
                 } else {
-                    moved.append((id: id, previousSettled: settled))
+                    moved.append((id: id, previousSettled: settled, actual: actual))
                 }
             case .hidden, .floating:
                 continue
@@ -265,11 +268,32 @@ extension TilingRun {
         if needsReconcile {
             reconcile([processID])
         }
-        // Only re-place windows that `reconcile` did not already move to a new settled frame.
-        let remainingMoved = moved.compactMap { entry -> WindowID? in
+        var crossDisplayInputs: [Input] = []
+        var remainingMoved: [(id: WindowID, previousSettled: Rect?)] = []
+        let multiDisplay = configuration.display.monitors.count > 1
+        for entry in moved {
+            guard tracked[entry.id]?.placement == .tiled(settled: entry.previousSettled) else { continue }
+            if multiDisplay,
+               entry.previousSettled != nil,
+               !configuration.display.isHidden(entry.actual, tolerance: AccessibleWindow.frameTolerance),
+               let sourceDisplay = state.displayID(of: entry.id)
+            {
+                let targetDisplay = configuration.display.displayID(containing: entry.actual)
+                if targetDisplay != sourceDisplay {
+                    crossDisplayInputs.append(.event(.movedToDisplay(entry.id, targetDisplay)))
+                    continue
+                }
+            }
+            remainingMoved.append((id: entry.id, previousSettled: entry.previousSettled))
+        }
+        if !crossDisplayInputs.isEmpty {
+            step(crossDisplayInputs, raise: false)
+        }
+        // Only re-place windows that neither `reconcile` nor a cross-display drag already settled.
+        let snapBack = remainingMoved.compactMap { entry -> WindowID? in
             guard tracked[entry.id]?.placement == .tiled(settled: entry.previousSettled) else { return nil }
             return entry.id
         }
-        replace(remainingMoved)
+        replace(snapBack)
     }
 }

@@ -10,13 +10,15 @@ enum ScenarioStep: Equatable {
     /// A new window. The simulator numbers windows 1, 2, 3 in the order they open, so a scenario
     /// never has to invent window numbers and cannot open the same one twice by mistake.
     case create
-    /// A new window placed directly onto `Coord` (proving per-app workspace rules and multi-display placement).
-    case createInWorkspace(Coord)
+    /// A new window placed directly onto `DisplayID` in `currentCoord`.
+    case createOnDisplay(DisplayID)
+    /// A new window placed directly onto `Coord` and optional `DisplayID` (proving per-app rules and multi-display placement).
+    case createInWorkspace(Coord, display: DisplayID?)
     case input(Input)
 
     var opensWindow: Bool {
         switch self {
-        case .create, .createInWorkspace: true
+        case .create, .createOnDisplay, .createInWorkspace: true
         case .input: false
         }
     }
@@ -58,7 +60,17 @@ enum ScenarioParser {
     /// say that a window opened.
     private static let events: [String: @Sendable (inout Words) throws(TextSyntaxError) -> ScenarioStep] = [
         "create": { _ in .create },
-        "create-at": { words throws(TextSyntaxError) in try .createInWorkspace(CommandText.parseWorkspaceTarget(&words)) },
+        "create-on": { words throws(TextSyntaxError) in
+            let display = try parseDisplayID(&words)
+            if words.rest.isEmpty {
+                return .createOnDisplay(display)
+            }
+            return try .createInWorkspace(CommandText.parseWorkspaceTarget(&words), display: display)
+        },
+        "create-at": { words throws(TextSyntaxError) in try .createInWorkspace(CommandText.parseWorkspaceTarget(&words), display: nil) },
+        "drag-display": { words throws(TextSyntaxError) in
+            try .input(.event(.movedToDisplay(words.window(), parseDisplayID(&words))))
+        },
         "destroy": { words throws(TextSyntaxError) in try .input(.event(.destroyed(words.window()))) },
         "focused": { words throws(TextSyntaxError) in try .input(.event(.focused(words.window()))) },
         "screen": { words throws(TextSyntaxError) in
@@ -76,6 +88,14 @@ enum ScenarioParser {
 
     private static let maxDisplaysPerLine = 8
 
+    private static func parseDisplayID(_ words: inout Words) throws(TextSyntaxError) -> DisplayID {
+        let rawID = try words.integer()
+        guard rawID > 0, let id = UInt32(exactly: rawID) else {
+            throw TextSyntaxError(message: "expected a positive display number, not '\(rawID)'")
+        }
+        return DisplayID(id)
+    }
+
     private static func parseDisplays(_ words: inout Words) throws(TextSyntaxError) -> [DisplayScreen] {
         guard !words.rest.isEmpty else {
             throw TextSyntaxError(message: "expected at least one display (id x y width height)")
@@ -85,12 +105,9 @@ enum ScenarioParser {
             guard screens.count < maxDisplaysPerLine else {
                 throw TextSyntaxError(message: "expected at most \(maxDisplaysPerLine) displays")
             }
-            let rawID = try words.integer()
-            guard rawID > 0, let id = UInt32(exactly: rawID) else {
-                throw TextSyntaxError(message: "expected a positive display number, not '\(rawID)'")
-            }
+            let displayID = try parseDisplayID(&words)
             let rect = try Rect(x: words.number(), y: words.number(), width: words.number(), height: words.number())
-            screens.append(DisplayScreen(id: DisplayID(id), frame: rect))
+            screens.append(DisplayScreen(id: displayID, frame: rect))
         }
         return screens
     }

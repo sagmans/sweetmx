@@ -15,7 +15,7 @@ public struct Presentation: Equatable, Sendable {
     public init(of state: WMState) {
         var placed: [WindowFrame] = []
         for display in state.orderedDisplays {
-            let workspace = state.grid.workspace(at: display.current)
+            let workspace = state.workspace(at: state.currentCoord, on: display.id)
             placed += layout(workspace, screenRect: display.screen, gaps: state.gaps, minimumSizes: state.minimumSizes)
         }
         frames = placed

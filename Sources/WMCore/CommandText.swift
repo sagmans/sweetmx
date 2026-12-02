@@ -20,14 +20,27 @@ public enum CommandText {
     static let numberFormat = "%.6g"
 
     public static let directions: [String: Direction] = ["left": .left, "right": .right, "up": .up, "down": .down]
+    private static let displayKeyword = "display"
+    private static let displayTargets: [String: DisplayTarget] = [
+        "left": .direction(.left),
+        "right": .direction(.right),
+        "up": .direction(.up),
+        "down": .direction(.down),
+        "next": .next,
+        "prev": .prev,
+    ]
     private static let axes: [String: Axis] = ["horizontal": .horizontal, "vertical": .vertical]
     private static let zooms: [String: Command] = ["in": .zoomIn, "out": .zoomOut]
 
     /// Every command word and how its arguments are read. A table, so the format is in one place
     /// and a new command is one row.
     private static let readers: [String: @Sendable (inout Words, WorkspaceMap) throws(TextSyntaxError) -> Command] = [
-        "focus": { words, _ throws(TextSyntaxError) in try .focus(words.oneOf(directions, "a direction")) },
-        "move": { words, _ throws(TextSyntaxError) in try .move(words.oneOf(directions, "a direction")) },
+        "focus": { words, _ throws(TextSyntaxError) in
+            try parseDirectionOrDisplay(&words, window: Command.focus, display: Command.focusDisplay)
+        },
+        "move": { words, _ throws(TextSyntaxError) in
+            try parseDirectionOrDisplay(&words, window: Command.move, display: Command.moveToDisplay)
+        },
         "split": { words, _ throws(TextSyntaxError) in try .split(words.oneOf(axes, "an axis")) },
         "resize": { words, _ throws(TextSyntaxError) in try .resize(words.oneOf(directions, "a direction"), amount: words.number()) },
         "zoom": { words, _ throws(TextSyntaxError) in try words.oneOf(zooms, "in or out") },
@@ -62,7 +75,9 @@ public enum CommandText {
     public static func format(_ command: Command) -> String {
         switch command {
         case let .focus(direction): "focus \(format(direction))"
+        case let .focusDisplay(target): "focus \(displayKeyword) \(format(target))"
         case let .move(direction): "move \(format(direction))"
+        case let .moveToDisplay(target): "move \(displayKeyword) \(format(target))"
         case let .split(axis): "split \(axis == .horizontal ? "horizontal" : "vertical")"
         case let .resize(direction, amount): "resize \(format(direction)) \(String(format: numberFormat, amount))"
         case .zoomIn: "zoom in"
@@ -71,6 +86,18 @@ public enum CommandText {
         case let .gotoWorkspace(coord): "goto \(coord.x) \(coord.y)"
         case let .sendToWorkspace(coord): "send \(coord.x) \(coord.y)"
         }
+    }
+
+    private static func parseDirectionOrDisplay(
+        _ words: inout Words,
+        window: (Direction) -> Command,
+        display: (DisplayTarget) -> Command
+    ) throws(TextSyntaxError) -> Command {
+        if words.peek == displayKeyword {
+            _ = try words.next("'\(displayKeyword)'")
+            return try display(words.oneOf(displayTargets, "a display target"))
+        }
+        return try window(words.oneOf(directions, "a direction"))
     }
 
     /// Accepts either `<workspace-name>` (one word) or `<x> <y>` (two bounded integers).
@@ -100,6 +127,14 @@ public enum CommandText {
         case .right: "right"
         case .up: "up"
         case .down: "down"
+        }
+    }
+
+    private static func format(_ target: DisplayTarget) -> String {
+        switch target {
+        case let .direction(direction): format(direction)
+        case .next: "next"
+        case .prev: "prev"
         }
     }
 }

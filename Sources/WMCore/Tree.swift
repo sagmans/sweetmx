@@ -102,10 +102,15 @@ extension Node {
 
     /// Every window below this node, in the order the layout places them.
     var windows: [WindowID] {
-        var found: [WindowID] = []
+        leafNodes.compactMap(\.window)
+    }
+
+    /// Every window leaf node below this node, preserving node IDs in layout traversal order.
+    var leafNodes: [Node] {
+        var found: [Node] = []
         visit { node in
-            if let window = node.window {
-                found.append(window)
+            if node.window != nil {
+                found.append(node)
             }
         }
         return found
@@ -232,6 +237,11 @@ public extension Workspace {
     /// Every window in this workspace in layout traversal order.
     var windows: [WindowID] {
         root?.windows ?? []
+    }
+
+    /// Every window leaf node in this workspace in layout traversal order.
+    var leafNodes: [Node] {
+        root?.leafNodes ?? []
     }
 
     /// Windows inside the current zoomed view in layout traversal order.

@@ -76,11 +76,11 @@ extension Workspace {
     }
 
     /// Captures the tree slot of `window` before it leaves for macOS native full screen so exiting
-    /// full screen restores it beside the same sibling and split axis whenever possible.
-    func fullScreenSlot(for window: WindowID, in coord: Coord) -> FullScreenSlot? {
+    /// full screen restores it beside the same sibling and split axis on its original display.
+    func fullScreenSlot(for window: WindowID, in coord: Coord, on display: DisplayID) -> FullScreenSlot? {
         guard let root, let path = root.path(toWindow: window) else { return nil }
         guard let index = path.last, let parentNode = root.node(at: path.dropLast()), let parentSplit = parentNode.split else {
-            return FullScreenSlot(workspace: coord, location: .soleRoot)
+            return FullScreenSlot(workspace: coord, display: display, location: .soleRoot)
         }
         let weight = parentSplit.children[index].weight
         let (sibling, insertAfter): (Node?, Bool)
@@ -97,6 +97,7 @@ extension Workspace {
         let anchorWindow = sibling?.descend { insertAfter ? $0.children.last?.node : $0.children.first?.node }.window
         return FullScreenSlot(
             workspace: coord,
+            display: display,
             location: .split(
                 parentNode: parentNode.id,
                 axis: parentSplit.axis,

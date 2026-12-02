@@ -177,7 +177,7 @@ final class TilingRun: @unchecked Sendable {
     func start(with running: [WindowEngine.Application]) {
         let managed = running.filter(manages)
         managed.forEach(attach)
-        reconcile(managed.map(\.processID), initialDiscovery: true)
+        reconcile(managed.map(\.processID))
         logger.info("Window tiling started: applications=\(managed.count, privacy: .public) windows=\(self.tracked.count, privacy: .public)")
     }
 

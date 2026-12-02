@@ -181,13 +181,14 @@ struct FocusTracker {
         if suppressedWindows[ref.window] != nil {
             return true
         }
-        guard isHidden else { return false }
-        if suppressedProcesses[ref.processID] != nil {
+        // While activating an app for a specific target window, ignore any stale window report of
+        // that same app (whether hidden on another workspace or visible on another monitor) until
+        // the target arrives or the grace period expires.
+        if let expected, expected.ref.processID == ref.processID, ref.window != expected.ref.window {
             return true
         }
-        // While activating an app for a specific visible window, ignore any stale hidden window
-        // of that same app (for example a non-native toolkit falling back to `AXMainWindow`).
-        if let expected, expected.ref.processID == ref.processID, ref.window != expected.ref.window {
+        guard isHidden else { return false }
+        if suppressedProcesses[ref.processID] != nil {
             return true
         }
         return false

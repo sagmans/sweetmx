@@ -11,10 +11,11 @@ public enum StateRule: String, CaseIterable, Sendable {
     /// Every split has a child, and the weights keep one scale: their mean is one and none is
     /// below `Split.minimumShare`.
     case splitShape = "split-shape"
-    /// Every connected display has a valid entry, a distinct active workspace, and a connected
-    /// `focusedDisplay`.
+    /// Connected displays have valid geometry, valid `primaryDisplay` and `focusedDisplay`, no
+    /// tree stored under a disconnected display, and clean reconnect evacuation records.
     case displays
-    /// Every active display cell exists, and no inactive workspace is empty.
+    /// The synced active workspace cell exists, no inactive workspace cell is empty, and no empty
+    /// display tree is stored inside a cell.
     case gridCells = "grid-cells"
     /// Full-screen slot entries never duplicate a tiled/hidden window or leak into presentation.
     case fullScreenSlots = "fullscreen-slots"
@@ -25,8 +26,9 @@ public enum StateRule: String, CaseIterable, Sendable {
     /// A size limit names a window the model holds and is a real size, and while a display's view
     /// has room every visible window on that display has at least its smallest size.
     case smallestSize = "smallest-size"
-    /// Every window across all workspaces is either visible inside a display's active view or
-    /// hidden; no window on an inactive workspace or outside `viewRoot` may appear on screen.
+    /// Every window across all workspaces is either visible inside a connected display's view on
+    /// `currentCoord` or hidden; no window on an inactive workspace or outside `viewRoot` may
+    /// appear on screen.
     case workspaceVisibility = "workspace-visibility"
 }
 
@@ -40,44 +42,55 @@ public extension WMState {
     /// Every rule this state breaks; empty for a sound state. A caller that already made the
     /// state's presentation passes it in, so a check after every input does the layout once.
     func violations(presentation: Presentation? = nil) -> [Violation] {
-        var found = duplicateNames() + displayViolations()
-        let active = activeCoords
-        for coord in active where grid.cells[coord] == nil {
-            found.append(Violation(rule: .gridCells, detail: "active display cell \(coord) has no workspace"))
+        let treeWindows = Set(grid.cells.values.flatMap(\.windows))
+        var found = duplicateNames() + displayViolations(treeWindows: treeWindows)
+        if grid.cells[currentCoord] == nil {
+            found.append(Violation(rule: .gridCells, detail: "active workspace cell \(currentCoord) is missing"))
         }
-        for (coord, workspace) in grid.cells {
-            if workspace.root == nil, !active.contains(coord) {
+        for (coord, cell) in grid.cells {
+            if cell.isEmpty, coord != currentCoord {
                 found.append(Violation(rule: .gridCells, detail: "empty workspace kept at \(coord)"))
             }
-            found += workspace.brokenReferences().map { Violation(rule: .references, detail: "\(coord): \($0)") }
-            found += (workspace.root?.brokenSplits() ?? []).map { Violation(rule: .splitShape, detail: "\(coord): \($0)") }
+            for (displayID, workspace) in cell.displays {
+                if workspace.root == nil {
+                    found.append(Violation(rule: .gridCells, detail: "empty display tree kept at \(coord) on display \(displayID.rawValue)"))
+                }
+                found += workspace.brokenReferences().map { Violation(rule: .references, detail: "\(coord)@\(displayID.rawValue): \($0)") }
+                found += (workspace.root?.brokenSplits() ?? []).map { Violation(rule: .splitShape, detail: "\(coord)@\(displayID.rawValue): \($0)") }
+            }
         }
         let presentation = presentation ?? Presentation(of: self)
-        let treeWindows = Set(grid.cells.values.flatMap(\.windows))
         return found
             + fullScreenViolations(presentation, treeWindows: treeWindows)
             + displayFrameAndSizeViolations(presentation, treeWindows: treeWindows)
             + visibilityViolations(presentation, allWindows: treeWindows)
     }
 
-    private func displayViolations() -> [Violation] {
+    private func displayViolations(treeWindows: Set<WindowID>) -> [Violation] {
         var found: [Violation] = []
-        guard !topology.entries.isEmpty else {
+        guard !topology.screens.isEmpty else {
             return [Violation(rule: .displays, detail: "no connected display exists")]
         }
-        guard topology.entries[focusedDisplay] != nil else {
-            found.append(Violation(rule: .displays, detail: "focusedDisplay \(focusedDisplay.rawValue) is not connected"))
-            return found
+        if !topology.contains(primaryDisplay) {
+            found.append(Violation(rule: .displays, detail: "primaryDisplay \(primaryDisplay.rawValue) is not connected"))
         }
-        var seenCoords: [Coord: DisplayID] = [:]
-        for display in orderedDisplays {
-            if let existing = seenCoords[display.current] {
-                found.append(Violation(
-                    rule: .displays,
-                    detail: "displays \(existing.rawValue) and \(display.id.rawValue) both show workspace \(display.current)"
-                ))
-            } else {
-                seenCoords[display.current] = display.id
+        if !topology.contains(focusedDisplay) {
+            found.append(Violation(rule: .displays, detail: "focusedDisplay \(focusedDisplay.rawValue) is not connected"))
+        }
+        for display in orderedDisplays where !display.screen.isUsable {
+            found.append(Violation(rule: .displays, detail: "display \(display.id.rawValue) has an unusable screen"))
+        }
+        for (coord, cell) in grid.cells {
+            for displayID in cell.displays.keys where !topology.contains(displayID) {
+                found.append(Violation(rule: .displays, detail: "workspace \(coord) holds a tree for disconnected display \(displayID.rawValue)"))
+            }
+        }
+        for (window, rememberedDisplay) in evacuatedDisplays {
+            if !treeWindows.contains(window) {
+                found.append(Violation(rule: .displays, detail: "evacuated display record names window \(window.rawValue), which is not in any tree"))
+            }
+            if topology.contains(rememberedDisplay) {
+                found.append(Violation(rule: .displays, detail: "window \(window.rawValue) still awaits already-connected display \(rememberedDisplay.rawValue)"))
             }
         }
         return found
@@ -102,7 +115,7 @@ public extension WMState {
         var found = minimumSizeMetadataViolations(held: held)
         let framesByWindow = Dictionary(presentation.frames.map { ($0.window, $0) }, uniquingKeysWith: { first, _ in first })
         for display in orderedDisplays {
-            let workspace = grid.workspace(at: display.current)
+            let workspace = grid.workspace(at: currentCoord, on: display.id)
             let displayFrames = workspace.visibleWindows.compactMap { framesByWindow[$0] }
             found += WMState.frameViolations(displayFrames, screen: display.screen, gaps: gaps)
             found += workspaceSizeViolations(displayFrames, workspace: workspace, screen: display.screen)
@@ -111,7 +124,7 @@ public extension WMState {
     }
 
     private func visibilityViolations(_ presentation: Presentation, allWindows: Set<WindowID>) -> [Violation] {
-        let expectedVisible = Set(orderedDisplays.flatMap { grid.workspace(at: $0.current).visibleWindows })
+        let expectedVisible = Set(orderedDisplays.flatMap { grid.workspace(at: currentCoord, on: $0.id).visibleWindows })
         let visible = Set(presentation.frames.map(\.window))
         let hidden = Set(presentation.hidden)
         var found: [Violation] = []
@@ -160,13 +173,15 @@ public extension WMState {
         var windows: Set<WindowID> = []
         var nodes: Set<NodeID> = []
         var found: [Violation] = []
-        for workspace in grid.cells.values {
-            workspace.root?.visit { node in
-                if !nodes.insert(node.id).inserted {
-                    found.append(Violation(rule: .windowOnce, detail: "node \(node.id.rawValue) appears twice"))
-                }
-                if let window = node.window, !windows.insert(window).inserted {
-                    found.append(Violation(rule: .windowOnce, detail: "window \(window.rawValue) appears twice"))
+        for cell in grid.cells.values {
+            for workspace in cell.displays.values {
+                workspace.root?.visit { node in
+                    if !nodes.insert(node.id).inserted {
+                        found.append(Violation(rule: .windowOnce, detail: "node \(node.id.rawValue) appears twice"))
+                    }
+                    if let window = node.window, !windows.insert(window).inserted {
+                        found.append(Violation(rule: .windowOnce, detail: "window \(window.rawValue) appears twice"))
+                    }
                 }
             }
         }
@@ -275,9 +290,15 @@ private enum BrokenExample {
         Node(id: NodeID(node), content: .window(WindowID(window)))
     }
 
-    private static func state(_ workspace: Workspace, extra: [Coord: Workspace] = [:], screen: Rect = screen) -> WMState {
+    private static func cell(_ workspace: Workspace, on display: DisplayID = .main) -> WorkspaceCell {
+        workspace.root == nil && workspace.viewRoot == nil && workspace.focus == nil
+            ? WorkspaceCell()
+            : WorkspaceCell(displays: [display: workspace])
+    }
+
+    private static func state(_ workspace: Workspace, extra: [Coord: WorkspaceCell] = [:], screen: Rect = screen) -> WMState {
         var state = WMState(screen: screen)
-        state.grid = Grid(cells: extra.merging([.origin: workspace]) { _, current in current })
+        state.grid = Grid(cells: extra.merging([.origin: cell(workspace)]) { _, current in current })
         return state
     }
 
@@ -300,9 +321,12 @@ private enum BrokenExample {
         (.splitShape, state(row([leaf(1, node: 1), leaf(2, node: 2)], weights: [0, 2])).violations()),
         (.splitShape, state(row([leaf(1, node: 1), leaf(2, node: 2)], weights: [0.5, 0.5])).violations()),
         (.splitShape, state(Workspace(root: Node(id: NodeID(0), content: .split(Split(axis: .horizontal, nodes: []))), viewRoot: NodeID(0), focus: nil)).violations()),
-        (.gridCells, state(Workspace(), extra: [Coord(x: 1, y: 0): Workspace()]).violations()),
-        // Two displays showing the same workspace, and a full-screen window duplicated in the tree.
-        (.displays, duplicateDisplayWorkspace.violations()),
+        (.gridCells, state(Workspace(), extra: [Coord(x: 1, y: 0): WorkspaceCell()]).violations()),
+        (.gridCells, emptyDisplayTreeInCell.violations()),
+        // Disconnected display holding a tree, stale evacuation record, and evacuated to connected display.
+        (.displays, windowOnDisconnectedDisplay.violations()),
+        (.displays, staleEvacuatedDisplayRecord.violations()),
+        (.displays, evacuatedToConnectedDisplay.violations()),
         (.fullScreenSlots, duplicateFullScreenWindow.violations()),
         (.overlap, WMState.frameViolations([WindowFrame(window: WindowID(1), frame: screen), WindowFrame(window: WindowID(2), frame: half)], screen: screen, gaps: .none)),
         (.coverage, WMState.frameViolations([WindowFrame(window: WindowID(1), frame: half)], screen: screen, gaps: .none)),
@@ -322,18 +346,38 @@ private enum BrokenExample {
     /// Two workspaces holding one window each, to test visibility partitioning across cells.
     private static let twoWorkspaces = state(
         Workspace(root: leaf(1, node: 1), viewRoot: NodeID(1), focus: NodeID(1)),
-        extra: [Coord(x: 1, y: 0): Workspace(root: leaf(2, node: 2), viewRoot: NodeID(2), focus: NodeID(2))]
+        extra: [Coord(x: 1, y: 0): cell(Workspace(root: leaf(2, node: 2), viewRoot: NodeID(2), focus: NodeID(2)))]
     )
 
-    private static let duplicateDisplayWorkspace: WMState = {
+    private static let emptyDisplayTreeInCell: WMState = {
+        var broken = WMState(screen: screen)
+        broken.grid = Grid(cells: [.origin: WorkspaceCell(displays: [.main: Workspace()])])
+        return broken
+    }()
+
+    private static let windowOnDisconnectedDisplay: WMState = {
+        var broken = WMState(screen: screen)
+        broken.grid = Grid(cells: [
+            .origin: WorkspaceCell(displays: [DisplayID(2): Workspace(root: leaf(1, node: 1), viewRoot: NodeID(1), focus: NodeID(1))]),
+        ])
+        return broken
+    }()
+
+    private static let staleEvacuatedDisplayRecord: WMState = {
         var broken = state(Workspace(root: leaf(1, node: 1), viewRoot: NodeID(1), focus: NodeID(1)))
-        broken.topology.entries[DisplayID(2)] = DisplayTopology.Entry(screen: screen, current: .origin)
+        broken.evacuatedDisplays[WindowID(99)] = DisplayID(2)
+        return broken
+    }()
+
+    private static let evacuatedToConnectedDisplay: WMState = {
+        var broken = state(Workspace(root: leaf(1, node: 1), viewRoot: NodeID(1), focus: NodeID(1)))
+        broken.evacuatedDisplays[WindowID(1)] = .main
         return broken
     }()
 
     private static let duplicateFullScreenWindow: WMState = {
         var broken = state(Workspace(root: leaf(1, node: 1), viewRoot: NodeID(1), focus: NodeID(1)))
-        broken.fullScreenSlots[WindowID(1)] = FullScreenSlot(workspace: .origin, location: .soleRoot)
+        broken.fullScreenSlots[WindowID(1)] = FullScreenSlot(workspace: .origin, display: .main, location: .soleRoot)
         return broken
     }()
 
