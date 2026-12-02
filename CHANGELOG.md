@@ -10,6 +10,27 @@ Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Tiling window manager (off by default under **Window Manager** in the SweetMX
+  menu, no SIP changes required):
+  - Pure `WMCore` tiling tree and infinite 2D virtual workspace grid with
+    unlimited zoom depth, minimum-size preservation, and offline scenario/fuzz
+    verification (`wm-sim`)
+  - Off-main-actor Accessibility window engine (`WMPlatform`) with per-call
+    timeouts, automatic floating of dialogs/sheets/fixed-size windows, and
+    guaranteed restore on stop, quit, signals, or crash
+  - Zero-dependency TOML configuration at
+    `~/Library/Application Support/SweetMX/window-manager.toml` with Carbon
+    `RegisterEventHotKey` shortcuts (no key event tap), atomic live reload
+    (`Ctrl+Opt+R`), shared launcher shortcut conflict detection, and built-in
+    `Cmd+1`–`Cmd+0` and `Opt+<letter>` workspace defaults
+  - Live menu bar workspace and zoom indicator (`1`, `W`, `1 z2`), focus follow
+    across workspaces, App Search jump-to-workspace for running apps, and
+    zoom-safe Clipboard History paste
+  - Daily-use safety: multi-display per-display workspaces, display connect,
+    disconnect, and resolution handling, sleep/wake layout preservation,
+    declarative per-app `[[rules]]` (`float` and `workspace`), native macOS
+    full-screen leave and return-to-slot, and next-launch crash rescue
+    (`wm-rescue.json`) across all workspaces even after `SIGKILL`
 - Homebrew install from the tap `sagmans/tap`:
   `brew install --cask sagmans/tap/sweetmx`. Each release publishes its cask
   to the tap

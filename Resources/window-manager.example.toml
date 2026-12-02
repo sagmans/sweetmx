@@ -141,3 +141,21 @@ Z = [15, 1]
 "opt+shift+y" = "send Y"
 "opt+z" = "goto Z"
 "opt+shift+z" = "send Z"
+
+# Optional per-app rules (uncomment and customize to match your apps).
+# Each [[rules]] block matches one macOS bundle identifier (`app_id`) and sets
+# either `float = true` (never tiled) or `workspace = "<name>"` (must exist in
+# [workspaces]). Find an app's bundle ID with:
+#   osascript -e 'id of app "Safari"'
+#
+# [[rules]]
+# app_id = "com.apple.systempreferences"
+# float = true
+#
+# [[rules]]
+# app_id = "com.mitchellh.ghostty"
+# workspace = "1"
+#
+# [[rules]]
+# app_id = "com.apple.Safari"
+# workspace = "W"

@@ -1,8 +1,9 @@
-# SweetMX - Minimal macOS Launcher
+# SweetMX - Minimal macOS Launcher and Window Manager
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
-SweetMX is a minimal macOS launcher for app search and clipboard history.
+SweetMX is a minimal macOS launcher for app search, clipboard history, and
+tiling window management.
 
 ## Install
 
@@ -205,24 +206,42 @@ disk use of the running app. See [docs/PERFORMANCE.md](docs/PERFORMANCE.md).
 - **Uninstall**: Press `Cmd+U` to uninstall the selected app (off by default;
   see [docs/UNINSTALL.md](docs/UNINSTALL.md)). It works in app search only.
   Everything goes to Trash.
+- **Window Manager** (off by default): Turn on **Window Manager** in the
+  SweetMX menu to tile windows on an infinite 2D grid of virtual workspaces
+  with zoomable split trees and no SIP changes. See
+  [docs/WINDOW-MANAGER.md](docs/WINDOW-MANAGER.md) and
+  [Resources/window-manager.example.toml](Resources/window-manager.example.toml).
+  - **Permission:** Tiling needs the Accessibility permission (**System
+    Settings → Privacy & Security → Accessibility** on macOS 26, or **Device
+    Control & Data Access** on macOS 27). Turning the switch on prompts once if
+    not yet granted.
+  - **Menu bar indicator:** While active, SweetMX shows the focused display's
+    workspace name and zoom depth (such as `1`, `W`, or `1 z2`) right beside
+    its menu bar icon.
+  - **Shortcuts & config:** Customize gaps, named workspaces, key bindings, and
+    per-app `[[rules]]` in
+    `~/Library/Application Support/SweetMX/window-manager.toml` and reload live
+    with `Ctrl+Opt+R`. Default shortcuts use `Cmd+1`–`Cmd+9`/`Cmd+0` for
+    workspaces `1`–`10` (disable conflicting macOS **Switch to Desktop** or
+    Screenshot shortcuts in **System Settings → Keyboard → Keyboard
+    Shortcuts** if enabled), `Opt+<letter>` for letter workspaces, and
+    `Ctrl+Opt` for grid navigation, splits, and zoom.
+  - **Trackpad gestures:** Four-finger trackpad swipes and pinches are planned
+    next; when enabled, disable the competing system four-finger Space gestures
+    under **System Settings → Trackpad → More Gestures**.
 - **No Dock Icon**: Runs as a background application (LSUIElement style)
 
 ## Project Structure
 
-- `main.swift` - App entry point
-- `AppDelegate.swift` - Application lifecycle management
-- `HotkeyManager.swift` - Global shortcut registration and preferences
-- `Models/` - Observable launcher state: `LauncherModel`, `AppSearchModel`,
-  `ClipboardModel`, `UninstallSession`
-- `Shell/` - `LauncherPanel` (non-activating panel), `LauncherController` (show,
-  hide, position), `CopyClipShortcut`
-- `Uninstall/` - Rules for removing an app: which apps and files, notices,
-  and the Trash move
-- `UI/` - SwiftUI views (`LauncherView`, `SearchBar`, `ResultsList`,
-  `ClipPreviewPane`, `FooterBar`), `DesignTokens`, icon and image caches
-- `ApplicationIndexer.swift`, `SearchService.swift`, `ClipboardManager.swift`,
-  `ClipboardReplay.swift` - Search and clipboard services
-- `Protocols/`, `System/` - Interfaces for the system and their production code
+- `Sources/SweetMX/` - App entry point (`main.swift`, `AppDelegate.swift`),
+  launcher hotkeys (`HotkeyManager.swift`), window manager controller and menu
+  (`WindowManager/`, `WindowManagerMenu.swift`), observable models (`Models/`),
+  panel shell (`Shell/`), uninstaller (`Uninstall/`), SwiftUI views (`UI/`),
+  search and clipboard services, and system seams (`Protocols/`, `System/`)
+- `Sources/WMCore/` - Pure Foundation window manager model, layout math, TOML
+  config loader, and per-app rule validation
+- `Sources/WMPlatform/` - Off-main-actor Accessibility window engine, multi-display
+  topology, Carbon hotkey registry, sleep/wake handling, and crash rescue
 
 ## Contributing
 

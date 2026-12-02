@@ -21,9 +21,42 @@ When **Window Manager** is turned on:
   launched apps join the current workspace. Pasting a clip from Clipboard
   History while zoomed lands in the zoomed window without disturbing zoom state
   or revealing hidden siblings.
-- **Safe restore:** Turning the window manager off, quitting SweetMX, `SIGTERM`,
-  or crash rescue restores every managed window across all workspaces and zoomed
-  views back onto screen.
+- **Safe restore & crash rescue:** Turning the window manager off, quitting
+  SweetMX, `SIGTERM`, fault signals, or next-launch crash rescue restores every
+  managed window across all workspaces and zoomed views back onto a connected
+  visible display. Even after `SIGKILL`, the next launch of SweetMX restores
+  hidden windows from `wm-rescue.json` before tiling starts (and even if tiling
+  starts off), clamping frames from disconnected monitors onto a connected
+  display and removing the rescue file once every window returns.
+
+## Multi-display, sleep/wake, and native full screen
+
+- **Per-display workspaces:** Each connected monitor owns its own active
+  workspace coordinate on the shared 2D grid, and no two monitors show the same
+  workspace at once. Grid moves (`grid left|right|up|down`), workspace jumps
+  (`goto`), splits, and zoom commands act on the **focused display**, and the
+  menu bar indicator shows the focused display's workspace and zoom depth.
+- **Jumping to another monitor's workspace:** If `goto` or `grid` targets a
+  workspace already visible on another connected monitor, SweetMX focuses that
+  monitor deterministically instead of shuffling windows across different screen
+  resolutions. Clicking or activating a window on another monitor also focuses
+  that monitor.
+- **Display connect, disconnect, and resize:** Resolution or work-area changes
+  re-tile visible windows cleanly. Unplugging a monitor remembers its last
+  workspace, keeps all of its windows reachable in their workspace on the
+  remaining monitor (or hands that workspace directly onto the remaining monitor
+  if it was empty), moves hidden windows to the remaining monitor's hiding
+  corner, and clamps restored frames into connected screen bounds. Reconnecting
+  the monitor restores its remembered workspace when available.
+- **Sleep and wake:** SweetMX pauses Accessibility churn on system and display
+  sleep (`willSleep` / `screensDidSleep`), flushes the crash-rescue snapshot,
+  and re-reconciles displays and frames after wake so macOS wake handshakes do
+  not scramble workspaces.
+- **Native macOS full screen:** When a tiled window enters native macOS full
+  screen (`AXFullScreen`), it leaves the tiling tree immediately so its siblings
+  expand cleanly and SweetMX never fights the full-screen Space. When it exits
+  native full screen, SweetMX returns it to its original workspace and tree slot
+  (even across nested splits or workspace switches).
 
 ## Configuration file
 
@@ -58,14 +91,15 @@ Reloads are atomic:
 `window-manager.toml` uses a strict subset of TOML 1.0:
 
 - Single-segment `[section]` headers (`[gaps]`, `[workspaces]`, `[bindings]`)
+  and single-segment `[[rules]]` array tables
 - Bare keys (`[A-Za-z0-9_-]+`), basic strings (`"..."`), and literal strings
   (`'...'`)
 - Integers, finite floats, booleans, and single-line scalar arrays (`[x, y]`)
 - `#` line comments, `\n` or `\r\n` line endings, and a 256 KiB size limit
 
 Unsupported TOML features (multi-line strings, dotted keys, inline tables,
-array tables, `inf`/`nan`, and control characters) fail closed with their line
-number.
+unknown array tables, `inf`/`nan`, and control characters) fail closed with
+their line number.
 
 ### Parser vetting decision
 
@@ -130,6 +164,37 @@ most one action.
 Omitting `[bindings]` keeps the built-in bindings. Providing `[bindings]`
 replaces the default table completely so you can remove or rebind any default
 shortcut (an empty `[bindings]` section unbinds every window manager shortcut).
+
+### `[[rules]]`
+
+Optional declarative per-app rules matched strictly by macOS bundle identifier
+(`app_id`). Each `[[rules]]` entry must specify `app_id` (reverse-DNS ASCII
+identifier with at least two dot-separated segments, no wildcards) and either
+`float = true` or `workspace = "<name>"` (validated against `[workspaces]`):
+
+```toml
+[[rules]]
+app_id = "com.apple.systempreferences"
+float = true
+
+[[rules]]
+app_id = "com.mitchellh.ghostty"
+workspace = "1"
+
+[[rules]]
+app_id = "com.apple.Safari"
+workspace = "W"
+```
+
+Validation rules:
+
+- Each `app_id` may appear at most once (matched ASCII case-insensitively);
+  duplicates fail naming both line numbers.
+- Combining `float = true` and `workspace` in one rule, omitting both, naming an
+  unknown workspace, or using unknown keys fails closed with the line number.
+- `float = true` takes effect immediately on startup and on live config reload;
+  `workspace` places newly discovered windows onto the named workspace without
+  overriding windows you later move manually with `send`.
 
 ## Allowed key names and modifiers
 
@@ -205,6 +270,23 @@ Clipboard History, and the Window Manager:
   different modifier order or aliases such as `"ctrl+opt+h"` and
   `"Option+Control+H"`—are rejected naming both line numbers.
 
+## Migrating from AeroSpace and Spaceman
+
+1. Quit **AeroSpace** and **Spaceman** and turn off their login items so only
+   SweetMX moves windows and owns your workspace shortcuts.
+2. Copy
+   [Resources/window-manager.example.toml](../Resources/window-manager.example.toml)
+   to `~/Library/Application Support/SweetMX/window-manager.toml` if you want
+   custom gaps, workspace coordinates, shortcuts, or `[[rules]]` (equivalent to
+   AeroSpace's `on-window-detected` float/workspace rules).
+3. In **System Settings → Keyboard → Keyboard Shortcuts**, disable any macOS
+   **Switch to Desktop** or Screenshot (`Cmd+Shift+3/4/5`) bindings that clash
+   with your chosen workspace shortcuts.
+4. Turn on **Window Manager** from the SweetMX menu bar icon and grant the
+   Accessibility permission if prompted. SweetMX replaces Spaceman's indicator
+   directly beside its menu bar icon and restores every window cleanly whenever
+   you turn tiling off.
+
 ## Security model
 
 - **No key event tap:** The window manager registers only the shortcuts in the
@@ -214,5 +296,9 @@ Clipboard History, and the Window Manager:
 - **Untrusted config handling:** Config files are opened non-blocking, verified
   to be regular files owned by the current user and not world-writable, capped
   at 256 KiB, and parsed strictly.
-- **No shell execution or network access:** Config bindings dispatch only
-  built-in window manager actions.
+- **No shell execution or network access:** Config bindings and `[[rules]]`
+  dispatch only built-in window manager actions.
+- **Hardened crash rescue:** `wm-rescue.json` lives in a `0700` user-owned
+  folder with `0600` file permissions, written atomically with `O_NOFOLLOW`,
+  cross-checked against WindowServer PIDs on startup, and deleted once every
+  window is restored.
