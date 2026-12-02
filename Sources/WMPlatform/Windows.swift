@@ -107,11 +107,22 @@ final class ApplicationObserver {
 
 /// Questions for the window server, which answers at once and needs no permission.
 enum WindowServer {
+    /// Owning process ID of `window` according to the window server, or nil when closed.
+    /// Used both to tell closed windows from windows on another Space and to verify ownership
+    /// before startup crash rescue moves a persisted window ID.
+    static func ownerPID(of window: WindowID) -> pid_t? {
+        guard let list = CGWindowListCopyWindowInfo([.optionIncludingWindow], window.rawValue) as? [[String: Any]],
+              let entry = list.first,
+              let owner = entry[kCGWindowOwnerPID as String] as? NSNumber
+        else { return nil }
+        let pid = pid_t(owner.int32Value)
+        return pid > 0 ? pid : nil
+    }
+
     /// False once a window is closed. The Accessibility API cannot tell: it lists only the windows
     /// of the desktop in view, so a window on another desktop is missing from its list too.
     static func holds(_ window: WindowID) -> Bool {
-        guard let list = CGWindowListCopyWindowInfo([.optionIncludingWindow], window.rawValue) as? [Any] else { return false }
-        return !list.isEmpty
+        ownerPID(of: window) != nil
     }
 
     /// True while the main mouse button is down: the user may be moving a window, and a frame set

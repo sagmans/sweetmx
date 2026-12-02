@@ -32,6 +32,7 @@ final class WindowManagerController {
     /// with it was never a choice to have windows moved.
     static let preferenceKey = "WindowManager.tiling"
     static let configFileName = "window-manager.toml"
+    static let rescueFileName = "wm-rescue.json"
 
     private enum ConfigOperation: String {
         case start
@@ -109,6 +110,11 @@ final class WindowManagerController {
         keyRegistry.activeTable.count
     }
 
+    /// Number of validated per-app rules currently active from `window-manager.toml`.
+    var activeRulesCount: Int {
+        activeConfig?.rules.count ?? 0
+    }
+
     /// Active workspace name/coordinate mapping, falling back to built-in defaults before load.
     var activeWorkspaces: WorkspaceMap {
         activeConfig?.workspaces ?? .defaults
@@ -137,20 +143,24 @@ final class WindowManagerController {
         return "Window Manager (\(action.canonicalText))"
     }
 
-    /// Reloads `window-manager.toml` and atomically swaps the active bindings and gaps.
+    /// Reloads `window-manager.toml` and atomically swaps active bindings, gaps, and per-app rules.
     ///
     /// On any parse, validation, conflict, or Carbon registration error, the previously active
-    /// bindings and gaps remain untouched and one error is recorded and returned.
+    /// bindings, gaps, and rules remain untouched and one error is recorded and returned.
     @discardableResult
     func reloadConfig() -> ConfigReloadOutcome {
         guard let engine else {
             return .failed("the window manager is off")
         }
         let previousGaps = activeConfig?.gaps ?? .none
+        let previousRules = activeConfig?.rules ?? .empty
         let outcome = applyConfigFromDisk(operation: .reload)
         if case let .applied(loaded) = outcome {
             if loaded.gaps != previousGaps {
                 engine.setGaps(loaded.gaps)
+            }
+            if loaded.rules != previousRules {
+                engine.setRules(loaded.rules)
             }
             refreshWorkspaceIndicator()
         }
@@ -199,6 +209,19 @@ final class WindowManagerController {
         )
     }
 
+    /// Restores any windows left hidden on disk by an earlier crash or `SIGKILL` before tiling
+    /// starts, regardless of whether the window manager preference is currently on or off.
+    func rescueCrashedWindowsOnLaunch() {
+        guard let display = Display.current() else { return }
+        let withdrawn = overrides.permissionWithdrawn
+        WindowEngine.rescueOnLaunch(
+            rescueFileURL: rescueFileURL(),
+            display: display,
+            logSubsystem: LogSubsystem.name,
+            isTrusted: { AXIsProcessTrusted() && !withdrawn() }
+        )
+    }
+
     /// Starts tiling at launch when the user chose it earlier. It never asks for the permission:
     /// a prompt at launch would come from nothing the user did.
     func startIfChosen() {
@@ -244,10 +267,10 @@ final class WindowManagerController {
         }
         engineCount += 1
         let number = engineCount
-        let initialGaps: Gaps = if case let .applied(loaded) = applyConfigFromDisk(operation: .start) {
-            loaded.gaps
+        let initialConfig: (gaps: Gaps, rules: AppRuleTable) = if case let .applied(loaded) = applyConfigFromDisk(operation: .start) {
+            (loaded.gaps, loaded.rules)
         } else {
-            .none
+            (.none, .empty)
         }
         // Dispatch onto DispatchQueue.main directly so rapid workspace switches always deliver in
         // strict FIFO order without reordering stale indicators.
@@ -259,7 +282,7 @@ final class WindowManagerController {
                 DispatchQueue.main.async { MainActor.assumeIsolated { self?.workspaceSummaryChanged(summary, number: number) } }
             }
         )
-        let engineConfig = configuration(display: display, gaps: initialGaps)
+        let engineConfig = configuration(display: display, gaps: initialConfig.gaps, rules: initialConfig.rules)
         self.engine = engine
         activeEngineConfiguration = engineConfig
         keyRegistry.onAction = { [weak self] chord, action in
@@ -327,11 +350,17 @@ final class WindowManagerController {
         engine = nil
     }
 
-    private func configuration(display: Display, gaps: Gaps) -> WindowEngine.Configuration {
+    private func configuration(display: Display, gaps: Gaps, rules: AppRuleTable) -> WindowEngine.Configuration {
         let withdrawn = overrides.permissionWithdrawn
         return WindowEngine.Configuration(
-            display: display, gaps: gaps, ownProcessID: ProcessInfo.processInfo.processIdentifier, scope: overrides.scope,
-            isTrusted: { AXIsProcessTrusted() && !withdrawn() }, logSubsystem: LogSubsystem.name
+            display: display,
+            gaps: gaps,
+            rules: rules,
+            ownProcessID: ProcessInfo.processInfo.processIdentifier,
+            scope: overrides.scope,
+            rescueFileURL: rescueFileURL(),
+            isTrusted: { AXIsProcessTrusted() && !withdrawn() },
+            logSubsystem: LogSubsystem.name
         )
     }
 
@@ -376,12 +405,18 @@ final class WindowManagerController {
         return try WMConfig.defaults(reserved: reserved)
     }
 
-    private func configURL() -> URL {
+    private func dataDirectoryURL() -> URL {
         let appSupport = fileManager.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? fileManager.homeDirectoryForCurrentUser
-        return appSupport
-            .appendingPathComponent(AppDataLocation.folderName, isDirectory: true)
-            .appendingPathComponent(Self.configFileName)
+        return appSupport.appendingPathComponent(AppDataLocation.folderName, isDirectory: true)
+    }
+
+    private func configURL() -> URL {
+        dataDirectoryURL().appendingPathComponent(Self.configFileName)
+    }
+
+    private func rescueFileURL() -> URL {
+        dataDirectoryURL().appendingPathComponent(Self.rescueFileName)
     }
 
     private func reportConfigError(_ message: String, operation: ConfigOperation) {
@@ -396,7 +431,11 @@ final class WindowManagerController {
     }
 
     private nonisolated static func application(_ running: NSRunningApplication) -> WindowEngine.Application {
-        WindowEngine.Application(processID: running.processIdentifier, isRegular: running.activationPolicy == .regular)
+        WindowEngine.Application(
+            processID: running.processIdentifier,
+            isRegular: running.activationPolicy == .regular,
+            bundleIdentifier: running.bundleIdentifier
+        )
     }
 
     // MARK: - News for the engine
@@ -419,7 +458,20 @@ final class WindowManagerController {
             guard let running = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication else { return }
             engine.applicationTerminated(running.processIdentifier)
         }
-        observe(Self.screenUnlocked, in: DistributedNotificationCenter.default()) { _ in engine.refresh() }
+        for name in [NSWorkspace.willSleepNotification, NSWorkspace.screensDidSleepNotification] {
+            observe(name, in: workspace) { _ in engine.willSleep() }
+        }
+        for name in [NSWorkspace.didWakeNotification, NSWorkspace.screensDidWakeNotification] {
+            observe(name, in: workspace) { _ in
+                MainActor.assumeIsolated { engine.didWake(display: Display.current()) }
+            }
+        }
+        observe(NSWorkspace.activeSpaceDidChangeNotification, in: workspace) { _ in
+            engine.activeSpaceChanged()
+        }
+        observe(Self.screenUnlocked, in: DistributedNotificationCenter.default()) { _ in
+            MainActor.assumeIsolated { engine.didWake(display: Display.current()) }
+        }
         observe(NSApplication.didChangeScreenParametersNotification, in: .default) { _ in
             MainActor.assumeIsolated {
                 guard let display = Display.current() else { return }

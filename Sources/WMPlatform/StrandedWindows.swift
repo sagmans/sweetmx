@@ -36,20 +36,29 @@ enum StrandedWindows {
         var entries: [WindowID: Entry] = [:]
         /// True while a later try is scheduled, so two stops do not start two series.
         var isRetrying = false
+        /// Latest known display topology so retries clamp frames if a monitor disconnected.
+        var display: Display?
     }
 
     private static let store = Mutex(Store())
 
-    /// Two-pass restore shared by `TilingRun.end()` and `retry()`: reveal every hidden window
-    /// before resizing any window, so a slow resize cannot trap a hidden window at the corner.
-    /// Each app that stalls is skipped for the rest of the pass. Returns every entry that still
-    /// could not be restored, with `needsReveal` cleared for any window Pass 1 brought into view.
-    static func restore(_ entries: [Entry]) -> [Entry] {
+    /// Updates the display geometry used to clamp restored frames when a monitor disconnects.
+    static func updateDisplay(_ display: Display) {
+        store.withLock { $0.display = display }
+        publish()
+    }
+
+    /// Two-pass restore shared by `TilingRun.end()`, `retry()`, and startup crash rescue: reveal
+    /// every hidden window before resizing any window, so a slow resize cannot trap a hidden window
+    /// at the corner. Each app that stalls is skipped for the rest of the pass. When `display` is
+    /// provided, frames from disconnected monitors are clamped onto a currently visible display.
+    static func restore(_ entries: [Entry], clampTo display: Display? = nil) -> [Entry] {
         var silent: Set<pid_t> = []
         var remaining: [Entry] = []
         var toResize: [Entry] = []
 
         for var entry in entries {
+            let target = display?.clampToVisible(entry.original) ?? entry.original
             guard entry.needsReveal else {
                 toResize.append(entry)
                 continue
@@ -59,7 +68,7 @@ enum StrandedWindows {
                 continue
             }
             do {
-                try entry.window.move(to: entry.original.origin)
+                try entry.window.move(to: target.origin)
                 entry.needsReveal = false
                 toResize.append(entry)
             } catch {
@@ -76,12 +85,13 @@ enum StrandedWindows {
         }
 
         for entry in toResize {
+            let target = display?.clampToVisible(entry.original) ?? entry.original
             guard !silent.contains(entry.processID) else {
                 remaining.append(entry)
                 continue
             }
             do {
-                _ = try entry.window.setFrame(entry.original)
+                _ = try entry.window.setFrame(target)
             } catch {
                 switch error {
                 case .gone, .unsupported:
@@ -101,9 +111,12 @@ enum StrandedWindows {
     }
 
     /// Records the windows a run left behind and starts to try them again on `queue`.
-    static func add(_ entries: [Entry], retryOn queue: DispatchQueue) {
+    static func add(_ entries: [Entry], display: Display? = nil, retryOn queue: DispatchQueue) {
         guard !entries.isEmpty else { return }
         let starts = store.withLock { store in
+            if let display {
+                store.display = display
+            }
             for entry in entries {
                 store.entries[entry.window.id] = entry
             }
@@ -129,13 +142,18 @@ enum StrandedWindows {
     /// Asks each window once to go back. A window that moved, or that closed, leaves the list.
     /// Each message has the time limit of every message to an app. Returns how many are left.
     @discardableResult
-    static func retry() -> Int {
-        let entries = store.withLock(\.entries)
-        guard !entries.isEmpty else { return 0 }
-        let sorted = entries.sorted { $0.key < $1.key }.map(\.value)
-        let kept = Dictionary(uniqueKeysWithValues: restore(sorted).map { ($0.window.id, $0) })
+    static func retry(clampTo display: Display? = nil) -> Int {
+        let snapshot = store.withLock { store -> (entries: [WindowID: Entry], display: Display?) in
+            if let display {
+                store.display = display
+            }
+            return (store.entries, store.display)
+        }
+        guard !snapshot.entries.isEmpty else { return 0 }
+        let sorted = snapshot.entries.sorted { $0.key < $1.key }.map(\.value)
+        let kept = Dictionary(uniqueKeysWithValues: restore(sorted, clampTo: snapshot.display).map { ($0.window.id, $0) })
         let left = store.withLock { store in
-            for id in entries.keys {
+            for id in snapshot.entries.keys {
                 store.entries[id] = kept[id]
             }
             return store.entries.count
@@ -158,8 +176,14 @@ enum StrandedWindows {
     /// In-view stranded windows stay out of this list so a hung app cannot exhaust the crash alarm
     /// before hidden windows are rescued.
     private static func publish() {
-        CrashRescue.rememberStranded(store.withLock {
-            $0.entries.values.filter(\.needsReveal).map { ($0.window, $0.original.origin) }
-        })
+        let snapshot = store.withLock { store in
+            (
+                records: store.entries.values.filter(\.needsReveal).map {
+                    CrashRescue.WindowRecord(window: $0.window, processID: $0.processID, original: $0.original)
+                },
+                display: store.display
+            )
+        }
+        CrashRescue.rememberStranded(snapshot.records, clampTo: snapshot.display)
     }
 }

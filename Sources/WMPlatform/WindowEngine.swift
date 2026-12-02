@@ -12,23 +12,36 @@ public final class WindowEngine: @unchecked Sendable {
     public struct Configuration: Sendable {
         public var display: Display
         public var gaps: Gaps
+        /// Validated per-app placement and floating rules from `window-manager.toml`.
+        public var rules: AppRuleTable
         /// SweetMX itself. Its launcher panel floats, so its windows are never looked at.
         public var ownProcessID: pid_t
         /// When set, only these processes are managed, whatever kind of app they are. For the
         /// live checks, which must never move a window that holds someone's work.
         public var scope: Set<pid_t>?
+        /// Optional on-disk crash rescue snapshot path; nil disables disk persistence (e.g. benchmarks).
+        public var rescueFileURL: URL?
         /// Answers whether SweetMX may still control this Mac. A parameter so a development
         /// build can act out a withdrawn permission without touching the real one.
         public var isTrusted: @Sendable () -> Bool
         public var logSubsystem: String
 
-        public init(display: Display, gaps: Gaps = .none, ownProcessID: pid_t, scope: Set<pid_t>? = nil,
-                    isTrusted: @escaping @Sendable () -> Bool = { AXIsProcessTrusted() }, logSubsystem: String)
-        {
+        public init(
+            display: Display,
+            gaps: Gaps = .none,
+            rules: AppRuleTable = .empty,
+            ownProcessID: pid_t,
+            scope: Set<pid_t>? = nil,
+            rescueFileURL: URL? = nil,
+            isTrusted: @escaping @Sendable () -> Bool = { AXIsProcessTrusted() },
+            logSubsystem: String
+        ) {
             self.display = display
             self.gaps = gaps
+            self.rules = rules
             self.ownProcessID = ownProcessID
             self.scope = scope
+            self.rescueFileURL = rescueFileURL
             self.isTrusted = isTrusted
             self.logSubsystem = logSubsystem
         }
@@ -52,10 +65,13 @@ public final class WindowEngine: @unchecked Sendable {
         /// True for an app with a Dock icon and windows of its own. Helpers and menu bar apps
         /// are left alone.
         public let isRegular: Bool
+        /// App bundle identifier used to evaluate per-app `[[rules]]` in `window-manager.toml`.
+        public let bundleIdentifier: String?
 
-        public init(processID: pid_t, isRegular: Bool) {
+        public init(processID: pid_t, isRegular: Bool, bundleIdentifier: String? = nil) {
             self.processID = processID
             self.isRegular = isRegular
+            self.bundleIdentifier = bundleIdentifier
         }
     }
 
@@ -64,6 +80,8 @@ public final class WindowEngine: @unchecked Sendable {
         /// Nil while tiling is off.
         public let state: WMState?
         public let windows: [ManagedWindow]
+        /// Managed windows temporarily out of the tree in macOS native full screen.
+        public let fullScreenWindows: [WindowID]
     }
 
     /// One window of a `Snapshot`: where the model puts it and where it is.
@@ -128,9 +146,29 @@ public final class WindowEngine: @unchecked Sendable {
         return done.wait(timeout: .now() + timeout) == .success
     }
 
-    /// Waits until every stop that was asked for is done, but no longer than `timeout`. For a
-    /// process that exits just after tiling was switched off: the windows of that stop may
-    /// still be on their way back. False when the time ran out.
+    /// Runs crash rescue on `sharedQueue` at launch before any tiling run can start, restoring
+    /// windows left hidden by an earlier crash or `SIGKILL` even if tiling starts off.
+    public static func rescueOnLaunch(
+        rescueFileURL: URL,
+        display: Display,
+        logSubsystem: String,
+        isTrusted: @escaping @Sendable () -> Bool = { AXIsProcessTrusted() }
+    ) {
+        sharedQueue.async {
+            let logger = Logger(subsystem: logSubsystem, category: Self.logCategory)
+            CrashRescue.configure(fileURL: rescueFileURL)
+            StrandedWindows.updateDisplay(display)
+            let unrestored = CrashRescueStore.restoreOnLaunch(
+                from: rescueFileURL,
+                display: display,
+                isTrusted: isTrusted,
+                logger: logger
+            )
+            StrandedWindows.add(unrestored, display: display, retryOn: sharedQueue)
+        }
+    }
+
+    /// Waits until every stop or launch rescue queued on `sharedQueue` is done, up to `timeout`.
     public static func waitForStops(timeout: DispatchTimeInterval) -> Bool {
         let done = DispatchSemaphore(value: 0)
         sharedQueue.async { done.signal() }
@@ -167,9 +205,29 @@ public final class WindowEngine: @unchecked Sendable {
         queue.async { self.run?.moveTo(display) }
     }
 
+    /// Pauses tiling reconciliation while the Mac or displays sleep.
+    public func willSleep() {
+        queue.async { self.run?.willSleep() }
+    }
+
+    /// Resumes tiling reconciliation after wake and applies any updated display topology.
+    public func didWake(display: Display?) {
+        queue.async { self.run?.didWake(display: display) }
+    }
+
+    /// Notifies the engine that macOS switched active Spaces (for native full-screen transitions).
+    public func activeSpaceChanged() {
+        queue.async { self.run?.activeSpaceChanged() }
+    }
+
     /// Updates gaps after a live config reload and re-tiles visible windows to match.
     public func setGaps(_ gaps: Gaps) {
         queue.async { self.run?.setGaps(gaps) }
+    }
+
+    /// Updates per-app rules after a live config reload.
+    public func setRules(_ rules: AppRuleTable) {
+        queue.async { self.run?.setRules(rules) }
     }
 
     /// Looks at every app again and gives every window its frame again. For the moments when
@@ -216,9 +274,11 @@ public final class WindowEngine: @unchecked Sendable {
             return
         }
         Accessibility.limitMessageTime()
+        CrashRescue.configure(fileURL: configuration.rescueFileURL)
         CrashRescue.install()
+        StrandedWindows.updateDisplay(configuration.display)
         // Before the run looks: a window that goes back now is found where it belongs.
-        StrandedWindows.retry()
+        StrandedWindows.retry(clampTo: configuration.display)
         let run = TilingRun(
             configuration,
             queue: queue,
@@ -238,7 +298,7 @@ public final class WindowEngine: @unchecked Sendable {
         trustTimer = nil
         let stranded = run.end()
         // In this order, so no window is off both lists of the crash rescue for a moment.
-        StrandedWindows.add(stranded, retryOn: queue)
+        StrandedWindows.add(stranded, display: run.currentDisplay, retryOn: queue)
         CrashRescue.remember([])
         logger.info("Window tiling stopped: operation=stop windows=\(run.windowCount, privacy: .public) stranded=\(stranded.count, privacy: .public)")
     }
@@ -264,7 +324,7 @@ public final class WindowEngine: @unchecked Sendable {
 
     /// Runs a command, when there is one and tiling is on, and says what the engine holds then.
     private func answer(to command: Command?) -> Snapshot {
-        guard let run else { return Snapshot(state: nil, windows: []) }
+        guard let run else { return Snapshot(state: nil, windows: [], fullScreenWindows: []) }
         if let command {
             run.perform(command)
         }

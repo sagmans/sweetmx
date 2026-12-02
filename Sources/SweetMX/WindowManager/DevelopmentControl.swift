@@ -38,6 +38,8 @@
             let status: String
             /// Number of active Carbon hotkeys registered by the window manager.
             let bindingsCount: Int
+            /// Number of active per-app rules loaded from `window-manager.toml`.
+            let rulesCount: Int
             /// Present when the last config load or reload failed.
             let configError: String?
             /// Currently registered App Search and Clipboard History chords, for live checks.
@@ -52,11 +54,32 @@
             let workspace: ReportWorkspace?
             /// All active workspaces in the grid with their per-workspace windows.
             let workspaces: [ReportWorkspaceCell]
+            /// All connected displays and each display's active workspace; empty while tiling is off.
+            let displays: [ReportDisplay]
+            /// Managed window IDs temporarily out of the tiling tree in macOS native full screen.
+            let fullScreenWindows: [UInt32]
             /// The part of the display that tiled windows fill; absent while tiling is off.
             let screen: ReportFrame?
             /// The lines a scenario file expects for the same state.
             let state: [String]
             let windows: [ReportWindow]
+        }
+
+        /// One connected display in a `Report`.
+        private struct ReportDisplay: Encodable {
+            let id: UInt32
+            let focused: Bool
+            let workspace: ReportCoord
+            let workspaceName: String?
+            let screen: ReportFrame
+
+            init(_ display: DisplayState, focused: Bool, workspaces: WorkspaceMap) {
+                id = display.id.rawValue
+                self.focused = focused
+                workspace = ReportCoord(display.current)
+                workspaceName = workspaces.name(for: display.current)
+                screen = ReportFrame(display.screen)
+            }
         }
 
         /// Metadata captured synchronously when a window manager hotkey dispatches.
@@ -266,9 +289,13 @@
             let workspaceCells = (snapshot?.state?.grid.cells ?? [:])
                 .sorted { ($0.key.y, $0.key.x) < ($1.key.y, $1.key.x) }
                 .map { ReportWorkspaceCell(coord: $0.key, cell: $0.value, workspaces: workspaces) }
+            let reportDisplays = (snapshot?.state?.orderedDisplays ?? []).map { display in
+                ReportDisplay(display, focused: display.id == snapshot?.state?.focusedDisplay, workspaces: workspaces)
+            }
             let report = Report(
                 status: statusText,
                 bindingsCount: controller.activeBindingsCount,
+                rulesCount: controller.activeRulesCount,
                 configError: controller.lastConfigError,
                 launcherShortcuts: launcherShortcuts(),
                 menuBarTitle: menuBarTitle(),
@@ -276,6 +303,8 @@
                 lastHotkey: lastHotkey,
                 workspace: currentWorkspace,
                 workspaces: workspaceCells,
+                displays: reportDisplays,
+                fullScreenWindows: (snapshot?.fullScreenWindows ?? []).map(\.rawValue),
                 screen: (snapshot?.state?.screen).map(ReportFrame.init),
                 state: snapshot?.state.map(StateText.lines) ?? [],
                 windows: (snapshot?.windows ?? []).map { window in

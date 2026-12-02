@@ -102,6 +102,11 @@ struct AccessibleWindow {
         AXUIElementSetMessagingTimeout(element, AccessibleApplication.messageTimeout)
     }
 
+    /// True while macOS holds this window in a native full-screen Space.
+    func isFullScreen() throws(AccessibilityFailure) -> Bool {
+        try Accessibility.value(element, Accessibility.fullScreenAttribute) ?? false
+    }
+
     /// True for a window that tiling may move and size: a plain document window that is on the
     /// screen and can change size. Everything else floats: dialogs, sheets, panels, fixed-size
     /// windows, minimized and full-screen windows.

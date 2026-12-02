@@ -16,6 +16,12 @@ final class TilingRun: @unchecked Sendable {
         /// before it puts the window back, and again while the mouse button is down. An app that
         /// applies a new size late gets the same time before its answer counts as a refusal.
         static let settleDelay: DispatchTimeInterval = .milliseconds(150)
+        /// Native full-screen Space animations finish asynchronously; waiting briefly before
+        /// reconciling avoids reading a stale `AXFullScreen == true` mid-transition.
+        static let spaceChangeDelay: DispatchTimeInterval = .milliseconds(350)
+        /// External displays take a moment to handshake after wake; settling once avoids false
+        /// disconnect churn while monitors re-enumerate.
+        static let wakeSettleDelay: DispatchTimeInterval = .milliseconds(500)
         /// An app that did not answer is left alone for this long, then twice as long after each
         /// further failure, up to the limit: a stopped app must not cost a timeout on every step.
         static let firstRetrySeconds = 0.5
@@ -36,9 +42,11 @@ final class TilingRun: @unchecked Sendable {
         case tiled(settled: Rect?)
         /// At the corner of the display, with one point showing.
         case hidden
-        /// Not in the model now, and where the app or the user left it: minimized, full screen,
-        /// or its app is hidden. It is still known, so it returns to the layout later and gets
-        /// its first frame back at the end.
+        /// Temporarily out of the tiling tree inside a macOS native full-screen Space; never
+        /// resized or hidden until it exits full screen and returns to its saved slot.
+        case fullScreen
+        /// Not in the model now, and where the app or the user left it: minimized, floating by
+        /// per-app rule, or its app is hidden. Still known so it gets its first frame back at stop.
         case floating
     }
 
@@ -60,6 +68,7 @@ final class TilingRun: @unchecked Sendable {
 
     private struct Watched {
         let application: AccessibleApplication
+        var bundleIdentifier: String?
         /// Fires when the process ends, however it ends. The workspace reports the end of an
         /// app late or, for a helper app, not at all, and the gap must close at once.
         let exit: DispatchSourceProcess
@@ -74,19 +83,25 @@ final class TilingRun: @unchecked Sendable {
         /// Every window the app lists on this desktop.
         let present: Set<WindowID>
         let tileable: [AccessibleWindow]
+        /// Listed windows currently in macOS native full screen (`AXFullScreen == true`).
+        let fullScreen: Set<WindowID>
 
         init(of application: AccessibleApplication) throws(AccessibilityFailure) {
             let listed = try application.windows()
             present = Set(listed.map(\.id))
             guard try !application.isHidden() else {
                 tileable = []
+                fullScreen = []
                 return
             }
             var tileable: [AccessibleWindow] = []
+            var fullScreen: Set<WindowID> = []
             for window in listed {
                 do {
                     if try window.isTileable() {
                         tileable.append(window)
+                    } else if try window.isFullScreen() {
+                        fullScreen.insert(window.id)
                     }
                 } catch .stalled {
                     throw .stalled
@@ -96,6 +111,7 @@ final class TilingRun: @unchecked Sendable {
                 }
             }
             self.tileable = tileable
+            self.fullScreen = fullScreen
         }
     }
 
@@ -114,11 +130,21 @@ final class TilingRun: @unchecked Sendable {
     private var pendingSettle: Set<pid_t> = []
     private var focusTracker = FocusTracker()
     private var lastPublishedSummary: WorkspaceSummary?
+    /// True between sleep and wake notifications so transient display drops and silent apps do
+    /// not disturb the workspace layout.
+    private var isSleeping = false
+    private var pendingDisplayUpdate: Display?
+    private var wakeGeneration: UInt64 = 0
+    private var spaceChangeGeneration: UInt64 = 0
     /// False from the moment the run ends; scheduled work and late news then do nothing.
     private var isOn = true
 
     var windowCount: Int {
         tracked.count
+    }
+
+    var currentDisplay: Display {
+        configuration.display
     }
 
     init(
@@ -133,7 +159,7 @@ final class TilingRun: @unchecked Sendable {
         self.logger = logger
         self.onPermissionDoubt = onPermissionDoubt
         self.onWorkspaceChange = onWorkspaceChange
-        state = WMState(screen: configuration.display.tilingArea, gaps: configuration.gaps)
+        state = WMState(displays: configuration.display.screens, gaps: configuration.gaps)
     }
 
     // MARK: - Start and stop
@@ -145,35 +171,35 @@ final class TilingRun: @unchecked Sendable {
     /// Takes the windows of the apps that run now, in one step, so each one moves once, to its
     /// final frame.
     func start(with running: [WindowEngine.Application]) {
-        let processes = running.filter(manages).map(\.processID)
-        processes.forEach(attach)
-        reconcile(processes)
-        logger.info("Window tiling started: applications=\(processes.count, privacy: .public) windows=\(self.tracked.count, privacy: .public)")
+        let managed = running.filter(manages)
+        managed.forEach(attach)
+        reconcile(managed.map(\.processID), initialDiscovery: true)
+        logger.info("Window tiling started: applications=\(managed.count, privacy: .public) windows=\(self.tracked.count, privacy: .public)")
     }
 
     /// Ends the run and asks every window to take its first frame again. The run ends first:
     /// a message that fails on the way, or news that arrives, can then start nothing.
     ///
     /// Hidden windows go first via `StrandedWindows.restore`: they are the ones a user cannot get
-    /// back by hand. The wait that keeps a slow app from costing time on every step is not used:
-    /// this is the last chance, each message has its own time limit, and an app is left out only
-    /// after it failed to answer in this pass. Returns every window that was not given back,
-    /// hidden or in view, so its first frame is kept until its app answers again.
+    /// back by hand. Native full-screen windows stay in their own Space and are left untouched.
+    /// Returns every window that was not given back, hidden or in view, so its first frame is kept
+    /// until its app answers again.
     func end() -> [StrandedWindows.Entry] {
         isOn = false
         for watched in applications.values {
             watched.observer?.invalidate()
             watched.exit.cancel()
         }
-        let entries = tracked.sorted { $0.key < $1.key }.map { _, tracked in
-            StrandedWindows.Entry(
+        let entries = tracked.sorted { $0.key < $1.key }.compactMap { _, tracked -> StrandedWindows.Entry? in
+            guard tracked.placement != .fullScreen else { return nil }
+            return StrandedWindows.Entry(
                 window: tracked.window,
                 processID: tracked.processID,
                 original: tracked.original,
                 needsReveal: tracked.placement == .hidden
             )
         }
-        return StrandedWindows.restore(entries)
+        return StrandedWindows.restore(entries, clampTo: configuration.display)
     }
 
     /// Runs `work` on the queue later, and only while this run is on.
@@ -189,17 +215,28 @@ final class TilingRun: @unchecked Sendable {
     /// An app started, was hidden, was shown, or (when `activated` is true) became frontmost.
     func applicationChanged(_ application: WindowEngine.Application, activated: Bool = false) {
         guard manages(application) else { return }
-        attach(application.processID)
+        attach(application)
+        guard !isSleeping else { return }
         observe(application.processID)
         reconcile([application.processID], trigger: activated ? .explicit(application.processID) : .passive)
     }
 
-    private func attach(_ processID: pid_t) {
-        guard applications[processID] == nil else { return }
+    private func attach(_ application: WindowEngine.Application) {
+        let processID = application.processID
+        if applications[processID] != nil {
+            if let bundleID = application.bundleIdentifier {
+                applications[processID]?.bundleIdentifier = bundleID
+            }
+            return
+        }
         let exit = DispatchSource.makeProcessSource(identifier: processID, eventMask: .exit, queue: queue)
         exit.setEventHandler { [weak self] in self?.detach(processID) }
         exit.resume()
-        applications[processID] = Watched(application: AccessibleApplication(processID: processID), exit: exit)
+        applications[processID] = Watched(
+            application: AccessibleApplication(processID: processID),
+            bundleIdentifier: application.bundleIdentifier,
+            exit: exit
+        )
         observe(processID)
     }
 
@@ -222,18 +259,20 @@ final class TilingRun: @unchecked Sendable {
         watched.exit.cancel()
         focusTracker.forget(processID: processID)
         step(windows(of: processID).compactMap(drop), raise: false)
-        followSystemFocus(trigger: .passive)
+        if !isSleeping {
+            followSystemFocus(trigger: .passive)
+        }
     }
 
     private func note(_ change: WindowChange, from processID: pid_t) {
-        guard isOn, applications[processID] != nil else { return }
+        guard isOn, !isSleeping, applications[processID] != nil else { return }
         switch change {
         case .windows, .focus:
             let alreadyScheduled = pendingReconcile[processID] != nil
             pendingReconcile[processID] = (pendingReconcile[processID] ?? false) || change == .focus
             guard !alreadyScheduled else { return }
             later(.now() + Timing.reconcileDelay) { run in
-                guard let sawFocus = run.pendingReconcile.removeValue(forKey: processID) else { return }
+                guard !run.isSleeping, let sawFocus = run.pendingReconcile.removeValue(forKey: processID) else { return }
                 run.reconcile([processID], trigger: sawFocus ? .explicit(processID) : .passive)
             }
         case .geometry:
@@ -244,6 +283,10 @@ final class TilingRun: @unchecked Sendable {
 
     private func windows(of processID: pid_t) -> [WindowID] {
         tracked.filter { $0.value.processID == processID }.keys.sorted()
+    }
+
+    private func appRule(for processID: pid_t) -> AppRuleAction? {
+        configuration.rules.action(forBundleID: applications[processID]?.bundleIdentifier)
     }
 
     // MARK: - Messages to apps
@@ -301,7 +344,7 @@ final class TilingRun: @unchecked Sendable {
 
     /// The app may answer again: look at its windows, and give each one the frame it missed.
     private func retry(_ processID: pid_t) {
-        guard let until = applications[processID]?.silentUntil, until <= .now() else { return }
+        guard !isSleeping, let until = applications[processID]?.silentUntil, until <= .now() else { return }
         applications[processID]?.silentUntil = nil
         observe(processID)
         reconcile([processID])
@@ -315,39 +358,24 @@ final class TilingRun: @unchecked Sendable {
     /// apps could not be asked and sent no news: while the screen is locked, the system answers
     /// for no window.
     func refresh() {
+        guard isOn, !isSleeping else { return }
         reconcile(applications.keys.sorted())
-        replace(tracked.keys.sorted())
+        replace(tracked.filter { $0.value.placement != .floating && $0.value.placement != .fullScreen }.keys.sorted())
     }
 
     /// Compares what the run holds with the windows the apps have now, and tells the model the
-    /// difference. A window leaves only when it is known why: closed, or no longer a window to
-    /// tile. A window that is merely not listed may be on another desktop.
-    private func reconcile(_ processes: [pid_t], trigger: FocusTracker.Trigger = .passive) {
+    /// difference. A window leaves only when it is known why: closed, native full screen, floating
+    /// by per-app rule, or no longer a window to tile.
+    private func reconcile(
+        _ processes: [pid_t],
+        trigger: FocusTracker.Trigger = .passive,
+        initialDiscovery: Bool = false
+    ) {
+        guard !isSleeping else { return }
         var inputs: [Input] = []
         var found: [(window: AccessibleWindow, processID: pid_t, frame: Rect)] = []
         for processID in processes {
-            guard let watched = applications[processID], let listing = attempt(processID, { () throws(AccessibilityFailure) in
-                try Listing(of: watched.application)
-            }) else { continue }
-            let tileable = Set(listing.tileable.map(\.id))
-            for id in windows(of: processID) where !tileable.contains(id) {
-                if listing.present.contains(id) {
-                    inputs += float(id)
-                } else if !WindowServer.holds(id), let input = drop(id) {
-                    inputs.append(input)
-                }
-            }
-            for window in listing.tileable {
-                if let known = tracked[window.id] {
-                    if known.placement == .floating {
-                        tracked[window.id]?.knownSize = nil
-                        tracked[window.id]?.placement = .tiled(settled: nil)
-                        inputs.append(.event(.created(window.id)))
-                    }
-                } else if let frame = attempt(processID, { () throws(AccessibilityFailure) in try window.frame() }) {
-                    found.append((window, processID, frame))
-                }
-            }
+            reconcileProcess(processID, inputs: &inputs, found: &found)
         }
         // Left to right, then top to bottom: tiling keeps the order the windows already had.
         for (window, processID, frame) in found.sorted(by: { ($0.frame.x, $0.frame.y, $0.window.id) < ($1.frame.x, $1.frame.y, $1.window.id) }) {
@@ -357,10 +385,105 @@ final class TilingRun: @unchecked Sendable {
                                          knownSize: frame.size,
                                          placement: first.isInPlace ? .tiled(settled: nil) : .hidden)
             _ = attempt(processID) { () throws(AccessibilityFailure) in try applications[processID]?.observer?.watch(window) }
-            inputs.append(.event(.created(window.id)))
+            inputs.append(creationInput(for: window.id, processID: processID, frame: first.isInPlace ? frame : nil, initialDiscovery: initialDiscovery))
         }
         step(inputs, raise: false)
         followSystemFocus(trigger: trigger)
+    }
+
+    private func reconcileProcess(
+        _ processID: pid_t,
+        inputs: inout [Input],
+        found: inout [(window: AccessibleWindow, processID: pid_t, frame: Rect)]
+    ) {
+        guard let watched = applications[processID], let listing = attempt(processID, { () throws(AccessibilityFailure) in
+            try Listing(of: watched.application)
+        }) else { return }
+
+        if appRule(for: processID) == .float {
+            reconcileForcedFloat(processID, listing: listing, inputs: &inputs)
+            return
+        }
+        let tileable = Set(listing.tileable.map(\.id))
+        for id in windows(of: processID) where !tileable.contains(id) {
+            inputs += reconcileUntiledWindow(id, listing: listing)
+        }
+        for window in listing.tileable {
+            reconcileTileableWindow(window, processID: processID, inputs: &inputs, found: &found)
+        }
+    }
+
+    private func reconcileForcedFloat(_ processID: pid_t, listing: Listing, inputs: inout [Input]) {
+        for id in windows(of: processID) {
+            if !listing.present.contains(id), !WindowServer.holds(id) {
+                if let input = drop(id) {
+                    inputs.append(input)
+                }
+            } else if tracked[id]?.placement != .floating {
+                inputs += float(id)
+            }
+        }
+    }
+
+    private func reconcileUntiledWindow(_ id: WindowID, listing: Listing) -> [Input] {
+        if listing.fullScreen.contains(id) {
+            return enterFullScreen(id)
+        }
+        if listing.present.contains(id) {
+            return float(id)
+        }
+        if !WindowServer.holds(id) {
+            return drop(id).map { [$0] } ?? []
+        }
+        // A window moved to a dedicated macOS native full-screen Space disappears from the
+        // desktop Space's kAXWindowsAttribute while staying alive in WindowServer; probe its
+        // retained AXUIElement directly so remaining siblings reclaim its screen space.
+        if tracked[id]?.placement != .fullScreen,
+           attempt(on: id, { window throws(AccessibilityFailure) in try window.isFullScreen() }) == true
+        {
+            return enterFullScreen(id)
+        }
+        return []
+    }
+
+    private func reconcileTileableWindow(
+        _ window: AccessibleWindow,
+        processID: pid_t,
+        inputs: inout [Input],
+        found: inout [(window: AccessibleWindow, processID: pid_t, frame: Rect)]
+    ) {
+        if let known = tracked[window.id] {
+            if known.placement == .fullScreen {
+                tracked[window.id]?.knownSize = nil
+                tracked[window.id]?.placement = .tiled(settled: nil)
+                inputs.append(.event(.exitedFullScreen(window.id)))
+            } else if known.placement == .floating {
+                tracked[window.id]?.knownSize = nil
+                tracked[window.id]?.placement = .tiled(settled: nil)
+                inputs.append(creationInput(for: window.id, processID: processID, frame: nil, initialDiscovery: false))
+            }
+        } else if let frame = attempt(processID, { () throws(AccessibilityFailure) in try window.frame() }) {
+            found.append((window, processID, frame))
+        }
+    }
+
+    private func creationInput(
+        for id: WindowID,
+        processID: pid_t,
+        frame: Rect?,
+        initialDiscovery: Bool
+    ) -> Input {
+        if case let .workspace(_, coord) = appRule(for: processID) {
+            return .event(.createdInWorkspace(id, coord))
+        }
+        if initialDiscovery,
+           configuration.display.monitors.count > 1,
+           let frame,
+           let coord = state.workspaceCoord(for: configuration.display.displayID(containing: frame))
+        {
+            return .event(.createdInWorkspace(id, coord))
+        }
+        return .event(.created(id))
     }
 
     /// The frame to give a new window back at the end. It is the frame the window has now,
@@ -377,6 +500,17 @@ final class TilingRun: @unchecked Sendable {
         return (Rect(x: area.x, y: area.y, width: frame.width, height: frame.height), false)
     }
 
+    /// Removes a window from the tiling tree while macOS holds it in native full screen, keeping
+    /// its `FullScreenSlot` in `WMState` so exiting full screen returns it to the exact slot.
+    private func enterFullScreen(_ id: WindowID) -> [Input] {
+        guard let known = tracked[id], known.placement != .fullScreen else { return [] }
+        let wasFloating = known.placement == .floating
+        tracked[id]?.knownSize = nil
+        tracked[id]?.placement = .fullScreen
+        focusTracker.forget(id)
+        return wasFloating ? [] : [.event(.enteredFullScreen(id))]
+    }
+
     /// A window that is still there but not one to tile now leaves the model and stays known.
     /// One that sits at the corner goes back to where it was first: nobody could find it there,
     /// and the model no longer says it is hidden. When that move fails the window stays as it
@@ -384,7 +518,8 @@ final class TilingRun: @unchecked Sendable {
     private func float(_ id: WindowID) -> [Input] {
         guard let known = tracked[id], known.placement != .floating else { return [] }
         if known.placement == .hidden {
-            guard attempt(on: id, { window throws(AccessibilityFailure) in try window.move(to: known.original.origin) }) != nil else { return [] }
+            let safeOrigin = configuration.display.clampToVisible(known.original).origin
+            guard attempt(on: id, { window throws(AccessibilityFailure) in try window.move(to: safeOrigin) }) != nil else { return [] }
         }
         tracked[id]?.knownSize = nil
         tracked[id]?.placement = .floating
@@ -431,8 +566,15 @@ final class TilingRun: @unchecked Sendable {
                 focusTracker.noteEmptyWorkspace(outgoing: windowRef(for: previousPresentation.focus))
             }
         }
-        CrashRescue.remember(tracked.values.filter { $0.placement == .hidden }.map { ($0.window, $0.original.origin) })
+        publishCrashRescue()
         publishWorkspaceSummary()
+    }
+
+    private func publishCrashRescue() {
+        let records = tracked.values.filter { $0.placement == .hidden }.map {
+            CrashRescue.WindowRecord(window: $0.window, processID: $0.processID, original: $0.original)
+        }
+        CrashRescue.remember(records, clampTo: configuration.display)
     }
 
     private func publishWorkspaceSummary() {
@@ -570,7 +712,7 @@ final class TilingRun: @unchecked Sendable {
             return
         }
         let focused = attempt(processID) { () throws(AccessibilityFailure) in try watched.application.focusedWindow() } ?? nil
-        guard let focused, let known = tracked[focused], known.placement != .floating else {
+        guard let focused, let known = tracked[focused], known.placement != .floating, known.placement != .fullScreen else {
             focusTracker.noteUnmanagedFocus(currentFocus: currentFocus)
             return
         }
@@ -598,32 +740,134 @@ final class TilingRun: @unchecked Sendable {
         }
     }
 
-    /// Puts back every tiled window of an app that is not where the run left it.
+    /// Puts back every tiled window of an app that is not where the run left it, while detecting
+    /// native full-screen enter/exit transitions before attempting any geometry correction.
     private func settle(_ processID: pid_t) {
+        guard !isSleeping else { return }
         var moved: [WindowID] = []
+        var fullScreenInputs: [Input] = []
+        var exitedFullScreen = false
         for id in windows(of: processID) {
-            guard case let .tiled(settled) = tracked[id]?.placement,
-                  let actual = attempt(on: id, { window throws(AccessibilityFailure) in try window.frame() })
-            else { continue }
+            if tracked[id]?.placement == .fullScreen {
+                let returned = attempt(on: id) { window throws(AccessibilityFailure) -> Bool in
+                    guard try !window.isFullScreen() else { return false }
+                    return try window.isTileable()
+                }
+                if returned == true {
+                    exitedFullScreen = true
+                }
+                continue
+            }
+            guard case let .tiled(settled) = tracked[id]?.placement else { continue }
+            if attempt(on: id, { window throws(AccessibilityFailure) in try window.isFullScreen() }) == true {
+                fullScreenInputs += enterFullScreen(id)
+                continue
+            }
+            guard let actual = attempt(on: id, { window throws(AccessibilityFailure) in try window.frame() }) else { continue }
             tracked[id]?.knownSize = actual.size
             if actual != settled {
                 moved.append(id)
             }
         }
-        replace(moved)
+        if !fullScreenInputs.isEmpty {
+            step(fullScreenInputs, raise: false)
+        }
+        if !moved.isEmpty {
+            replace(moved)
+        }
+        if exitedFullScreen {
+            reconcile([processID])
+        }
+    }
+
+    /// Pauses layout churn while the Mac or its displays sleep so temporary monitor drops never
+    /// scramble workspaces or trigger Accessibility timeout cascades.
+    func willSleep() {
+        guard isOn, !isSleeping else { return }
+        isSleeping = true
+        wakeGeneration &+= 1
+        pendingReconcile.removeAll()
+        pendingSettle.removeAll()
+        CrashRescue.flushToDisk()
+        logger.info("Window tiling paused for sleep: operation=sleep windows=\(self.tracked.count, privacy: .public)")
+    }
+
+    /// Resumes layout reconciliation after wake with a brief settle delay so external displays
+    /// finish re-enumerating before frames are re-applied.
+    func didWake(display: Display?) {
+        guard isOn else { return }
+        isSleeping = false
+        if let display {
+            pendingDisplayUpdate = display
+        }
+        wakeGeneration &+= 1
+        let generation = wakeGeneration
+        later(.now() + Timing.wakeSettleDelay) { run in
+            run.completeWake(generation: generation)
+        }
+    }
+
+    private func completeWake(generation: UInt64) {
+        guard generation == wakeGeneration, !isSleeping else { return }
+        if let display = pendingDisplayUpdate {
+            pendingDisplayUpdate = nil
+            if display != configuration.display {
+                applyDisplayUpdate(display)
+            }
+        }
+        reconcile(applications.keys.sorted())
+        replace(tracked.filter { $0.value.placement != .floating && $0.value.placement != .fullScreen }.keys.sorted())
+        tracked.filter { $0.value.placement == .hidden }.keys.sorted().forEach(hide)
+        publishCrashRescue()
+        logger.info("Window tiling resumed after wake: operation=wake displays=\(self.configuration.display.monitors.count, privacy: .public) windows=\(self.tracked.count, privacy: .public)")
+    }
+
+    /// Reconciles after a macOS Space switch (entering or exiting a native full-screen Space).
+    func activeSpaceChanged() {
+        guard isOn, !isSleeping else { return }
+        spaceChangeGeneration &+= 1
+        let generation = spaceChangeGeneration
+        later(.now() + Timing.spaceChangeDelay) { run in
+            guard run.spaceChangeGeneration == generation, !run.isSleeping else { return }
+            run.reconcile(run.applications.keys.sorted())
+        }
     }
 
     func moveTo(_ display: Display) {
+        guard isOn else { return }
+        if isSleeping {
+            pendingDisplayUpdate = display
+            return
+        }
+        applyDisplayUpdate(display)
+    }
+
+    private func applyDisplayUpdate(_ display: Display) {
+        let previousIDs = Set(configuration.display.monitors.map(\.id))
+        let nextIDs = Set(display.monitors.map(\.id))
         configuration.display = display
-        step([.event(.displayChanged(display.tilingArea))], raise: false)
-        // The corner that hides windows may be somewhere else now.
+        StrandedWindows.updateDisplay(display)
+        step([.event(.displaysChanged(display.screens))], raise: false)
+        // The corner that hides windows may be somewhere else now, and disconnected display
+        // windows that became hidden must leave the dead screen immediately.
         tracked.filter { $0.value.placement == .hidden }.keys.sorted().forEach(hide)
+        if previousIDs != nextIDs {
+            replace(Presentation(of: state).frames.map(\.window))
+        }
+        publishCrashRescue()
     }
 
     /// Applies updated gap spacing from a reloaded config to the active layout.
     func setGaps(_ gaps: Gaps) {
         configuration.gaps = gaps
         step([.event(.gapsChanged(gaps))], raise: false)
+    }
+
+    /// Applies updated per-app rules from a reloaded config immediately for float/unfloat changes.
+    func setRules(_ rules: AppRuleTable) {
+        configuration.rules = rules
+        guard !isSleeping else { return }
+        reconcile(applications.keys.sorted())
     }
 
     // MARK: - Answers
@@ -639,6 +883,7 @@ final class TilingRun: @unchecked Sendable {
         guard isOn else { return false }
         let candidates = Set(tracked.compactMap { id, known -> WindowID? in
             guard known.placement != .floating,
+                  known.placement != .fullScreen,
                   processIDs.contains(known.processID),
                   isAnswering(known.processID),
                   WindowServer.holds(id)
@@ -655,11 +900,17 @@ final class TilingRun: @unchecked Sendable {
 
     func report() -> WindowEngine.Snapshot {
         let frames = Presentation(of: state).frameByWindow
-        let rows = tracked.sorted { $0.key < $1.key }.filter { $0.value.placement != .floating }.map { id, known in
-            WindowEngine.ManagedWindow(id: id, processID: known.processID, frame: frames[id],
-                                       actual: attempt(on: id) { window throws(AccessibilityFailure) in try window.frame() })
-        }
-        return WindowEngine.Snapshot(state: state, windows: rows)
+        let rows = tracked.sorted { $0.key < $1.key }
+            .filter { $0.value.placement != .floating && $0.value.placement != .fullScreen }
+            .map { id, known in
+                WindowEngine.ManagedWindow(id: id, processID: known.processID, frame: frames[id],
+                                           actual: attempt(on: id) { window throws(AccessibilityFailure) in try window.frame() })
+            }
+        return WindowEngine.Snapshot(
+            state: state,
+            windows: rows,
+            fullScreenWindows: state.fullScreenSlots.keys.sorted()
+        )
     }
 }
 

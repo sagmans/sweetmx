@@ -163,6 +163,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 }
             )
         #endif
+        // Restore any windows left hidden by an earlier crash or SIGKILL before tiling starts,
+        // regardless of whether tiling is currently enabled.
+        windowManager.rescueCrashedWindowsOnLaunch()
         windowManager.startIfChosen()
     }
 
