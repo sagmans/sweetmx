@@ -295,7 +295,7 @@ final class PerformanceGateTests: XCTestCase {
         let slowest = BenchmarkFixtures.windowManagerInputs.map { input in
             Probe.medianMilliseconds {
                 let next = reduce(state, input).state
-                _ = layout(next.grid.currentWorkspace, screenRect: next.screen, gaps: next.gaps)
+                _ = layout(next.currentWorkspace, screenRect: next.screen, gaps: next.gaps)
             }
         }.max() ?? .infinity
         add(PerformanceGate.windowManagerStep.name, .time, "ms", slowest,
@@ -323,16 +323,18 @@ final class PerformanceGateTests: XCTestCase {
     }
 
     /// Measures a full workspace switch hiding 10 real windows on workspace 1 and showing 10 real
-    /// windows on workspace 2, verifying every incoming window lands in its model frame and every
-    /// outgoing window moves to the hiding corner. Uses two 10-window helpers so no single
-    /// workspace ever has to tile 20 horizontal columns on narrower displays.
+    /// windows on an inactive row-1 workspace (`A` at `(0, 1)`), verifying every incoming window
+    /// lands in its model frame and every outgoing window moves to the hiding corner. Uses two
+    /// 10-window helpers so no single workspace ever has to tile 20 horizontal columns on narrower
+    /// displays, and row 1 stays inactive at startup even on multi-monitor Macs.
     private func measureWorkspaceSwitch() throws {
         let perSide = PerformanceGate.workspaceSwitchWindowsPerSide
         let total = perSide * 2
         let secondHelper = try WindowHelper(count: perSide)
         defer { secondHelper.stop() }
         try withTiledHelper(count: perSide, extraScope: [secondHelper.processID]) { engine, display in
-            let targetWorkspace = Coord(x: 1, y: 0)
+            // Row 1 is always inactive at startup regardless of how many monitors occupy row 0.
+            let targetWorkspace = Coord(x: 0, y: 1)
             _ = engine.performAndWait(.gotoWorkspace(targetWorkspace))
             engine.applicationChanged(WindowEngine.Application(processID: secondHelper.processID, isRegular: false))
             guard Self.isWorkspaceTiled(engine.snapshotAndWait(), visibleCount: perSide, totalCount: total, display: display) else {

@@ -58,7 +58,7 @@ enum ScenarioParser {
     /// say that a window opened.
     private static let events: [String: @Sendable (inout Words) throws(TextSyntaxError) -> ScenarioStep] = [
         "create": { _ in .create },
-        "create-at": { words throws(TextSyntaxError) in try .createInWorkspace(parseWorkspaceCoord(&words)) },
+        "create-at": { words throws(TextSyntaxError) in try .createInWorkspace(CommandText.parseWorkspaceTarget(&words)) },
         "destroy": { words throws(TextSyntaxError) in try .input(.event(.destroyed(words.window()))) },
         "focused": { words throws(TextSyntaxError) in try .input(.event(.focused(words.window()))) },
         "screen": { words throws(TextSyntaxError) in
@@ -75,21 +75,6 @@ enum ScenarioParser {
     ]
 
     private static let maxDisplaysPerLine = 8
-
-    private static func parseWorkspaceCoord(_ words: inout Words) throws(TextSyntaxError) -> Coord {
-        let count = words.rest.count
-        if count == 0 {
-            throw TextSyntaxError(message: "expected a workspace name or x y coordinates")
-        }
-        if count == 1 {
-            let name = try String(words.next("a workspace name"))
-            guard let coord = WorkspaceMap.defaults.coord(for: name) else {
-                throw TextSyntaxError(message: "unknown workspace '\(name)'")
-            }
-            return coord
-        }
-        return try Coord(x: words.integer(), y: words.integer())
-    }
 
     private static func parseDisplays(_ words: inout Words) throws(TextSyntaxError) -> [DisplayScreen] {
         guard !words.rest.isEmpty else {

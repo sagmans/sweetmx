@@ -228,11 +228,14 @@ frames_match() {
 	frames_match_subset "$expected" "$@"
 }
 
-# fills_screen: the tiled frames cover the whole tiling area and nothing more.
-# With no gaps and no overlap (a rule of the model) equal areas mean exactly that.
+# fills_screen: the tiled frames on the focused display cover its whole tiling
+# area and nothing more. Scoping to the focused workspace keeps the check valid
+# on multi-monitor Macs where secondary displays hold their own tiled windows.
 fills_screen() {
 	jq -e --argjson tolerance "$FRAME_TOLERANCE" '
-		([.windows[] | select(.frame) | .frame.width * .frame.height] | add) as $tiled
+		.workspace as $ws
+		| ([.windows[] | select(.frame and .workspace.x == $ws.x and .workspace.y == $ws.y)
+			| .frame.width * .frame.height] | add // 0) as $tiled
 		| (.screen.width * .screen.height) as $screen
 		| (($tiled - $screen) | fabs) <= $tolerance * (.screen.width + .screen.height)
 	' "$scratch/query.json" >/dev/null

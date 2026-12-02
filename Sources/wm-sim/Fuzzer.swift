@@ -138,7 +138,11 @@ struct Fuzzer {
     ]
     private static let resizeAmounts: [Double] = [0.05, -0.05, 0.3, -0.3, 5, -5, 0, 1e308, .nan, .infinity, -.infinity]
 
-    private static let displayIDs = [DisplayID(1), DisplayID(2), DisplayID(3), DisplayID(4)]
+    /// Pool larger than `DisplayTopology.Limit.rememberedDisplays` (16) so reconnect-memory
+    /// eviction is exercised alongside repeated unplug/replug of the primary monitors.
+    private static let displayIDs = (UInt32(1) ... UInt32(20)).map(DisplayID.init)
+    private static let emptyDisplayListOdds = 2
+    private static let irregularDisplayFrameOdds = 5
     private static let multiDisplayRects = [
         Rect(x: 0, y: 0, width: 1920, height: 1080),
         Rect(x: 1920, y: 0, width: 1440, height: 900),
@@ -276,14 +280,18 @@ struct Fuzzer {
     private mutating func nextDisplays() -> [DisplayScreen] {
         // Occasionally send empty or invalid display lists so the model proves it fails closed.
         if oneIn(Fuzzer.strangerOdds) {
-            return oneIn(2) ? [] : [DisplayScreen(id: pick(Fuzzer.displayIDs, or: .main), frame: pick(Fuzzer.screens, or: Fuzzer.screens[0]))]
+            return oneIn(Fuzzer.emptyDisplayListOdds)
+                ? []
+                : [DisplayScreen(id: pick(Fuzzer.displayIDs, or: .main), frame: pick(Fuzzer.screens, or: Fuzzer.screens[0]))]
         }
-        let count = 1 + random.index(below: 3)
+        let count = 1 + random.index(below: Fuzzer.multiDisplayRects.count)
         var chosen: [DisplayScreen] = []
         chosen.reserveCapacity(count)
         for slot in 0 ..< count {
             let id = pick(Fuzzer.displayIDs, or: .main)
-            let frame = oneIn(5) ? pick(Fuzzer.screens, or: Fuzzer.screens[0]) : Fuzzer.multiDisplayRects[slot]
+            let frame = oneIn(Fuzzer.irregularDisplayFrameOdds)
+                ? pick(Fuzzer.screens, or: Fuzzer.screens[0])
+                : Fuzzer.multiDisplayRects[slot]
             chosen.append(DisplayScreen(id: id, frame: frame))
         }
         return chosen

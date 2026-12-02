@@ -12,10 +12,11 @@ readonly RESCUE_DIR_MODE=700
 readonly RESCUE_FILE_MODE=600
 
 # P6 Live 3: SIGKILL SweetMX while zoomed across 3 workspaces, then restart with
-# tiling OFF -> every hidden window from every workspace returns on screen and
-# wm-rescue.json is cleaned up.
+# tiling OFF -> every hidden window from every workspace returns to its original
+# frame on screen and wm-rescue.json is cleaned up. Uses row-1 workspaces A and B
+# so the check behaves identically on single- and multi-monitor Macs.
 check_sigkill_multi_workspace_rescue() {
-	local original rescue_path rescue_dir dir_mode file_mode
+	local original hidden_original rescue_path rescue_dir dir_mode file_mode
 	rescue_path="$scratch/$SIMULATED_HOME/$WM_RESCUE_RELPATH"
 	rescue_dir=$(dirname "$rescue_path")
 	start_windows --count 6 || return 1
@@ -23,15 +24,21 @@ check_sigkill_multi_workspace_rescue() {
 	start_app && tile "$window_pid" || return 1
 	[[ $(tiled_count) -eq 6 ]] || fail "expected 6 tiled windows, saw $(tiled_count)" || return 1
 
-	ctl 'do' send 2 >/dev/null || return 1
-	ctl 'do' send 2 >/dev/null || return 1
-	ctl 'do' send 3 >/dev/null || return 1
-	ctl 'do' send 3 >/dev/null || return 1
-	ctl 'do' send 3 >/dev/null || return 1
-	ctl 'do' goto 3 >"$scratch/query.json" || return 1
+	ctl 'do' send A >/dev/null || return 1
+	ctl 'do' send A >/dev/null || return 1
+	ctl 'do' send B >/dev/null || return 1
+	ctl 'do' send B >/dev/null || return 1
+	ctl 'do' send B >/dev/null || return 1
+	ctl 'do' goto B >"$scratch/query.json" || return 1
 	ctl 'do' zoom in >"$scratch/query.json" || return 1
-	[[ $(tiled_count) -eq 1 ]] || fail 'zoom in on workspace 3 did not leave 1 visible window' || return 1
+	[[ $(tiled_count) -eq 1 ]] || fail 'zoom in on workspace B did not leave 1 visible window' || return 1
 	! all_on_screen "$window_pid" || fail 'expected hidden windows across 3 workspaces before SIGKILL' || return 1
+	hidden_original=$(jq --slurpfile q "$scratch/query.json" '
+		[$q[0].windows[] | select(.frame == null) | .id] as $hidden
+		| [.[] | select(.id as $id | $hidden | index($id))]
+	' <<<"$original") || return 1
+	[[ $(jq 'length' <<<"$hidden_original") -eq 5 ]] ||
+		fail "expected 5 hidden windows before SIGKILL, saw $(jq 'length' <<<"$hidden_original")" || return 1
 
 	wait_for "$REACTION_SECONDS" test -f "$rescue_path" || fail 'wm-rescue.json was not written while windows were hidden' || return 1
 	dir_mode=$(stat -f '%Lp' "$rescue_dir")
@@ -44,12 +51,13 @@ check_sigkill_multi_workspace_rescue() {
 	app_pid=''
 	! all_on_screen "$window_pid" || fail 'windows unexpectedly moved on screen before restart' || return 1
 
-	# Restart SweetMX with tiling OFF: startup rescue must still restore every hidden window.
+	# Restart SweetMX with tiling OFF: startup rescue must return every hidden window
+	# to its pre-tiling frame while leaving all 6 windows on screen, then delete wm-rescue.json.
 	launch_app || return 1
 	wait_for "$START_SECONDS" all_on_screen "$window_pid" ||
 		fail 'startup rescue did not return every hidden window after SIGKILL' || return 1
-	wait_for "$START_SECONDS" frames_are "$original" "$window_pid" ||
-		fail 'startup rescue did not restore every window to its original frame' || return 1
+	wait_for "$START_SECONDS" frames_match_subset "$hidden_original" "$window_pid" ||
+		fail 'startup rescue did not restore every hidden window to its original frame' || return 1
 	wait_for "$REACTION_SECONDS" eval "[[ ! -e '$rescue_path' ]]" ||
 		fail 'wm-rescue.json was not deleted after all windows were restored' || return 1
 }
@@ -101,10 +109,14 @@ EOF
 	launch_app && tile "$window_pid" "$pid" || return 1
 	jq -e '.rulesCount == 1 and .configError == null' "$scratch/query.json" >/dev/null ||
 		fail "expected 1 active app rule, saw $(jq -c '{rulesCount, configError}' "$scratch/query.json")" || return 1
-	# Workspace 1 holds the 2 helper windows; TextEdit was placed on inactive workspace W (12,1).
+	# Workspace 1 holds the 2 helper windows; TextEdit was placed on inactive workspace W.
 	[[ $(tiled_count) -eq 2 ]] || fail "expected 2 tiled windows on workspace 1, saw $(tiled_count)" || return 1
-	jq -e --argjson pid "$pid" '[.windows[] | select(.pid == $pid and .workspace.x == 12 and .workspace.y == 1)] | length == 1' "$scratch/query.json" >/dev/null ||
-		fail 'TextEdit was not placed onto workspace W (12,1) by its [[rules]] entry' || return 1
+	jq -e --argjson pid "$pid" '
+		([.workspaces[] | select(.name == "W")] | first) as $target
+		| $target != null
+		and ([.windows[] | select(.pid == $pid and .workspace.x == $target.x and .workspace.y == $target.y)] | length == 1)
+	' "$scratch/query.json" >/dev/null ||
+		fail 'TextEdit was not placed onto workspace W by its [[rules]] entry' || return 1
 
 	ctl 'do' goto W >"$scratch/query.json" || return 1
 	wait_for "$REACTION_SECONDS" eval "query && [[ \$(tiled_count) -eq 1 ]] && frames_match $pid" ||

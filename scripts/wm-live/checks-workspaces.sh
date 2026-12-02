@@ -10,7 +10,9 @@ readonly ZOOM_AFTER_EVIDENCE=p4-zoom-after.png
 readonly GRID_SWITCH_PAIRS=10
 readonly CLIPBOARD_CAPTURE_SECONDS=1
 
-# P4 Live 1: 3 windows on workspace 1 + 2 on workspace 2 across 20 switches.
+# P4 Live 1: 3 windows on workspace 1 + 2 on workspace A across 20 switches.
+# Uses row-1 workspace A (0,1) so secondary monitors occupying row 0 never change
+# single-display hide/show semantics on multi-monitor Macs.
 check_grid_switch() {
 	local ws1_frames ws2_frames real_now i
 	local -a ws1_ids=() ws2_ids=()
@@ -24,37 +26,37 @@ check_grid_switch() {
 	while IFS= read -r id; do ws1_ids+=("$id"); done < <(jq -r '.[].id' <<<"$ws1_frames")
 	[[ ${#ws1_ids[@]} -eq 3 ]] || fail "expected 3 workspace 1 window IDs, saw ${#ws1_ids[@]}" || return 1
 
-	ctl 'do' goto 2 >"$scratch/query.json" || return 1
-	expect_indicator '2' 'Workspace: 2 (1,0)' || return 1
+	ctl 'do' goto A >"$scratch/query.json" || return 1
+	expect_indicator 'A' 'Workspace: A (0,1)' || return 1
 	open_helper_window "$window_pid" 4 || return 1
 	open_helper_window "$window_pid" 5 || return 1
 	wait_for "$REACTION_SECONDS" eval "query && [[ \$(tiled_count) -eq 2 ]] && fills_screen && frames_match $window_pid" ||
-		fail 'workspace 2 did not tile 2 windows' || return 1
+		fail 'workspace A did not tile 2 windows' || return 1
 	while IFS= read -r id; do ws2_ids+=("$id"); done < <(jq -r '.windows[] | select(.frame) | .id' "$scratch/query.json")
-	[[ ${#ws2_ids[@]} -eq 2 ]] || fail "expected 2 workspace 2 window IDs, saw ${#ws2_ids[@]}" || return 1
+	[[ ${#ws2_ids[@]} -eq 2 ]] || fail "expected 2 workspace A window IDs, saw ${#ws2_ids[@]}" || return 1
 	real_now=$(probe frames "$window_pid") || return 1
 	ws2_frames=$(jq --slurpfile q "$scratch/query.json" '
 		[$q[0].windows[] | select(.frame) | .id] as $ids
 		| [.[] | select(.id as $id | $ids | index($id))]
 	' <<<"$real_now") || return 1
 
-	# 20 workspace switches (10 round trips: 1 -> 2).
+	# 20 workspace switches (10 round trips: 1 -> A).
 	for i in $(seq "$GRID_SWITCH_PAIRS"); do
 		ctl 'do' goto 1 >"$scratch/query.json" || fail "switch to workspace 1 failed on pair $i" || return 1
 		[[ $(tiled_count) -eq 3 ]] || fail "workspace 1 had $(tiled_count) tiled windows on pair $i" || return 1
-		ctl 'do' goto 2 >"$scratch/query.json" || fail "switch to workspace 2 failed on pair $i" || return 1
-		[[ $(tiled_count) -eq 2 ]] || fail "workspace 2 had $(tiled_count) tiled windows on pair $i" || return 1
+		ctl 'do' goto A >"$scratch/query.json" || fail "switch to workspace A failed on pair $i" || return 1
+		[[ $(tiled_count) -eq 2 ]] || fail "workspace A had $(tiled_count) tiled windows on pair $i" || return 1
 	done
 
-	wait_for "$REACTION_SECONDS" frames_match "$window_pid" || fail 'workspace 2 frames drifted after 20 switches' || return 1
-	frames_match_subset "$ws2_frames" "$window_pid" || fail 'workspace 2 windows did not keep their frames' || return 1
-	windows_hidden "$window_pid" "${ws1_ids[@]}" || fail 'a workspace 1 window remained visible on workspace 2' || return 1
-	expect_indicator '2' 'Workspace: 2 (1,0)' || return 1
+	wait_for "$REACTION_SECONDS" frames_match "$window_pid" || fail 'workspace A frames drifted after 20 switches' || return 1
+	frames_match_subset "$ws2_frames" "$window_pid" || fail 'workspace A windows did not keep their frames' || return 1
+	windows_hidden "$window_pid" "${ws1_ids[@]}" || fail 'a workspace 1 window remained visible on workspace A' || return 1
+	expect_indicator 'A' 'Workspace: A (0,1)' || return 1
 
 	ctl 'do' goto 1 >"$scratch/query.json" || return 1
 	wait_for "$REACTION_SECONDS" frames_match "$window_pid" || fail 'workspace 1 frames drifted after returning' || return 1
 	frames_match_subset "$ws1_frames" "$window_pid" || fail 'workspace 1 windows did not keep their frames' || return 1
-	windows_hidden "$window_pid" "${ws2_ids[@]}" || fail 'a workspace 2 window remained visible on workspace 1' || return 1
+	windows_hidden "$window_pid" "${ws2_ids[@]}" || fail 'a workspace A window remained visible on workspace 1' || return 1
 	expect_indicator '1' 'Workspace: 1 (0,0)' || return 1
 }
 
@@ -155,9 +157,9 @@ check_app_search_workspace() {
 	wait_for "$START_SECONDS" grep -q "$TEXTEDIT" "$cache_path" ||
 		fail "ApplicationIndexer did not finish indexing $TEXTEDIT in fresh home" || return 1
 
-	ctl 'do' goto 2 >"$scratch/query.json" || return 1
-	expect_indicator '2' 'Workspace: 2 (1,0)' || return 1
-	[[ $(tiled_count) -eq 0 ]] || fail "$TEXTEDIT remained tiled after switching to workspace 2" || return 1
+	ctl 'do' goto A >"$scratch/query.json" || return 1
+	expect_indicator 'A' 'Workspace: A (0,1)' || return 1
+	[[ $(tiled_count) -eq 0 ]] || fail "$TEXTEDIT remained tiled after switching to workspace A" || return 1
 
 	open_launcher 'cmd' 'App Search' || return 1
 	probe type "$TEXTEDIT" || return 1
@@ -214,7 +216,7 @@ check_clipboard_paste_zoomed() {
 	windows_hidden "$window_pid" "${siblings[@]}" || fail 'clipboard paste revealed hidden siblings' || return 1
 }
 
-# P4 Live 6: quitting SweetMX while zoomed on workspace 3 restores every window across all workspaces.
+# P4 Live 6: quitting SweetMX while zoomed on workspace B restores every window across all workspaces.
 check_quit_zoomed_restore() {
 	local original
 	start_windows --count 6 || return 1
@@ -222,22 +224,22 @@ check_quit_zoomed_restore() {
 	start_app && tile "$window_pid" || return 1
 	[[ $(tiled_count) -eq 6 ]] || fail "expected 6 tiled windows, saw $(tiled_count)" || return 1
 
-	ctl 'do' send 2 >/dev/null || return 1
-	ctl 'do' send 2 >/dev/null || return 1
-	ctl 'do' send 3 >/dev/null || return 1
-	ctl 'do' send 3 >/dev/null || return 1
-	ctl 'do' send 3 >/dev/null || return 1
-	ctl 'do' goto 3 >"$scratch/query.json" || return 1
-	[[ $(tiled_count) -eq 3 ]] || fail "expected 3 windows on workspace 3, saw $(tiled_count)" || return 1
+	ctl 'do' send A >/dev/null || return 1
+	ctl 'do' send A >/dev/null || return 1
+	ctl 'do' send B >/dev/null || return 1
+	ctl 'do' send B >/dev/null || return 1
+	ctl 'do' send B >/dev/null || return 1
+	ctl 'do' goto B >"$scratch/query.json" || return 1
+	[[ $(tiled_count) -eq 3 ]] || fail "expected 3 windows on workspace B, saw $(tiled_count)" || return 1
 	ctl 'do' zoom in >"$scratch/query.json" || return 1
-	[[ $(tiled_count) -eq 1 ]] || fail 'zoom in on workspace 3 did not leave 1 visible window' || return 1
-	expect_indicator '3 z1' 'Workspace: 3 (2,0) z1' || return 1
-	jq -e '.workspace.name == "3" and .workspace.zoomDepth == 1 and (.workspaces | length == 3)' "$scratch/query.json" >/dev/null ||
+	[[ $(tiled_count) -eq 1 ]] || fail 'zoom in on workspace B did not leave 1 visible window' || return 1
+	expect_indicator 'B z1' 'Workspace: B (1,1) z1' || return 1
+	jq -e '.workspace.name == "B" and .workspace.zoomDepth == 1 and ([.workspaces[] | select((.windows | length) > 0)] | length == 3)' "$scratch/query.json" >/dev/null ||
 		fail "unexpected multi-workspace zoomed state: $(jq -c '{workspace, workspaces}' "$scratch/query.json")" || return 1
 	! all_on_screen "$window_pid" || fail 'expected hidden windows across workspaces before quitting' || return 1
 
 	kill -TERM "$app_pid"
 	wait_for "$START_SECONDS" eval "! kill -0 $app_pid 2>/dev/null" || fail 'SweetMX did not quit on SIGTERM' || return 1
-	all_on_screen "$window_pid" || fail 'at least one window remained hidden after quitting while zoomed on workspace 3' || return 1
+	all_on_screen "$window_pid" || fail 'at least one window remained hidden after quitting while zoomed on workspace B' || return 1
 	frames_are "$original" "$window_pid" || fail 'quitting while zoomed did not restore every window to its original frame' || return 1
 }

@@ -91,7 +91,7 @@ private struct Invocation {
 
 /// Opens the windows and tells the caller when they are on the screen.
 @MainActor
-private final class WindowHost: NSObject, NSApplicationDelegate {
+private final class WindowHost: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private enum Design {
         static let size = NSSize(width: 420, height: 300)
         /// Smaller than `size`, so a tiled frame of that size shows that the window did not move.
@@ -115,6 +115,10 @@ private final class WindowHost: NSObject, NSApplicationDelegate {
     private var keyMonitor: Any?
     private var openSignal: DispatchSourceSignal?
     private var fullScreenSignal: DispatchSourceSignal?
+    /// Tracks an in-flight native full-screen animation so a `SIGUSR2` received mid-transition is
+    /// deferred until AppKit finishes entering or exiting rather than being silently ignored.
+    private var isTransitioningFullScreen = false
+    private var pendingFullScreenToggle = false
 
     init(invocation: Invocation) {
         self.invocation = invocation
@@ -181,11 +185,50 @@ private final class WindowHost: NSObject, NSApplicationDelegate {
 
     private func toggleMiddleWindowFullScreen() {
         guard !windows.isEmpty else { return }
+        if isTransitioningFullScreen {
+            pendingFullScreenToggle = true
+            return
+        }
         let targetIndex = min(windows.count / 2, windows.count - 1)
         let target = windows[targetIndex]
         NSApp.activate()
         target.makeKeyAndOrderFront(nil)
         target.toggleFullScreen(nil)
+    }
+
+    func windowWillEnterFullScreen(_: Notification) {
+        isTransitioningFullScreen = true
+    }
+
+    func windowDidEnterFullScreen(_: Notification) {
+        completeFullScreenTransition()
+    }
+
+    func windowWillExitFullScreen(_: Notification) {
+        isTransitioningFullScreen = true
+    }
+
+    func windowDidExitFullScreen(_: Notification) {
+        completeFullScreenTransition()
+    }
+
+    func windowDidFailToEnterFullScreen(_: NSWindow) {
+        isTransitioningFullScreen = false
+        pendingFullScreenToggle = false
+    }
+
+    func windowDidFailToExitFullScreen(_: NSWindow) {
+        isTransitioningFullScreen = false
+        pendingFullScreenToggle = false
+    }
+
+    private func completeFullScreenTransition() {
+        isTransitioningFullScreen = false
+        guard pendingFullScreenToggle else { return }
+        pendingFullScreenToggle = false
+        DispatchQueue.main.async { [weak self] in
+            MainActor.assumeIsolated { self?.toggleMiddleWindowFullScreen() }
+        }
     }
 
     private func openAdditionalWindow() {
@@ -249,6 +292,7 @@ private final class WindowHost: NSObject, NSApplicationDelegate {
         let window = NSWindow(contentRect: NSRect(origin: origin, size: size), styleMask: style, backing: .buffered, defer: false)
         if invocation.allowFullScreen, style.contains(.resizable) {
             window.collectionBehavior.insert(.fullScreenPrimary)
+            window.delegate = self
         }
         window.title = "\(title)\(index + 1)"
         // The host keeps each window in `windows`; AppKit must not free one a second time on close.
