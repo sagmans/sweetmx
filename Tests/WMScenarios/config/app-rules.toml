@@ -1,0 +1,28 @@
+# Valid per-app rules exercising float, named workspace placement, and explicit
+# float = false alongside a workspace assignment.
+[gaps]
+inner = 4
+outer = 8
+
+[workspaces]
+"1" = [0, 0]
+"2" = [1, 0]
+W = [0, 1]
+
+[bindings]
+"cmd+1" = "goto 1"
+"cmd+2" = "goto 2"
+"opt+w" = "goto W"
+
+[[rules]]
+app_id = "com.apple.systempreferences"
+float = true
+
+[[rules]]
+app_id = "com.mitchellh.ghostty"
+workspace = "1"
+
+[[rules]]
+app_id = "com.apple.Safari"
+float = false
+workspace = "W"

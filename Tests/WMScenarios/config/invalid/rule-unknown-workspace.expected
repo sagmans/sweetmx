@@ -1,0 +1,1 @@
+wm-sim: Tests/WMScenarios/config/invalid/rule-unknown-workspace.toml:4: unknown workspace 'MISSING'

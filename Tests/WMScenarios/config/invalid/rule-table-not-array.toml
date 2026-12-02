@@ -1,0 +1,4 @@
+# Using [rules] instead of [[rules]] must fail with guidance.
+[rules]
+app_id = "com.apple.TextEdit"
+float = true

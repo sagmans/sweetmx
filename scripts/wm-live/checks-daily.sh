@@ -1,0 +1,151 @@
+#!/usr/bin/env bash
+# P6 live daily-use safety checks: SIGKILL multi-workspace crash rescue, native
+# macOS full-screen round-trip, per-app rules, and display topology reconciliation;
+# sourced by run.sh.
+
+# shellcheck source=scripts/wm-live/lib.sh
+[[ -n "${WM_LIVE_LIB_LOADED:-}" ]] || . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib.sh"
+
+# Native macOS full-screen Space animations take ~1-2 seconds to complete.
+readonly FULLSCREEN_SECONDS=8
+readonly RESCUE_DIR_MODE=700
+readonly RESCUE_FILE_MODE=600
+
+# P6 Live 3: SIGKILL SweetMX while zoomed across 3 workspaces, then restart with
+# tiling OFF -> every hidden window from every workspace returns on screen and
+# wm-rescue.json is cleaned up.
+check_sigkill_multi_workspace_rescue() {
+	local original rescue_path rescue_dir dir_mode file_mode
+	rescue_path="$scratch/$SIMULATED_HOME/$WM_RESCUE_RELPATH"
+	rescue_dir=$(dirname "$rescue_path")
+	start_windows --count 6 || return 1
+	original=$(probe frames "$window_pid") || return 1
+	start_app && tile "$window_pid" || return 1
+	[[ $(tiled_count) -eq 6 ]] || fail "expected 6 tiled windows, saw $(tiled_count)" || return 1
+
+	ctl 'do' send 2 >/dev/null || return 1
+	ctl 'do' send 2 >/dev/null || return 1
+	ctl 'do' send 3 >/dev/null || return 1
+	ctl 'do' send 3 >/dev/null || return 1
+	ctl 'do' send 3 >/dev/null || return 1
+	ctl 'do' goto 3 >"$scratch/query.json" || return 1
+	ctl 'do' zoom in >"$scratch/query.json" || return 1
+	[[ $(tiled_count) -eq 1 ]] || fail 'zoom in on workspace 3 did not leave 1 visible window' || return 1
+	! all_on_screen "$window_pid" || fail 'expected hidden windows across 3 workspaces before SIGKILL' || return 1
+
+	wait_for "$REACTION_SECONDS" test -f "$rescue_path" || fail 'wm-rescue.json was not written while windows were hidden' || return 1
+	dir_mode=$(stat -f '%Lp' "$rescue_dir")
+	file_mode=$(stat -f '%Lp' "$rescue_path")
+	[[ "$dir_mode" == "$RESCUE_DIR_MODE" ]] || fail "rescue directory mode is $dir_mode, expected $RESCUE_DIR_MODE" || return 1
+	[[ "$file_mode" == "$RESCUE_FILE_MODE" ]] || fail "rescue file mode is $file_mode, expected $RESCUE_FILE_MODE" || return 1
+
+	kill -KILL "$app_pid"
+	wait_for "$START_SECONDS" eval "! kill -0 $app_pid 2>/dev/null" || fail 'SweetMX did not die on SIGKILL' || return 1
+	app_pid=''
+	! all_on_screen "$window_pid" || fail 'windows unexpectedly moved on screen before restart' || return 1
+
+	# Restart SweetMX with tiling OFF: startup rescue must still restore every hidden window.
+	launch_app || return 1
+	wait_for "$START_SECONDS" all_on_screen "$window_pid" ||
+		fail 'startup rescue did not return every hidden window after SIGKILL' || return 1
+	wait_for "$START_SECONDS" frames_are "$original" "$window_pid" ||
+		fail 'startup rescue did not restore every window to its original frame' || return 1
+	wait_for "$REACTION_SECONDS" eval "[[ ! -e '$rescue_path' ]]" ||
+		fail 'wm-rescue.json was not deleted after all windows were restored' || return 1
+}
+
+# P6 Live 4: entering native macOS full screen removes the window from the tree
+# so siblings fill the screen; exiting returns it to its middle slot.
+check_native_fullscreen_roundtrip() {
+	local middle_id
+	require_other_manager_permission 'wm-windows' || return 1
+	start_windows --count 3 --fullscreen || return 1
+	float_in_other_manager "$window_pid" 'wm-windows' || return 1
+	wait_for "$START_SECONDS" frames_rest "$window_pid" || fail 'fullscreen helper windows did not come to rest' || return 1
+
+	start_app && tile "$window_pid" || return 1
+	[[ $(tiled_count) -eq 3 ]] || fail "expected 3 tiled windows, saw $(tiled_count)" || return 1
+	wait_for "$REACTION_SECONDS" frames_match "$window_pid" || fail 'initial 3-window layout did not match model' || return 1
+	middle_id=$(jq '[.windows[] | select(.frame)] | sort_by(.frame.x) | .[1].id' "$scratch/query.json")
+
+	# Toggle middle window into native macOS full screen.
+	kill -USR2 "$window_pid"
+	wait_for "$FULLSCREEN_SECONDS" eval "query && [[ \$(tiled_count) -eq 2 ]] && jq -e --argjson id '$middle_id' '.fullScreenWindows == [\$id]' '$scratch/query.json' >/dev/null && fills_screen" ||
+		fail 'native full screen did not remove middle window from the tree and expand siblings' || return 1
+
+	# Toggle middle window back out of native macOS full screen.
+	kill -USR2 "$window_pid"
+	wait_for "$FULLSCREEN_SECONDS" eval "query && [[ \$(tiled_count) -eq 3 ]] && jq -e '.fullScreenWindows == []' '$scratch/query.json' >/dev/null && fills_screen && frames_match $window_pid" ||
+		fail 'exiting native full screen did not re-tile all 3 windows' || return 1
+	jq -e --argjson id "$middle_id" '([.windows[] | select(.frame)] | sort_by(.frame.x) | .[1].id) == $id' "$scratch/query.json" >/dev/null ||
+		fail "window $middle_id did not return to its middle slot after exiting native full screen" || return 1
+}
+
+# P6 Live: per-app [[rules]] place matching apps onto their target workspace and
+# float them cleanly on live config reload.
+check_app_rule_placement() {
+	local config_path pid
+	config_path="$scratch/$SIMULATED_HOME/$WM_CONFIG_RELPATH"
+	printf 'SweetMX P6 app rule check\n' >"$scratch/app-rule.txt"
+	start_windows --count 2 || return 1
+	start_tiled_textedit 1 "$scratch/app-rule.txt" || return 1
+	pid=$textedit_pid
+	force_kill_pids+=("$pid")
+
+	mkdir -p "$(dirname "$config_path")"
+	cat >"$config_path" <<'EOF'
+[[rules]]
+app_id = "com.apple.TextEdit"
+workspace = "W"
+EOF
+	launch_app && tile "$window_pid" "$pid" || return 1
+	jq -e '.rulesCount == 1 and .configError == null' "$scratch/query.json" >/dev/null ||
+		fail "expected 1 active app rule, saw $(jq -c '{rulesCount, configError}' "$scratch/query.json")" || return 1
+	# Workspace 1 holds the 2 helper windows; TextEdit was placed on inactive workspace W (12,1).
+	[[ $(tiled_count) -eq 2 ]] || fail "expected 2 tiled windows on workspace 1, saw $(tiled_count)" || return 1
+	jq -e --argjson pid "$pid" '[.windows[] | select(.pid == $pid and .workspace.x == 12 and .workspace.y == 1)] | length == 1' "$scratch/query.json" >/dev/null ||
+		fail 'TextEdit was not placed onto workspace W (12,1) by its [[rules]] entry' || return 1
+
+	ctl 'do' goto W >"$scratch/query.json" || return 1
+	wait_for "$REACTION_SECONDS" eval "query && [[ \$(tiled_count) -eq 1 ]] && frames_match $pid" ||
+		fail 'TextEdit did not tile on workspace W' || return 1
+
+	# Reload with float = true: TextEdit must leave the tree immediately.
+	cat >"$config_path" <<'EOF'
+[[rules]]
+app_id = "com.apple.TextEdit"
+float = true
+EOF
+	ctl reload >"$scratch/query.json" || fail 'reload with float = true failed' || return 1
+	wait_for "$REACTION_SECONDS" eval "query && jq -e --argjson pid '$pid' '[.windows[] | select(.pid == \$pid)] | length == 0' '$scratch/query.json' >/dev/null" ||
+		fail 'reloading float = true did not release TextEdit from tiling' || return 1
+}
+
+# P6 Live: display topology query reports connected displays, focused workspace
+# synchronization, and live gap/layout reconciliation.
+check_display_reconcile_smoke() {
+	local config_path
+	config_path="$scratch/$SIMULATED_HOME/$WM_CONFIG_RELPATH"
+	start_windows --count 2 || return 1
+	start_app && tile "$window_pid" || return 1
+
+	jq -e '(.displays | length) >= 1 and ([.displays[] | select(.focused)] | length) == 1' "$scratch/query.json" >/dev/null ||
+		fail "unexpected displays report: $(jq -c '.displays' "$scratch/query.json")" || return 1
+	jq -e '([.displays[] | select(.focused)][0].workspace) == {x: .workspace.x, y: .workspace.y}' "$scratch/query.json" >/dev/null ||
+		fail 'focused display workspace disagreed with top-level workspace summary' || return 1
+	wait_for "$REACTION_SECONDS" frames_match "$window_pid" || fail 'initial display frames did not match model' || return 1
+
+	ctl 'do' goto 2 >"$scratch/query.json" || return 1
+	jq -e '([.displays[] | select(.focused)][0].workspace) == {x: 1, y: 0} and .workspace.name == "2"' "$scratch/query.json" >/dev/null ||
+		fail 'focused display did not track workspace jump to 2' || return 1
+
+	ctl 'do' goto 1 >"$scratch/query.json" || return 1
+	mkdir -p "$(dirname "$config_path")"
+	cat >"$config_path" <<'EOF'
+[gaps]
+inner = 12
+outer = 12
+EOF
+	ctl reload >"$scratch/query.json" || fail 'gap reload failed' || return 1
+	wait_for "$REACTION_SECONDS" frames_match "$window_pid" || fail 'display layout did not reconcile after gap reload' || return 1
+}

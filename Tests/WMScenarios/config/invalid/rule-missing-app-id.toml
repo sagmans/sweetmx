@@ -1,0 +1,3 @@
+# Rule block missing required app_id.
+[[rules]]
+float = true

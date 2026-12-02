@@ -1,0 +1,1 @@
+wm-sim: Tests/WMScenarios/config/invalid/rule-invalid-app-id.toml:3: invalid bundle identifier 'com.apple.*' for 'app_id'

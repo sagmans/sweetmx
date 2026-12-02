@@ -1,0 +1,1 @@
+wm-sim: Tests/WMScenarios/config/invalid/rule-unknown-key.toml:4: unknown setting 'exec' in [[rules]]

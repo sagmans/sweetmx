@@ -1,0 +1,8 @@
+# Duplicate app_id rule with different ASCII casing must name both lines.
+[[rules]]
+app_id = "com.apple.TextEdit"
+workspace = "1"
+
+[[rules]]
+app_id = "com.apple.textedit"
+float = true

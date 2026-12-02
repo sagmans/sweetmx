@@ -1,0 +1,4 @@
+# Bundle identifier must follow reverse-DNS allowlist without wildcards.
+[[rules]]
+app_id = "com.apple.*"
+float = true

@@ -1,0 +1,4 @@
+# Rule with app_id but neither float = true nor workspace.
+[[rules]]
+app_id = "com.apple.TextEdit"
+float = false

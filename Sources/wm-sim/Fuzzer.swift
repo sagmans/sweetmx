@@ -38,9 +38,14 @@ private struct ScreenReplay {
     private var focus: WindowID?
 
     mutating func apply(_ input: Input, _ effects: [Effect]) {
-        // What the system does by itself: a closed window is gone, and a window it focused has
-        // the focus without any effect from the model.
+        // What the system does by itself: a closed or full-screen window leaves the tiled desktop,
+        // and a window it focused has the focus without any effect from the model.
         if case let .event(.destroyed(window)) = input {
+            frames[window] = nil
+            hidden.remove(window)
+            focus = focus == window ? nil : focus
+        }
+        if case let .event(.enteredFullScreen(window)) = input {
             frames[window] = nil
             hidden.remove(window)
             focus = focus == window ? nil : focus
@@ -133,14 +138,26 @@ struct Fuzzer {
     ]
     private static let resizeAmounts: [Double] = [0.05, -0.05, 0.3, -0.3, 5, -5, 0, 1e308, .nan, .infinity, -.infinity]
 
+    private static let displayIDs = [DisplayID(1), DisplayID(2), DisplayID(3), DisplayID(4)]
+    private static let multiDisplayRects = [
+        Rect(x: 0, y: 0, width: 1920, height: 1080),
+        Rect(x: 1920, y: 0, width: 1440, height: 900),
+        Rect(x: -1600, y: 0, width: 1600, height: 1000),
+        Rect(x: 0, y: 1080, width: 2560, height: 1440),
+    ]
+
     private enum EventKind: CaseIterable {
-        case created, destroyed, focused, displayChanged, minimumSize, gapsChanged
+        case created, createdInWorkspace, destroyed, focused, displayChanged, displaysChanged
+        case enteredFullScreen, exitedFullScreen, minimumSize, gapsChanged
 
         var weight: Int {
             switch self {
-            case .created: 14
+            case .created: 12
+            case .createdInWorkspace: 3
             case .destroyed: 8
-            case .focused, .minimumSize: 6
+            case .focused, .minimumSize: 5
+            case .displaysChanged: 4
+            case .enteredFullScreen, .exitedFullScreen: 3
             case .displayChanged, .gapsChanged: 2
             }
         }
@@ -177,6 +194,7 @@ struct Fuzzer {
     private var state = WMState(screen: Fuzzer.screens[0])
     private var replay = ScreenReplay()
     private var live: [WindowID] = []
+    private var fullScreen: [WindowID] = []
     private var opened: UInt32 = 0
     private var peak = (windows: 0, workspaces: 0)
     private var effectCount = 0
@@ -216,6 +234,7 @@ struct Fuzzer {
         state = WMState(screen: Fuzzer.screens[0], gaps: gaps)
         replay = ScreenReplay()
         live = []
+        fullScreen = []
     }
 
     /// Applies one input and returns what went wrong, or nil.
@@ -242,12 +261,48 @@ struct Fuzzer {
     private mutating func nextEvent(_ kind: EventKind) -> WindowEvent {
         switch kind {
         case .created where live.count < Fuzzer.windowCeiling: .created(openWindow())
-        case .created, .destroyed: .destroyed(closeWindow())
+        case .createdInWorkspace where live.count < Fuzzer.windowCeiling: .createdInWorkspace(openWindow(), cell())
+        case .created, .createdInWorkspace, .destroyed: .destroyed(closeWindow())
         case .focused: .focused(someWindow())
         case .displayChanged: .displayChanged(pick(Fuzzer.screens, or: Fuzzer.screens[0]))
+        case .displaysChanged: .displaysChanged(nextDisplays())
+        case .enteredFullScreen: .enteredFullScreen(enterFullScreenWindow())
+        case .exitedFullScreen: .exitedFullScreen(exitFullScreenWindow())
         case .minimumSize: .minimumSize(someWindow(), pick(Fuzzer.sizeLimits, or: .smallestWindow))
         case .gapsChanged: .gapsChanged(pick(Fuzzer.gapSettings, or: .none))
         }
+    }
+
+    private mutating func nextDisplays() -> [DisplayScreen] {
+        // Occasionally send empty or invalid display lists so the model proves it fails closed.
+        if oneIn(Fuzzer.strangerOdds) {
+            return oneIn(2) ? [] : [DisplayScreen(id: pick(Fuzzer.displayIDs, or: .main), frame: pick(Fuzzer.screens, or: Fuzzer.screens[0]))]
+        }
+        let count = 1 + random.index(below: 3)
+        var chosen: [DisplayScreen] = []
+        chosen.reserveCapacity(count)
+        for slot in 0 ..< count {
+            let id = pick(Fuzzer.displayIDs, or: .main)
+            let frame = oneIn(5) ? pick(Fuzzer.screens, or: Fuzzer.screens[0]) : Fuzzer.multiDisplayRects[slot]
+            chosen.append(DisplayScreen(id: id, frame: frame))
+        }
+        return chosen
+    }
+
+    private mutating func enterFullScreenWindow() -> WindowID {
+        let window = someWindow()
+        if live.contains(window), !fullScreen.contains(window) {
+            fullScreen.append(window)
+        }
+        return window
+    }
+
+    private mutating func exitFullScreenWindow() -> WindowID {
+        if !fullScreen.isEmpty, !oneIn(Fuzzer.strangerOdds) {
+            let index = random.index(below: fullScreen.count)
+            return fullScreen.remove(at: index)
+        }
+        return someWindow()
     }
 
     private mutating func nextCommand(_ kind: CommandKind) -> Command {
@@ -305,6 +360,7 @@ struct Fuzzer {
     private mutating func closeWindow() -> WindowID {
         let window = someWindow()
         live.removeAll { $0 == window }
+        fullScreen.removeAll { $0 == window }
         return window
     }
 }

@@ -77,13 +77,23 @@ enum ConfigCheck {
     }
 
     private static func verifyInvariants(_ config: WMConfig) -> String? {
-        guard config.gaps.inner.isFinite, config.gaps.outer.isFinite,
-              config.gaps.inner >= 0, config.gaps.outer >= 0,
-              config.gaps.inner <= WMConfig.Limit.maxGap, config.gaps.outer <= WMConfig.Limit.maxGap
-        else { return "gaps out of bounds" }
+        verifyGapInvariants(config.gaps)
+            ?? verifyBindingInvariants(config.bindings)
+            ?? verifyWorkspaceInvariants(config.workspaces)
+            ?? verifyRuleInvariants(config.rules, workspaces: config.workspaces)
+    }
 
+    private static func verifyGapInvariants(_ gaps: Gaps) -> String? {
+        guard gaps.inner.isFinite, gaps.outer.isFinite,
+              gaps.inner >= 0, gaps.outer >= 0,
+              gaps.inner <= WMConfig.Limit.maxGap, gaps.outer <= WMConfig.Limit.maxGap
+        else { return "gaps out of bounds" }
+        return nil
+    }
+
+    private static func verifyBindingInvariants(_ bindings: BindingTable) -> String? {
         var seenChords: Set<KeyChord> = []
-        for binding in config.bindings.entries {
+        for binding in bindings.entries {
             guard knownKeys.contains(binding.chord.key) else { return "binding key not in fixed allowlist" }
             guard !reservedChords.contains(binding.chord) else { return "binding collided with reserved shortcut" }
             guard seenChords.insert(binding.chord).inserted else { return "duplicate chord survived validation" }
@@ -91,9 +101,13 @@ enum ConfigCheck {
                 return "non-function key bound without primary modifier"
             }
         }
+        return nil
+    }
+
+    private static func verifyWorkspaceInvariants(_ workspaces: WorkspaceMap) -> String? {
         var seenNames: Set<String> = []
         var seenCoords: Set<Coord> = []
-        for workspace in config.workspaces.entries {
+        for workspace in workspaces.entries {
             guard WorkspaceMap.isValidName(workspace.name) else { return "invalid workspace name survived" }
             guard seenNames.insert(workspace.name).inserted else { return "duplicate workspace name survived" }
             guard seenCoords.insert(workspace.coord).inserted else { return "duplicate workspace coordinate survived" }
@@ -101,20 +115,37 @@ enum ConfigCheck {
         return nil
     }
 
+    private static func verifyRuleInvariants(_ rules: AppRuleTable, workspaces: WorkspaceMap) -> String? {
+        guard rules.count <= AppRuleTable.Limit.maxRules else { return "rule count exceeded limit" }
+        var seenApps: Set<String> = []
+        for rule in rules.entries {
+            guard AppRuleTable.isValidAppID(rule.appID) else { return "invalid app_id survived" }
+            guard seenApps.insert(rule.appID.lowercased()).inserted else { return "duplicate app_id rule survived" }
+            if case let .workspace(name, coord) = rule.action, workspaces.coord(for: name) != coord {
+                return "rule workspace disagrees with workspace map"
+            }
+        }
+        return nil
+    }
+
     // MARK: - Seeded Adversarial Sample Generator
 
     private static let sectionHeaders = [
-        "[gaps]", "[workspaces]", "[bindings]", "[unknown]", "[[bindings]]", "[a.b]", "[\"\"]", "[]", "[gaps] # ok", "[bindings] extra",
+        "[gaps]", "[workspaces]", "[bindings]", "[[rules]]", "[rules]", "[unknown]", "[[bindings]]", "[[unknown]]",
+        "[a.b]", "[[a.b]]", "[\"\"]", "[]", "[[]]", "[gaps] # ok", "[bindings] extra", "[[rules]] # ok",
     ]
     private static let keySamples = [
         "ctrl+opt+h", "opt+ctrl+h", "cmd+space", "opt+space", "ctrl+opt+=", "ctrl+opt+-", "ctrl+opt+\\\\",
         "ctrl+opt+return", "cmd+1", "opt+w", "f13", "a", "shift+a", "ctrl+ctrl+h", "ctrl+opt+nope", "ctrl+opt+0x31",
         "inner", "outer", "W", "1", "bad name", "", "ctrl+opt+I",
+        "app_id", "float", "workspace", "exec",
     ]
     private static let valueSamples = [
         "\"focus left\"", "\"grid right\"", "\"zoom in\"", "\"zoom out\"", "\"split horizontal\"", "\"split vertical\"",
         "\"move up\"", "\"resize left 0.1\"", "\"goto 1\"", "\"goto W\"", "\"goto 0 0\"", "\"send 1\"", "\"reload config\"",
         "\"goto -9223372036854775808 0\"", "\"fly away\"", "\"goto MISSING\"", "'focus right'",
+        "\"com.apple.TextEdit\"", "\"com.mitchellh.ghostty\"", "\"COM.APPLE.TEXTEDIT\"", "\"bad\"", "\"com..bad\"",
+        "\".com.bad\"", "\"com.bad*\"", "\"1\"", "\"W\"", "\"MISSING\"",
         "[0, 1]", "[1, 2, 3]", "[-99999, 0]", "[-9223372036854775808, 0]", "[]",
         "0", "8", "-1", "1001", "01", "1_000", "1__0", "0.5", "inf", "nan", "true", "false",
         "\"unterminated", "\"bad\\qescape\"", "\"\\u0041\"", "\"\\u001b[31m\"", "\"\\uD800\"", "\"\\UFFFFFFFF\"", "\"\"\"multi\"\"\"", "{}",

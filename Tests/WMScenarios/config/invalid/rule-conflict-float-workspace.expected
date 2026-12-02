@@ -1,0 +1,1 @@
+wm-sim: Tests/WMScenarios/config/invalid/rule-conflict-float-workspace.toml:5: rule for 'com.apple.TextEdit' cannot combine 'float = true' with 'workspace'

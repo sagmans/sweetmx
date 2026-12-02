@@ -1,0 +1,18 @@
+# Multi-display per-display workspaces, resolution changes, per-app workspace
+# placement, and display connect/disconnect evacuation.
+create
+create
+displays 1 0 0 2560 1440
+displays 1 0 0 2560 1440 2 2560 0 1440 900
+create-at 2
+create-at W
+goto 2
+create
+grid right
+goto 2
+displays 1 0 0 2560 1440
+goto 2
+displays 1 0 0 2560 1440 2 2560 0 1440 900
+grid up
+goto 1
+displays 1 0 0 2560 1440

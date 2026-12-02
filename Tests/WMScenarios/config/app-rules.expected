@@ -1,0 +1,10 @@
+gaps 4 8
+workspace 1 0,0
+workspace 2 1,0
+workspace W 0,1
+bind Cmd+1 -> goto 0 0
+bind Cmd+2 -> goto 1 0
+bind Opt+W -> goto 0 1
+rule com.apple.systempreferences float
+rule com.mitchellh.ghostty workspace 1 0,0
+rule com.apple.Safari workspace W 0,1

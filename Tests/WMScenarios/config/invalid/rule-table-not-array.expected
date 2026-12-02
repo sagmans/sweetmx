@@ -1,0 +1,1 @@
+wm-sim: Tests/WMScenarios/config/invalid/rule-table-not-array.toml:2: use '[[rules]]' to define per-app rules

@@ -11,7 +11,7 @@ import AppKit
 private struct Invocation {
     static let toolName = "wm-windows"
     static let usage = "usage: \(toolName) [--count <1-\(Limit.windows)>] [--fixed <0-\(Limit.windows)>] [--min-width <points>] "
-        + "[--save-dialog <seconds>] [--record-keys <path>] [--editable] [--lifetime <seconds>]"
+        + "[--save-dialog <seconds>] [--record-keys <path>] [--editable] [--fullscreen] [--lifetime <seconds>]"
 
     enum Limit {
         /// More windows than any check opens; it only stops a typing mistake from filling the screen.
@@ -37,6 +37,9 @@ private struct Invocation {
     /// When set, runs as a regular app whose resizable windows host editable text views with an
     /// Edit menu so live checks can paste clips into a specific zoomed window.
     var editable = false
+    /// When set, enables native macOS full-screen collection behavior and handles `SIGUSR2` to
+    /// toggle native full screen on the middle resizable window for live full-screen round-trip checks.
+    var allowFullScreen = false
     /// The process ends by itself after this long, so a check that fails half way cannot leave
     /// windows on the screen for good.
     var lifetime = 300.0
@@ -48,6 +51,10 @@ private struct Invocation {
         while let flag = rest.popFirst() {
             if flag == "--editable" {
                 invocation.editable = true
+                continue
+            }
+            if flag == "--fullscreen" {
+                invocation.allowFullScreen = true
                 continue
             }
             guard let value = rest.popFirst(), invocation.applyOption(flag, value: value) else { return nil }
@@ -107,6 +114,7 @@ private final class WindowHost: NSObject, NSApplicationDelegate {
     private lazy var savePanel = NSSavePanel()
     private var keyMonitor: Any?
     private var openSignal: DispatchSourceSignal?
+    private var fullScreenSignal: DispatchSourceSignal?
 
     init(invocation: Invocation) {
         self.invocation = invocation
@@ -131,10 +139,13 @@ private final class WindowHost: NSObject, NSApplicationDelegate {
         }
         if let logPath = invocation.recordKeysPath {
             installKeyRecorder(atPath: logPath)
-        } else if invocation.editable {
+        } else if invocation.editable || invocation.allowFullScreen {
             activateRegularApp()
         }
         installOpenWindowSignal()
+        if invocation.allowFullScreen {
+            installFullScreenSignal()
+        }
         FileHandle.standardOutput.write(Data("\(Design.readyPrefix)\(ProcessInfo.processInfo.processIdentifier)\n".utf8))
         Timer.scheduledTimer(withTimeInterval: invocation.lifetime, repeats: false) { _ in exit(EXIT_SUCCESS) }
         if let delay = invocation.saveDialogDelay {
@@ -154,6 +165,27 @@ private final class WindowHost: NSObject, NSApplicationDelegate {
         }
         source.resume()
         openSignal = source
+    }
+
+    /// Toggles macOS native full screen on the middle resizable window on `SIGUSR2` so live checks
+    /// can prove full-screen leave and return-to-slot deterministically.
+    private func installFullScreenSignal() {
+        signal(SIGUSR2, SIG_IGN)
+        let source = DispatchSource.makeSignalSource(signal: SIGUSR2, queue: .main)
+        source.setEventHandler { [weak self] in
+            MainActor.assumeIsolated { self?.toggleMiddleWindowFullScreen() }
+        }
+        source.resume()
+        fullScreenSignal = source
+    }
+
+    private func toggleMiddleWindowFullScreen() {
+        guard !windows.isEmpty else { return }
+        let targetIndex = min(windows.count / 2, windows.count - 1)
+        let target = windows[targetIndex]
+        NSApp.activate()
+        target.makeKeyAndOrderFront(nil)
+        target.toggleFullScreen(nil)
     }
 
     private func openAdditionalWindow() {
@@ -215,6 +247,9 @@ private final class WindowHost: NSObject, NSApplicationDelegate {
         let offset = CGFloat(index) * Design.cascade
         let origin = NSPoint(x: Design.origin.x + offset, y: Design.origin.y + offset)
         let window = NSWindow(contentRect: NSRect(origin: origin, size: size), styleMask: style, backing: .buffered, defer: false)
+        if invocation.allowFullScreen, style.contains(.resizable) {
+            window.collectionBehavior.insert(.fullScreenPrimary)
+        }
         window.title = "\(title)\(index + 1)"
         // The host keeps each window in `windows`; AppKit must not free one a second time on close.
         window.isReleasedWhenClosed = false

@@ -1,0 +1,4 @@
+# Unknown key inside [[rules]] (such as shell execution) must fail closed.
+[[rules]]
+app_id = "com.apple.TextEdit"
+exec = "open -a Calculator"

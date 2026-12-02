@@ -26,6 +26,7 @@ readonly REST_SECONDS=0.3
 readonly WINDOW_LIFETIME=300
 readonly SIMULATED_HOME=home
 readonly WM_CONFIG_RELPATH='Library/Application Support/SweetMX/window-manager.toml'
+readonly WM_RESCUE_RELPATH='Library/Application Support/SweetMX/wm-rescue.json'
 readonly APP_CACHE_RELPATH='Library/Application Support/SweetMX/applications_cache.json'
 # The name of the setting that the menu switch saves (`preferenceKey` in
 # WindowManagerController.swift), plus launcher shortcut overrides so live
@@ -99,15 +100,9 @@ is_running() {
 	kill -0 "$1" 2>/dev/null
 }
 
-# start_app: a development build of SweetMX with its own clean home folder and
-# its own socket. Sets `app_pid`.
-#
-# The home folder does not keep the system from reading the settings that a
-# build saved in the real home. Command-line arguments win over saved settings,
-# so tiling starts off and launcher shortcuts pin to the default presets.
-start_app() {
-	rm -f -- "$scratch/$SIMULATED_HOME/$WM_CONFIG_RELPATH"
-	rm -f -- "$scratch/$SIMULATED_HOME/$APP_CACHE_RELPATH"
+# launch_app: starts a development build of SweetMX against the current
+# simulated home folder without clearing per-check config or rescue files.
+launch_app() {
 	mkdir -p "$scratch/$SIMULATED_HOME"
 	[[ -d "$scratch/$SOCKET_FOLDER" ]] || mkdir -m "$SOCKET_FOLDER_MODE" "$scratch/$SOCKET_FOLDER"
 	export SWEETMX_WM_SOCKET="$scratch/$SOCKET_FOLDER/control.sock"
@@ -122,8 +117,21 @@ start_app() {
 	wait_for "$START_SECONDS" ctl query || fail "the development build did not answer on $SWEETMX_WM_SOCKET"
 }
 
+# start_app: a development build of SweetMX with its own clean home folder and
+# its own socket. Sets `app_pid`.
+#
+# The home folder does not keep the system from reading the settings that a
+# build saved in the real home. Command-line arguments win over saved settings,
+# so tiling starts off and launcher shortcuts pin to the default presets.
+start_app() {
+	rm -f -- "$scratch/$SIMULATED_HOME/$WM_CONFIG_RELPATH"
+	rm -f -- "$scratch/$SIMULATED_HOME/$WM_RESCUE_RELPATH"
+	rm -f -- "$scratch/$SIMULATED_HOME/$APP_CACHE_RELPATH"
+	launch_app
+}
+
 # end_started: ends every process a check started, by ID, and removes any
-# per-check config file so later checks always start from clean defaults.
+# per-check config and rescue files so later checks start from clean defaults.
 end_started() {
 	stop_app
 	local pid
@@ -140,6 +148,7 @@ end_started() {
 	started_pids=()
 	if [[ -n "$scratch" ]]; then
 		rm -f -- "$scratch/$SIMULATED_HOME/$WM_CONFIG_RELPATH"
+		rm -f -- "$scratch/$SIMULATED_HOME/$WM_RESCUE_RELPATH"
 		rm -f -- "$scratch/$SIMULATED_HOME/$APP_CACHE_RELPATH"
 	fi
 }

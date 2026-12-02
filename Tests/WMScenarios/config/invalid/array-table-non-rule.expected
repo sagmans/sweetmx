@@ -1,0 +1,1 @@
+wm-sim: Tests/WMScenarios/config/invalid/array-table-non-rule.toml:2: section '[bindings]' cannot be an array table

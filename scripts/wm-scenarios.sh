@@ -47,9 +47,9 @@ readonly CONFIG_SUFFIX=.toml
 readonly EXPECTED_SUFFIX=.expected
 # The scenarios that the window manager plan names as proof of the model. The
 # run fails when one is missing, so deleting a file cannot make it pass.
-readonly REQUIRED_SCENARIOS=(three-way-split zoom-in zoom-create deep-zoom grid-walk destroy-zoomed zoom-out-at-root workspace-switch workspace-send focus-follow zoom-multi-workspace)
-# Config error cases required by the window manager plan (P3) and parser hardening.
-readonly REQUIRED_INVALID_CONFIGS=(unknown-command duplicate-key duplicate-key-alias conflict-app-search conflict-clipboard unknown-key raw-keycode int-min-coord trailing-text control-escape custom-workspaces-no-bindings)
+readonly REQUIRED_SCENARIOS=(three-way-split zoom-in zoom-create deep-zoom grid-walk destroy-zoomed zoom-out-at-root workspace-switch workspace-send focus-follow zoom-multi-workspace multi-display native-fullscreen)
+# Config error cases required by the window manager plan (P3/P6) and parser hardening.
+readonly REQUIRED_INVALID_CONFIGS=(unknown-command duplicate-key duplicate-key-alias conflict-app-search conflict-clipboard unknown-key raw-keycode int-min-coord trailing-text control-escape custom-workspaces-no-bindings rule-unknown-workspace rule-duplicate-app rule-conflict-float-workspace rule-missing-action rule-invalid-app-id rule-unknown-key rule-missing-app-id rule-table-not-array array-table-non-rule)
 # Random inputs in the property runs, and the lines clean runs print.
 readonly FUZZ_STEPS=100000
 readonly FUZZ_LINE="^fuzz ok: steps=${FUZZ_STEPS} seed=[0-9]+ rules=[1-9][0-9]* .*\$"

@@ -1,0 +1,16 @@
+# Native macOS full screen: leaving the tree lets siblings reclaim the screen,
+# exiting returns the window to its exact slot even across nested splits or
+# workspace switches, and destroying a full-screen window cleans up its slot.
+create
+create
+create
+fullscreen-enter 2
+focus right
+fullscreen-exit 2
+split vertical
+create
+fullscreen-enter 2
+goto 2
+fullscreen-exit 2
+fullscreen-enter 4
+destroy 4

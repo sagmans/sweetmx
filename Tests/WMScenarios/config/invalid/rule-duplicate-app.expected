@@ -1,0 +1,1 @@
+wm-sim: Tests/WMScenarios/config/invalid/rule-duplicate-app.toml:7: duplicate rule for app_id 'com.apple.textedit' (first defined on line 3)

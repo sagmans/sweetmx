@@ -1,0 +1,4 @@
+# Per-app rule referencing a workspace that does not exist in [workspaces].
+[[rules]]
+app_id = "com.apple.TextEdit"
+workspace = "MISSING"

@@ -10,7 +10,16 @@ enum ScenarioStep: Equatable {
     /// A new window. The simulator numbers windows 1, 2, 3 in the order they open, so a scenario
     /// never has to invent window numbers and cannot open the same one twice by mistake.
     case create
+    /// A new window placed directly onto `Coord` (proving per-app workspace rules and multi-display placement).
+    case createInWorkspace(Coord)
     case input(Input)
+
+    var opensWindow: Bool {
+        switch self {
+        case .create, .createInWorkspace: true
+        case .input: false
+        }
+    }
 }
 
 /// One line of a scenario file that does something.
@@ -49,15 +58,57 @@ enum ScenarioParser {
     /// say that a window opened.
     private static let events: [String: @Sendable (inout Words) throws(TextSyntaxError) -> ScenarioStep] = [
         "create": { _ in .create },
+        "create-at": { words throws(TextSyntaxError) in try .createInWorkspace(parseWorkspaceCoord(&words)) },
         "destroy": { words throws(TextSyntaxError) in try .input(.event(.destroyed(words.window()))) },
         "focused": { words throws(TextSyntaxError) in try .input(.event(.focused(words.window()))) },
         "screen": { words throws(TextSyntaxError) in
             try .input(.event(.displayChanged(Rect(x: words.number(), y: words.number(), width: words.number(), height: words.number()))))
         },
+        "displays": { words throws(TextSyntaxError) in
+            try .input(.event(.displaysChanged(parseDisplays(&words))))
+        },
+        "fullscreen-enter": { words throws(TextSyntaxError) in try .input(.event(.enteredFullScreen(words.window()))) },
+        "fullscreen-exit": { words throws(TextSyntaxError) in try .input(.event(.exitedFullScreen(words.window()))) },
         "min": { words throws(TextSyntaxError) in
             try .input(.event(.minimumSize(words.window(), Size(width: words.number(), height: words.number()))))
         },
     ]
+
+    private static let maxDisplaysPerLine = 8
+
+    private static func parseWorkspaceCoord(_ words: inout Words) throws(TextSyntaxError) -> Coord {
+        let count = words.rest.count
+        if count == 0 {
+            throw TextSyntaxError(message: "expected a workspace name or x y coordinates")
+        }
+        if count == 1 {
+            let name = try String(words.next("a workspace name"))
+            guard let coord = WorkspaceMap.defaults.coord(for: name) else {
+                throw TextSyntaxError(message: "unknown workspace '\(name)'")
+            }
+            return coord
+        }
+        return try Coord(x: words.integer(), y: words.integer())
+    }
+
+    private static func parseDisplays(_ words: inout Words) throws(TextSyntaxError) -> [DisplayScreen] {
+        guard !words.rest.isEmpty else {
+            throw TextSyntaxError(message: "expected at least one display (id x y width height)")
+        }
+        var screens: [DisplayScreen] = []
+        while !words.rest.isEmpty {
+            guard screens.count < maxDisplaysPerLine else {
+                throw TextSyntaxError(message: "expected at most \(maxDisplaysPerLine) displays")
+            }
+            let rawID = try words.integer()
+            guard rawID > 0, let id = UInt32(exactly: rawID) else {
+                throw TextSyntaxError(message: "expected a positive display number, not '\(rawID)'")
+            }
+            let rect = try Rect(x: words.number(), y: words.number(), width: words.number(), height: words.number())
+            screens.append(DisplayScreen(id: DisplayID(id), frame: rect))
+        }
+        return screens
+    }
 
     /// The lines that do something, in order. Throws at the first bad line with its number, and
     /// checks the limits for the whole file before anything runs.
@@ -138,7 +189,7 @@ enum ScenarioParser {
         case let .repeated(list, count): (steps, times) = (list, count)
         }
         totals.steps += steps.count * times
-        totals.windows += steps.count(where: { $0 == .create }) * times
+        totals.windows += steps.count(where: \.opensWindow) * times
         guard totals.steps <= Limit.totalSteps else {
             throw TextSyntaxError(message: "a scenario runs at most \(Limit.totalSteps) steps")
         }

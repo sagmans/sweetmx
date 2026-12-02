@@ -1,0 +1,5 @@
+# Conflicting rule combining float = true and workspace.
+[[rules]]
+app_id = "com.apple.TextEdit"
+float = true
+workspace = "2"
