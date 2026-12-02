@@ -65,17 +65,20 @@ private enum ActiveTouchHub {
         }
     }
 
-    static func deliver(_ frame: TouchFrame) {
+    static func deliver(_ frame: TouchFrame, deviceKey: UInt) {
         let target = current.withLock { $0?.monitor }
-        target?.processFrame(frame)
+        target?.processFrame(frame, deviceKey: deviceKey)
     }
 }
 
-/// Streams raw multitouch frames into `WMCore.GestureRecognizer` and emits recognized gestures.
+/// Streams raw multitouch frames into per-device `WMCore.GestureRecognizer` instances and emits
+/// recognized gestures.
 ///
-/// All `MultitouchSupport` device start/stop operations are serialized on a private background
-/// queue with a drain window between unregistering callbacks and stopping devices, avoiding the
-/// framework's background-thread teardown race across stop, sleep, and wake cycles.
+/// Each connected multitouch surface (built-in trackpad, external Magic Trackpad, Magic Mouse) gets
+/// its own recognizer keyed by `MTDeviceRef` address so resting a finger on one surface can never
+/// break baselines or reset the single-placement latch on another. All device start/stop calls are
+/// serialized on a private background queue with a drain window between unregistering callbacks and
+/// stopping devices to prevent teardown crashes across stop, quit, sleep, and wake cycles.
 public final class TouchMonitor: Sendable {
     /// Current runtime state of trackpad gesture monitoring.
     public enum Status: Equatable, Sendable {
@@ -127,9 +130,33 @@ public final class TouchMonitor: Sendable {
         static let wakeRestartDelay: DispatchTimeInterval = .milliseconds(750)
     }
 
+    private enum RunState: Sendable {
+        case stopped
+        case running
+        case pausedForSleep
+    }
+
+    private enum DetachMode {
+        case stop
+        case exit
+        case sleep
+        case deinitCleanup
+    }
+
     private enum LoadResult {
         case loaded(LoadedFunctions)
         case failed(String)
+
+        var functions: LoadedFunctions? {
+            if case let .loaded(fns) = self {
+                return fns
+            }
+            return nil
+        }
+    }
+
+    private struct MissingSymbolError: Error {
+        let name: String
     }
 
     private typealias CreateListFn = @convention(c) () -> Unmanaged<CFArray>?
@@ -145,8 +172,10 @@ public final class TouchMonitor: Sendable {
     private typealias StartDeviceFn = @convention(c) (UnsafeRawPointer, Int32) -> Int32
     private typealias StopDeviceFn = @convention(c) (UnsafeRawPointer) -> Int32
 
+    /// Resolved private framework entry points. The winning `dlopen` handle intentionally stays
+    /// open for the process lifetime because unloading a system framework with internal IOKit
+    /// threads is unsafe; failed loads and losing concurrent loads close their handles immediately.
     private struct LoadedFunctions: @unchecked Sendable {
-        let handle: UnsafeMutableRawPointer
         let createList: CreateListFn
         let registerCallback: RegisterCallbackFn
         let unregisterCallback: UnregisterCallbackFn
@@ -154,9 +183,9 @@ public final class TouchMonitor: Sendable {
         let stopDevice: StopDeviceFn
     }
 
-    private struct RecognizerState: Sendable {
-        var recognizer = GestureRecognizer()
-        var isAcceptingFrames = false
+    private struct MonitorState: Sendable {
+        var recognizers: [UInt: GestureRecognizer] = [:]
+        var runState: RunState = .stopped
         var status: Status = .stopped
         var generation: UInt64 = 0
         var hasLoggedWarning = false
@@ -173,22 +202,33 @@ public final class TouchMonitor: Sendable {
     }
 
     /// Static C callback registered with `MTRegisterContactFrameCallback`.
-    private static let contactCallback: ContactCallbackFn = { _, buffer, count, timestamp, _ in
-        let safeCount = min(max(Int(count), 0), GestureRecognizer.Threshold.maximumContactsPerFrame)
-        var fingers: [TouchFinger] = []
-        if let buffer, safeCount > 0 {
-            fingers.reserveCapacity(safeCount)
-            for slot in 0 ..< safeCount {
-                let record = buffer + slot * FingerLayout.stride
-                fingers.append(TouchFinger(
-                    id: record.loadUnaligned(fromByteOffset: FingerLayout.identifierOffset, as: Int32.self),
-                    state: record.loadUnaligned(fromByteOffset: FingerLayout.stateOffset, as: Int32.self),
-                    x: record.loadUnaligned(fromByteOffset: FingerLayout.normalizedXOffset, as: Float.self),
-                    y: record.loadUnaligned(fromByteOffset: FingerLayout.normalizedYOffset, as: Float.self)
-                ))
-            }
+    private static let contactCallback: ContactCallbackFn = { device, buffer, count, timestamp, _ in
+        let deviceKey = device.map { UInt(bitPattern: $0) } ?? 0
+        if count == 0 {
+            ActiveTouchHub.deliver(TouchFrame(t: timestamp, fingers: []), deviceKey: deviceKey)
+            return 0
         }
-        ActiveTouchHub.deliver(TouchFrame(t: timestamp, fingers: fingers))
+        // Fail closed on negative counts, oversized counts, or a nil buffer with positive count
+        // rather than dereferencing out of bounds or fabricating a synthetic lift frame.
+        guard count > 0,
+              Int(count) <= GestureRecognizer.Threshold.maximumContactsPerFrame,
+              let buffer
+        else {
+            return 0
+        }
+        let contactCount = Int(count)
+        var fingers: [TouchFinger] = []
+        fingers.reserveCapacity(contactCount)
+        for slot in 0 ..< contactCount {
+            let record = buffer + slot * FingerLayout.stride
+            fingers.append(TouchFinger(
+                id: record.loadUnaligned(fromByteOffset: FingerLayout.identifierOffset, as: Int32.self),
+                state: record.loadUnaligned(fromByteOffset: FingerLayout.stateOffset, as: Int32.self),
+                x: record.loadUnaligned(fromByteOffset: FingerLayout.normalizedXOffset, as: Float.self),
+                y: record.loadUnaligned(fromByteOffset: FingerLayout.normalizedYOffset, as: Float.self)
+            ))
+        }
+        ActiveTouchHub.deliver(TouchFrame(t: timestamp, fingers: fingers), deviceKey: deviceKey)
         return 0
     }
 
@@ -197,7 +237,7 @@ public final class TouchMonitor: Sendable {
 
     private let spec: TouchFrameworkSpec
     private let logger: Logger
-    private let state = Mutex(RecognizerState())
+    private let state = Mutex(MonitorState())
     private let hardware = HardwareSession()
 
     public var status: Status {
@@ -217,8 +257,8 @@ public final class TouchMonitor: Sendable {
         set { state.withLock { $0.onStatusChange = newValue } }
     }
 
-    /// Optional observer invoked once when the private framework or any symbol fails to load.
-    public var onWarning: (@Sendable (String) -> Void)? {
+    /// Internal test observer invoked once when the private framework or any symbol fails to load.
+    var onWarning: (@Sendable (String) -> Void)? {
         get { state.withLock { $0.onWarning } }
         set { state.withLock { $0.onWarning = newValue } }
     }
@@ -229,22 +269,7 @@ public final class TouchMonitor: Sendable {
     }
 
     deinit {
-        ActiveTouchHub.deactivate(self)
-        let functions = state.withLock { current -> LoadedFunctions? in
-            current.isAcceptingFrames = false
-            current.recognizer.reset()
-            current.generation &+= 1
-            if case let .loaded(loaded) = current.loadResult {
-                return loaded
-            }
-            return nil
-        }
-        if let functions {
-            let session = hardware
-            Self.lifecycleQueue.async {
-                Self.detachDevices(session: session, functions: functions, drain: true)
-            }
-        }
+        detach(.deinitCleanup)
     }
 
     /// Loads `MultitouchSupport.framework` (once) and starts streaming from all multitouch devices.
@@ -263,91 +288,42 @@ public final class TouchMonitor: Sendable {
 
         let generation = state.withLock { current -> UInt64 in
             current.generation &+= 1
-            current.recognizer.reset()
-            current.isAcceptingFrames = true
+            current.recognizers.removeAll()
+            current.runState = .running
             return current.generation
         }
-        ActiveTouchHub.activate(self)
-        scheduleAttach(generation: generation, functions: loaded)
+        Self.lifecycleQueue.async { [weak self] in
+            self?.attachIfCurrent(generation: generation, functions: loaded)
+        }
         return status
     }
 
     /// Immediately stops gesture dispatch and tears down hardware callbacks off the calling thread.
     public func stop() {
-        ActiveTouchHub.deactivate(self)
-        let (functions, callback) = state.withLock { current -> (LoadedFunctions?, (@Sendable (Status) -> Void)?) in
-            current.generation &+= 1
-            current.isAcceptingFrames = false
-            current.recognizer.reset()
-            let changed = current.status != .stopped
-            current.status = .stopped
-            let loaded: LoadedFunctions? = if case let .loaded(fns) = current.loadResult {
-                fns
-            } else {
-                nil
-            }
-            return (loaded, changed ? current.onStatusChange : nil)
-        }
-        callback?(.stopped)
-        if let functions {
-            let session = hardware
-            Self.lifecycleQueue.async {
-                Self.detachDevices(session: session, functions: functions, drain: true)
-            }
-        }
+        detach(.stop)
     }
 
-    /// Stops hardware callbacks synchronously without sleeping when the process is terminating.
+    /// Stops hardware callbacks synchronously (including callback drain) before process exit.
     public func stopForExit() {
-        ActiveTouchHub.deactivate(self)
-        let functions = state.withLock { current -> LoadedFunctions? in
-            current.generation &+= 1
-            current.isAcceptingFrames = false
-            current.recognizer.reset()
-            current.status = .stopped
-            if case let .loaded(fns) = current.loadResult {
-                return fns
-            }
-            return nil
-        }
-        if let functions {
-            let session = hardware
-            Self.lifecycleQueue.sync {
-                Self.detachDevices(session: session, functions: functions, drain: false)
-            }
-        }
+        detach(.exit)
     }
 
-    /// Tears down multitouch handles cleanly before macOS sleeps so wake never touches stale refs.
+    /// Tears down multitouch handles synchronously before macOS sleeps so stale handles never
+    /// survive system suspend.
     public func pauseForSleep() {
-        ActiveTouchHub.deactivate(self)
-        let functions = state.withLock { current -> LoadedFunctions? in
-            guard current.isAcceptingFrames else { return nil }
-            current.generation &+= 1
-            current.recognizer.reset()
-            if case let .loaded(fns) = current.loadResult {
-                return fns
-            }
-            return nil
-        }
-        if let functions {
-            let session = hardware
-            Self.lifecycleQueue.async {
-                Self.detachDevices(session: session, functions: functions, drain: true)
-            }
-        }
+        detach(.sleep)
     }
 
-    /// Re-enumerates built-in and Bluetooth trackpads after macOS wakes, if monitoring is still active.
+    /// Re-enumerates built-in and Bluetooth trackpads after macOS wakes, if paused for sleep.
     public func resumeAfterWake() {
         let context = state.withLock { current -> (UInt64, LoadedFunctions)? in
-            guard current.isAcceptingFrames, case let .loaded(fns) = current.loadResult else { return nil }
+            guard current.runState == .pausedForSleep, let fns = current.loadResult?.functions else { return nil }
             current.generation &+= 1
-            current.recognizer.reset()
+            current.recognizers.removeAll()
+            current.runState = .running
             return (current.generation, fns)
         }
         guard let (generation, functions) = context else { return }
-        ActiveTouchHub.activate(self)
         Self.lifecycleQueue.asyncAfter(deadline: .now() + Timing.wakeRestartDelay) { [weak self] in
             self?.attachIfCurrent(generation: generation, functions: functions)
         }
@@ -355,17 +331,17 @@ public final class TouchMonitor: Sendable {
 
     /// Clears any half-completed placement (used across display sleep/wake without tearing down devices).
     public func resetRecognizer() {
-        state.withLock { $0.recognizer.reset() }
+        state.withLock { $0.recognizers.removeAll() }
     }
 
-    /// Feeds one `TouchFrame` directly through this monitor's recognizer and callback pipeline.
-    ///
-    /// Used both by the live C callback and by automated latency benchmarks / tests without hardware.
-    public func processFrame(_ frame: TouchFrame) {
+    /// Feeds one `TouchFrame` for `deviceKey` through its isolated recognizer and callback pipeline.
+    func processFrame(_ frame: TouchFrame, deviceKey: UInt = 0) {
         let match = state.withLock { current -> (TrackpadGesture, @Sendable (TrackpadGesture, UInt64) -> Void)? in
-            guard current.isAcceptingFrames, let gesture = current.recognizer.feed(frame), let handler = current.onGesture else {
-                return nil
-            }
+            guard current.runState == .running else { return nil }
+            var recognizer = current.recognizers[deviceKey] ?? GestureRecognizer()
+            let gesture = recognizer.feed(frame)
+            current.recognizers[deviceKey] = recognizer.isIdle ? nil : recognizer
+            guard let gesture, let handler = current.onGesture else { return nil }
             return (gesture, handler)
         }
         if let (gesture, handler) = match {
@@ -373,11 +349,11 @@ public final class TouchMonitor: Sendable {
         }
     }
 
-    /// Enables frame processing for offline benchmark/test injection without loading the framework.
-    public func enableSyntheticDelivery() {
+    /// Enables offline frame injection for tests and benchmarks without loading the private framework.
+    func enableSyntheticDelivery() {
         state.withLock { current in
-            current.recognizer.reset()
-            current.isAcceptingFrames = true
+            current.recognizers.removeAll()
+            current.runState = .running
         }
     }
 
@@ -387,56 +363,49 @@ public final class TouchMonitor: Sendable {
         if let cached = state.withLock({ $0.loadResult }) {
             return cached
         }
-        let result = Self.loadFramework(spec: spec)
-        return state.withLock { current in
+        let (result, openedHandle) = Self.loadFramework(spec: spec)
+        let (winner, shouldCloseDuplicate) = state.withLock { current -> (LoadResult, Bool) in
             if let cached = current.loadResult {
-                return cached
+                return (cached, openedHandle != nil)
             }
             current.loadResult = result
-            return result
+            return (result, false)
         }
+        if shouldCloseDuplicate, let openedHandle {
+            dlclose(openedHandle)
+        }
+        return winner
     }
 
-    private static func loadFramework(spec: TouchFrameworkSpec) -> LoadResult {
+    private static func loadFramework(spec: TouchFrameworkSpec) -> (LoadResult, UnsafeMutableRawPointer?) {
         guard let handle = dlopen(spec.frameworkPath, RTLD_NOW | RTLD_LOCAL) else {
             let detail = dlerror().map { String(cString: $0) } ?? "dlopen returned nil"
-            return .failed("cannot load MultitouchSupport (\(detail))")
+            return (.failed("cannot load MultitouchSupport (\(detail))"), nil)
         }
-        guard let createList = resolveSymbol(handle, spec.createListSymbol, as: CreateListFn.self),
-              let registerCallback = resolveSymbol(handle, spec.registerCallbackSymbol, as: RegisterCallbackFn.self),
-              let unregisterCallback = resolveSymbol(handle, spec.unregisterCallbackSymbol, as: UnregisterCallbackFn.self),
-              let startDevice = resolveSymbol(handle, spec.startDeviceSymbol, as: StartDeviceFn.self),
-              let stopDevice = resolveSymbol(handle, spec.stopDeviceSymbol, as: StopDeviceFn.self)
-        else {
-            let missing = firstMissingSymbol(handle: handle, spec: spec)
+        do {
+            let functions = try LoadedFunctions(
+                createList: resolveSymbol(handle, spec.createListSymbol, as: CreateListFn.self),
+                registerCallback: resolveSymbol(handle, spec.registerCallbackSymbol, as: RegisterCallbackFn.self),
+                unregisterCallback: resolveSymbol(handle, spec.unregisterCallbackSymbol, as: UnregisterCallbackFn.self),
+                startDevice: resolveSymbol(handle, spec.startDeviceSymbol, as: StartDeviceFn.self),
+                stopDevice: resolveSymbol(handle, spec.stopDeviceSymbol, as: StopDeviceFn.self)
+            )
+            return (.loaded(functions), handle)
+        } catch let error as MissingSymbolError {
             // Safe to close here: no callback was registered and no device was started.
             dlclose(handle)
-            return .failed("missing MultitouchSupport symbol '\(missing)'")
+            return (.failed("missing MultitouchSupport symbol '\(error.name)'"), nil)
+        } catch {
+            dlclose(handle)
+            return (.failed("cannot resolve MultitouchSupport symbols"), nil)
         }
-        return .loaded(LoadedFunctions(
-            handle: handle,
-            createList: createList,
-            registerCallback: registerCallback,
-            unregisterCallback: unregisterCallback,
-            startDevice: startDevice,
-            stopDevice: stopDevice
-        ))
     }
 
-    private static func resolveSymbol<T>(_ handle: UnsafeMutableRawPointer, _ name: String, as _: T.Type) -> T? {
-        guard let address = dlsym(handle, name) else { return nil }
+    private static func resolveSymbol<T>(_ handle: UnsafeMutableRawPointer, _ name: String, as _: T.Type) throws -> T {
+        guard let address = dlsym(handle, name) else {
+            throw MissingSymbolError(name: name)
+        }
         return unsafeBitCast(address, to: T.self)
-    }
-
-    private static func firstMissingSymbol(handle: UnsafeMutableRawPointer, spec: TouchFrameworkSpec) -> String {
-        let names = [
-            spec.createListSymbol,
-            spec.registerCallbackSymbol,
-            spec.unregisterCallbackSymbol,
-            spec.startDeviceSymbol,
-            spec.stopDeviceSymbol,
-        ]
-        return names.first { dlsym(handle, $0) == nil } ?? "unknown"
     }
 
     private func recordUnavailable(_ reason: String) -> Status {
@@ -446,7 +415,7 @@ public final class TouchMonitor: Sendable {
             current.hasLoggedWarning = true
             let changed = current.status != newStatus
             current.status = newStatus
-            current.isAcceptingFrames = false
+            current.runState = .stopped
             return (warn, warn ? current.onWarning : nil, changed ? current.onStatusChange : nil)
         }
         if shouldWarn {
@@ -459,17 +428,45 @@ public final class TouchMonitor: Sendable {
 
     // MARK: - Serialized Hardware Lifecycle
 
-    private func scheduleAttach(generation: UInt64, functions: LoadedFunctions) {
-        Self.lifecycleQueue.async { [weak self] in
-            self?.attachIfCurrent(generation: generation, functions: functions)
+    private func detach(_ mode: DetachMode) {
+        ActiveTouchHub.deactivate(self)
+        let (functions, statusObserver) = state.withLock { current -> (LoadedFunctions?, (@Sendable (Status) -> Void)?) in
+            if mode == .sleep, current.runState != .running {
+                return (nil, nil)
+            }
+            current.generation &+= 1
+            current.recognizers.removeAll()
+            current.runState = mode == .sleep ? .pausedForSleep : .stopped
+            let notifyStopped: Bool
+            if mode == .stop || mode == .exit {
+                notifyStopped = current.status != .stopped && mode == .stop
+                current.status = .stopped
+            } else {
+                notifyStopped = false
+            }
+            return (current.loadResult?.functions, notifyStopped ? current.onStatusChange : nil)
+        }
+        statusObserver?(.stopped)
+        guard let functions else { return }
+
+        let session = hardware
+        switch mode {
+        case .stop, .deinitCleanup:
+            Self.lifecycleQueue.async {
+                Self.detachDevices(session: session, functions: functions)
+            }
+        case .exit, .sleep:
+            Self.lifecycleQueue.sync {
+                Self.detachDevices(session: session, functions: functions)
+            }
         }
     }
 
     private func attachIfCurrent(generation: UInt64, functions: LoadedFunctions) {
-        let isCurrent = state.withLock { $0.generation == generation && $0.isAcceptingFrames }
+        let isCurrent = state.withLock { $0.generation == generation && $0.runState == .running }
         guard isCurrent else { return }
 
-        Self.detachDevices(session: hardware, functions: functions, drain: true)
+        Self.detachDevices(session: hardware, functions: functions)
 
         guard let list = functions.createList()?.takeRetainedValue() else {
             publishStatus(.noDevices, generation: generation)
@@ -481,6 +478,9 @@ public final class TouchMonitor: Sendable {
             return
         }
 
+        // Activate hub only right before registering live callbacks so sleep/wake delays never
+        // route frames from stale pre-sleep handles.
+        ActiveTouchHub.activate(self)
         var startedIndices: [CFIndex] = []
         startedIndices.reserveCapacity(total)
         for index in 0 ..< total {
@@ -493,6 +493,7 @@ public final class TouchMonitor: Sendable {
             }
         }
         guard !startedIndices.isEmpty else {
+            ActiveTouchHub.deactivate(self)
             publishStatus(.noDevices, generation: generation)
             return
         }
@@ -512,14 +513,14 @@ public final class TouchMonitor: Sendable {
         observer?(newStatus)
     }
 
-    private static func detachDevices(session: HardwareSession, functions: LoadedFunctions, drain: Bool) {
+    private static func detachDevices(session: HardwareSession, functions: LoadedFunctions) {
         guard let list = session.deviceList else { return }
         let indices = session.startedIndices
         for index in indices {
             guard let device = CFArrayGetValueAtIndex(list, index) else { continue }
             functions.unregisterCallback(device, contactCallback)
         }
-        if drain, !indices.isEmpty {
+        if !indices.isEmpty {
             usleep(Timing.stopDrainMicroseconds)
         }
         for index in indices {

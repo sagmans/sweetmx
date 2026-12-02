@@ -4,7 +4,7 @@ import OSLog
 /// Menu bar action that restarts SweetMX after the user grants the paste permission. macOS checks
 /// that permission when the app starts, so a running SweetMX keeps acting as if it were missing.
 /// The item shows only while paste is unavailable, which is the only time a relaunch helps.
-final class PasteRelaunchMenu: NSObject, NSMenuDelegate, NSMenuItemValidation {
+final class PasteRelaunchMenu: NSObject, NSMenuItemValidation {
     private enum Title {
         static let relaunch = "Relaunch to Enable Paste"
         /// Restart arrow in the toast's warning color, so the item matches the notice that sent the user here.
@@ -24,8 +24,6 @@ final class PasteRelaunchMenu: NSObject, NSMenuDelegate, NSMenuItemValidation {
     private var needsAttention = false
     /// Lets the owner of the status item show or clear its badge; the menu does not own the button.
     var onAttentionChange: ((Bool) -> Void)?
-    /// Runs whenever the status menu opens so sibling menu controllers can refresh live macOS state.
-    var onMenuOpen: (() -> Void)?
     let item = NSMenuItem(title: Title.relaunch, action: #selector(relaunch), keyEquivalent: "")
 
     init(eventSource: EventSourceProtocol = SystemEventSource(), workspace: WorkspaceProtocol = SystemWorkspace()) {
@@ -42,14 +40,9 @@ final class PasteRelaunchMenu: NSObject, NSMenuDelegate, NSMenuItemValidation {
         refresh()
     }
 
-    /// Set as the status menu's delegate, because macOS may report the permission differently
-    /// later in the process, so the item is checked again each time the menu opens.
-    func menuNeedsUpdate(_: NSMenu) {
-        refresh()
-        onMenuOpen?()
-    }
-
-    private func refresh() {
+    /// Called by `AppDelegate` when the status menu opens because macOS may report the permission
+    /// differently later in the process.
+    func refresh() {
         let canPaste = eventSource.canPostPaste
         item.isHidden = canPaste
         // If macOS reports the grant without a relaunch, the badge would point at a hidden item.

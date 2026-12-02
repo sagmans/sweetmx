@@ -94,7 +94,7 @@ public struct WorkspaceMap: Equatable, Sendable {
     }
 }
 
-/// What a bound key combination (or future trackpad gesture) triggers when activated.
+/// What a bound key combination or trackpad gesture triggers when activated.
 ///
 /// Wraps pure model commands separately from `reloadConfig` so `WMCore.reduce` remains completely
 /// pure and has no inert no-op commands.
@@ -136,6 +136,20 @@ public enum BindingAction: Equatable, Sendable {
 enum BindingTrigger: Hashable, Sendable {
     case key(KeyChord)
     case gesture(TrackpadGesture)
+
+    var displayName: String {
+        switch self {
+        case let .key(chord): chord.displayName
+        case let .gesture(gesture): gesture.displayName
+        }
+    }
+
+    var kindName: String {
+        switch self {
+        case .key: "key"
+        case .gesture: "gesture"
+        }
+    }
 
     static func parse(_ raw: String) throws(TextSyntaxError) -> BindingTrigger {
         let trimmed = raw.trimmingCharacters(in: .whitespaces)
@@ -179,7 +193,7 @@ public struct BindingTable: Equatable, Sendable {
         let line: Int?
     }
 
-    public static let empty = BindingTable(entries: [], gestureEntries: [])
+    public static let empty = BindingTable(keyEntries: [], gestureEntries: [])
 
     /// Built-in default bindings matching the window manager plan and safe Turkish-QWERTY defaults.
     static let defaultDefinitions: [(key: String, action: String)] = {
@@ -236,25 +250,25 @@ public struct BindingTable: Equatable, Sendable {
         return list
     }()
 
-    public let entries: [Binding]
+    public let keyEntries: [Binding]
     public let gestureEntries: [GestureBinding]
     private let actionsByChord: [KeyChord: BindingAction]
     private let actionsByGesture: [TrackpadGesture: BindingAction]
 
-    init(entries: [Binding], gestureEntries: [GestureBinding] = []) {
-        self.entries = entries
+    init(keyEntries: [Binding], gestureEntries: [GestureBinding] = []) {
+        self.keyEntries = keyEntries
         self.gestureEntries = gestureEntries
-        actionsByChord = Dictionary(entries.map { ($0.chord, $0.action) }, uniquingKeysWith: { first, _ in first })
+        actionsByChord = Dictionary(keyEntries.map { ($0.chord, $0.action) }, uniquingKeysWith: { first, _ in first })
         actionsByGesture = Dictionary(gestureEntries.map { ($0.gesture, $0.action) }, uniquingKeysWith: { first, _ in first })
     }
 
     /// Total validated bindings across keyboard shortcuts and trackpad gestures.
     public var count: Int {
-        entries.count + gestureEntries.count
+        keyEntries.count + gestureEntries.count
     }
 
     public var isEmpty: Bool {
-        entries.isEmpty && gestureEntries.isEmpty
+        keyEntries.isEmpty && gestureEntries.isEmpty
     }
 
     public func action(for chord: KeyChord) -> BindingAction? {
@@ -285,26 +299,28 @@ public struct BindingTable: Equatable, Sendable {
             )
         }
         let reservedByChord = Dictionary(reserved.map { ($0.chord, $0.owner) }, uniquingKeysWith: { first, _ in first })
-        var seenKeyLines: [KeyChord: Int?] = [:]
-        var seenGestureLines: [TrackpadGesture: Int?] = [:]
+        var seenLines: [BindingTrigger: Int?] = [:]
         var keyBindings: [Binding] = []
         var gestureBindings: [GestureBinding] = []
         keyBindings.reserveCapacity(rawEntries.count)
 
         for raw in rawEntries {
             let trigger = try parseTrigger(raw)
+            if case let .key(chord) = trigger, let owner = reservedByChord[chord] {
+                throw ConfigError(line: raw.line, message: "key binding '\(chord.displayName)' conflicts with \(owner)")
+            }
+            if let firstLine = seenLines[trigger] {
+                let firstDetail = firstLine.map { " (first bound on line \($0))" } ?? ""
+                throw ConfigError(line: raw.line, message: "duplicate \(trigger.kindName) binding '\(trigger.displayName)'\(firstDetail)")
+            }
+            let action = try parseAction(raw, workspaces: workspaces)
+            seenLines[trigger] = raw.line
             switch trigger {
-            case let .key(chord):
-                try validateKeyTrigger(chord, line: raw.line, reservedByChord: reservedByChord, seenLines: &seenKeyLines)
-                let action = try parseAction(raw, workspaces: workspaces)
-                keyBindings.append(Binding(chord: chord, action: action))
-            case let .gesture(gesture):
-                try validateGestureTrigger(gesture, line: raw.line, seenLines: &seenGestureLines)
-                let action = try parseAction(raw, workspaces: workspaces)
-                gestureBindings.append(GestureBinding(gesture: gesture, action: action))
+            case let .key(chord): keyBindings.append(Binding(chord: chord, action: action))
+            case let .gesture(gesture): gestureBindings.append(GestureBinding(gesture: gesture, action: action))
             }
         }
-        return BindingTable(entries: keyBindings, gestureEntries: gestureBindings)
+        return BindingTable(keyEntries: keyBindings, gestureEntries: gestureBindings)
     }
 
     private static func parseTrigger(_ raw: RawEntry) throws(ConfigError) -> BindingTrigger {
@@ -321,34 +337,6 @@ public struct BindingTable: Equatable, Sendable {
         } catch {
             throw ConfigError(line: raw.line, message: error.message)
         }
-    }
-
-    private static func validateKeyTrigger(
-        _ chord: KeyChord,
-        line: Int?,
-        reservedByChord: [KeyChord: String],
-        seenLines: inout [KeyChord: Int?]
-    ) throws(ConfigError) {
-        if let owner = reservedByChord[chord] {
-            throw ConfigError(line: line, message: "key binding '\(chord.displayName)' conflicts with \(owner)")
-        }
-        if let firstLine = seenLines[chord] {
-            let firstDetail = firstLine.map { " (first bound on line \($0))" } ?? ""
-            throw ConfigError(line: line, message: "duplicate key binding '\(chord.displayName)'\(firstDetail)")
-        }
-        seenLines[chord] = line
-    }
-
-    private static func validateGestureTrigger(
-        _ gesture: TrackpadGesture,
-        line: Int?,
-        seenLines: inout [TrackpadGesture: Int?]
-    ) throws(ConfigError) {
-        if let firstLine = seenLines[gesture] {
-            let firstDetail = firstLine.map { " (first bound on line \($0))" } ?? ""
-            throw ConfigError(line: line, message: "duplicate gesture binding '\(gesture.displayName)'\(firstDetail)")
-        }
-        seenLines[gesture] = line
     }
 
     /// Builds and validates the built-in default binding table through the same parser and conflict

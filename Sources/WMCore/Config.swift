@@ -70,7 +70,7 @@ public struct WMConfig: Equatable, Sendable {
         for entry in workspaces.entries {
             lines.append("workspace \(entry.name) \(entry.coord.x),\(entry.coord.y)")
         }
-        for binding in bindings.entries {
+        for binding in bindings.keyEntries {
             lines.append("bind \(binding.chord.displayName) -> \(binding.action.canonicalText)")
         }
         for binding in bindings.gestureEntries {

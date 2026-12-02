@@ -1,4 +1,4 @@
-// Pure multi-finger trackpad gesture recognizer, fixed gesture allowlist, and system-conflict model.
+// Pure multi-finger trackpad gesture recognizer and fixed gesture allowlist.
 //
 // Foundation only so `wm-sim` replays real MacBook trackpad recordings deterministically with no
 // private framework, no trackpad hardware, and no permissions. The recognizer accepts 4-finger
@@ -18,28 +18,22 @@ public enum TrackpadGesture: String, CaseIterable, Hashable, Sendable {
     case pinchIn = "pinch-in-4"
     case pinchOut = "pinch-out-4"
 
-    /// Space-separated aliases accepted in config files so `"swipe left 4"` and `"swipe-left-4"`
-    /// resolve to the same gesture for duplicate detection and dispatch.
-    private static let aliases: [String: TrackpadGesture] = [
-        "swipe left 4": .swipeLeft,
-        "swipe right 4": .swipeRight,
-        "swipe up 4": .swipeUp,
-        "swipe down 4": .swipeDown,
-        "pinch in 4": .pinchIn,
-        "pinch out 4": .pinchOut,
-    ]
+    private static let asciiSpace: Character = " "
+    private static let chordSeparator: Character = "+"
+    /// Prefixes that distinguish an unknown gesture spelling from an unknown keyboard key name.
+    private static let gesturePrefixes = ["swipe", "pinch", "gesture"]
 
+    /// Derived lookup accepting both canonical hyphenated names (`"swipe-left-4"`) and their
+    /// single-space equivalents (`"swipe left 4"`), so aliases never drift from `allCases`.
     private static let lookup: [String: TrackpadGesture] = {
-        var map = Dictionary(uniqueKeysWithValues: allCases.map { ($0.rawValue, $0) })
-        for (alias, gesture) in aliases {
-            map[alias] = gesture
+        var map: [String: TrackpadGesture] = [:]
+        map.reserveCapacity(allCases.count * 2)
+        for gesture in allCases {
+            map[gesture.rawValue] = gesture
+            map[gesture.rawValue.replacingOccurrences(of: "-", with: " ")] = gesture
         }
         return map
     }()
-
-    /// Prefixes that distinguish an unknown gesture spelling from an unknown keyboard key name.
-    private static let gesturePrefixes = ["swipe", "pinch", "gesture"]
-    private static let chordSeparator: Character = "+"
 
     /// Canonical config and diagnostic spelling, e.g. `"swipe-left-4"`.
     public var displayName: String {
@@ -61,18 +55,18 @@ public enum TrackpadGesture: String, CaseIterable, Hashable, Sendable {
         self == .pinchIn || self == .pinchOut
     }
 
-    /// Looks up one gesture name (case-insensitive ASCII, collapsing runs of ASCII spaces).
+    /// Looks up one gesture name (case-insensitive ASCII, collapsing runs of ASCII spaces only).
     public static func named(_ raw: String) -> TrackpadGesture? {
-        let normalized = normalizeLookupKey(raw)
+        guard let normalized = normalizeASCIISpaces(raw) else { return nil }
         return lookup[normalized]
     }
 
     /// True when `raw` looks like an attempted gesture name rather than a keyboard chord, so config
     /// validation reports `"unknown gesture name"` instead of `"unknown key name"`.
     static func looksLikeGesture(_ raw: String) -> Bool {
-        let trimmed = raw.trimmingCharacters(in: .whitespaces)
+        let trimmed = trimASCIISpaces(raw)
         guard !trimmed.isEmpty, !trimmed.contains(chordSeparator) else { return false }
-        let lowered = trimmed.asciiLowercased
+        let lowered = String(trimmed).asciiLowercased
         return gesturePrefixes.contains { prefix in
             lowered == prefix
                 || lowered.hasPrefix("\(prefix)-")
@@ -81,10 +75,39 @@ public enum TrackpadGesture: String, CaseIterable, Hashable, Sendable {
         }
     }
 
-    private static func normalizeLookupKey(_ raw: String) -> String {
-        let words = raw.trimmingCharacters(in: .whitespaces)
-            .split(omittingEmptySubsequences: true, whereSeparator: \.isWhitespace)
-        return words.joined(separator: " ").asciiLowercased
+    /// Trims and collapses runs of ASCII space (`0x20`) only; rejects tabs, newlines, and Unicode
+    /// whitespace so untrusted config keys cannot smuggle non-ASCII separators into gesture names.
+    private static func normalizeASCIISpaces(_ raw: String) -> String? {
+        let trimmed = trimASCIISpaces(raw)
+        guard !trimmed.isEmpty else { return nil }
+        var output = ""
+        output.reserveCapacity(trimmed.count)
+        var previousWasSpace = false
+        for character in trimmed {
+            if character == asciiSpace {
+                if !previousWasSpace {
+                    output.append(asciiSpace)
+                    previousWasSpace = true
+                }
+            } else if character.isWhitespace {
+                return nil
+            } else {
+                output.append(character)
+                previousWasSpace = false
+            }
+        }
+        return output.asciiLowercased
+    }
+
+    private static func trimASCIISpaces(_ raw: String) -> Substring {
+        var slice = raw[...]
+        while slice.first == asciiSpace {
+            slice = slice.dropFirst()
+        }
+        while slice.last == asciiSpace {
+            slice = slice.dropLast()
+        }
+        return slice
     }
 }
 
@@ -121,8 +144,8 @@ public struct TouchFrame: Equatable, Codable, Sendable {
 /// Pure, stateful stream recognizer turning `TouchFrame` values into at most one `TrackpadGesture`
 /// per hand placement.
 ///
-/// - Accepts 4-finger swipes and 4- or 5-finger pinches (re-anchoring the start snapshot whenever
-///   touching finger count changes between 4 and 5 before firing).
+/// - Accepts 4-finger swipes and 4- or 5-finger pinches (re-anchoring whenever active touching
+///   finger IDs change before firing).
 /// - Never fires a swipe with 5 fingers so hand drift during a 5-finger pinch or palm rest cannot
 ///   misfire as a workspace switch.
 /// - Ignores 1-, 2-, and 3-finger contacts completely so pointer motion, 2-finger scrolling/pinching,
@@ -151,72 +174,89 @@ public struct GestureRecognizer: Sendable {
         public static let maximumContactsPerFrame = 32
     }
 
-    private struct Baseline: Sendable {
-        let fingerCount: Int
+    private struct FrameMetrics: Sendable {
+        let fingerIDs: [Int32]
         let centerX: Float
         let centerY: Float
         let spread: Float
+
+        var fingerCount: Int {
+            fingerIDs.count
+        }
     }
 
-    private struct FrameMetrics {
-        let centerX: Float
-        let centerY: Float
-        let spread: Float
+    private enum Phase: Sendable {
+        case idle
+        case tracking(FrameMetrics)
+        case latched
     }
 
-    private var baseline: Baseline?
-    private var fired = false
+    private var phase: Phase = .idle
 
     public init() {}
 
+    /// True when no placement is active or latched (used to prune per-device recognizer entries).
+    public var isIdle: Bool {
+        if case .idle = phase {
+            return true
+        }
+        return false
+    }
+
     /// Clears any in-progress gesture and latch (used on sleep/wake or monitor stop/start).
     public mutating func reset() {
-        baseline = nil
-        fired = false
+        phase = .idle
     }
 
     /// Feeds one contact frame and returns a gesture at most once until all fingers lift.
     public mutating func feed(_ frame: TouchFrame) -> TrackpadGesture? {
         guard frame.fingers.count <= Threshold.maximumContactsPerFrame else {
-            if !fired {
-                baseline = nil
+            if case .tracking = phase {
+                phase = .idle
             }
             return nil
         }
         let touching = frame.fingers.filter { Threshold.touchingStates.contains($0.state) }
         guard !touching.isEmpty else {
-            reset()
+            phase = .idle
             return nil
         }
-        guard !fired else { return nil }
+        if case .latched = phase {
+            return nil
+        }
 
         let count = touching.count
-        guard count >= Threshold.minimumFingers, count <= Threshold.maximumPinchFingers, let metrics = Self.measure(touching) else {
-            baseline = nil
+        guard count >= Threshold.minimumFingers,
+              count <= Threshold.maximumPinchFingers,
+              let metrics = Self.measure(touching)
+        else {
+            phase = .idle
             return nil
         }
-        guard let start = baseline, start.fingerCount == count else {
-            baseline = Baseline(
-                fingerCount: count,
-                centerX: metrics.centerX,
-                centerY: metrics.centerY,
-                spread: metrics.spread
-            )
+        // Re-anchor whenever the set of active finger IDs changes (including 4 <-> 5 transitions or
+        // a simultaneous lift+land swap) so centroid/spread deltas never compare different contacts.
+        guard case let .tracking(start) = phase, start.fingerIDs == metrics.fingerIDs else {
+            phase = .tracking(metrics)
             return nil
         }
         guard let gesture = Self.classify(metrics, against: start) else { return nil }
-        fired = true
+        phase = .latched
         return gesture
     }
 
     private static func measure(_ touching: [TouchFinger]) -> FrameMetrics? {
         var sumX: Float = 0
         var sumY: Float = 0
+        var ids: [Int32] = []
+        ids.reserveCapacity(touching.count)
         for finger in touching {
             guard finger.x.isFinite, finger.y.isFinite else { return nil }
             sumX += finger.x
             sumY += finger.y
+            ids.append(finger.id)
         }
+        ids.sort()
+
         let count = Float(touching.count)
         let centerX = sumX / count
         let centerY = sumY / count
@@ -228,10 +268,10 @@ public struct GestureRecognizer: Sendable {
         }
         let spread = sumDistance / count
         guard spread.isFinite, spread > Threshold.minimumSpread else { return nil }
-        return FrameMetrics(centerX: centerX, centerY: centerY, spread: spread)
+        return FrameMetrics(fingerIDs: ids, centerX: centerX, centerY: centerY, spread: spread)
     }
 
-    private static func classify(_ metrics: FrameMetrics, against start: Baseline) -> TrackpadGesture? {
+    private static func classify(_ metrics: FrameMetrics, against start: FrameMetrics) -> TrackpadGesture? {
         let dx = metrics.centerX - start.centerX
         let dy = metrics.centerY - start.centerY
         let swipeScore = max(abs(dx), abs(dy)) / Threshold.swipeDistance
@@ -239,129 +279,17 @@ public struct GestureRecognizer: Sendable {
         let pinchScore = abs(logRatio) / Threshold.pinchLogRatio
         guard swipeScore.isFinite, logRatio.isFinite, pinchScore.isFinite else { return nil }
 
-        // With 5 fingers (thumb + 4 fingers), only pinches may fire so a 5-finger slide or palm
-        // drift never fires a workspace switch.
-        if start.fingerCount == Threshold.maximumPinchFingers {
-            guard pinchScore >= Threshold.triggerScore, pinchScore > swipeScore else { return nil }
+        if pinchScore >= Threshold.triggerScore, pinchScore > swipeScore {
             return logRatio < 0 ? .pinchIn : .pinchOut
         }
-        guard max(swipeScore, pinchScore) >= Threshold.triggerScore else { return nil }
-        if pinchScore > swipeScore {
-            return logRatio < 0 ? .pinchIn : .pinchOut
+        // Only 4-finger contacts trigger swipes so 5-finger palm drift never switches workspaces.
+        guard start.fingerCount == Threshold.swipeFingerCount, swipeScore >= Threshold.triggerScore else {
+            return nil
         }
         if abs(dx) > abs(dy) {
             return dx < 0 ? .swipeLeft : .swipeRight
         }
         // Normalized y increases away from the user.
         return dy > 0 ? .swipeUp : .swipeDown
-    }
-}
-
-/// Read-only snapshot of macOS Trackpad and Dock gesture settings used to detect conflicts with
-/// SweetMX's active 4/5-finger trackpad bindings.
-public struct SystemGesturePreferences: Equatable, Sendable {
-    public let fourFingerHorizSwipe: Bool
-    public let fourFingerVertSwipe: Bool
-    public let fourOrFiveFingerPinch: Bool
-    public let missionControlEnabled: Bool
-    public let appExposeEnabled: Bool
-    public let launchpadEnabled: Bool
-    public let showDesktopEnabled: Bool
-
-    public init(
-        fourFingerHorizSwipe: Bool,
-        fourFingerVertSwipe: Bool,
-        fourOrFiveFingerPinch: Bool,
-        missionControlEnabled: Bool,
-        appExposeEnabled: Bool,
-        launchpadEnabled: Bool,
-        showDesktopEnabled: Bool
-    ) {
-        self.fourFingerHorizSwipe = fourFingerHorizSwipe
-        self.fourFingerVertSwipe = fourFingerVertSwipe
-        self.fourOrFiveFingerPinch = fourOrFiveFingerPinch
-        self.missionControlEnabled = missionControlEnabled
-        self.appExposeEnabled = appExposeEnabled
-        self.launchpadEnabled = launchpadEnabled
-        self.showDesktopEnabled = showDesktopEnabled
-    }
-}
-
-/// One macOS System Settings → Trackpad → More Gestures option that conflicts with SweetMX's
-/// currently bound 4/5-finger gestures.
-public enum SystemGestureConflict: String, CaseIterable, Equatable, Sendable {
-    case swipeBetweenFullScreenApps
-    case missionControl
-    case appExpose
-    case launchpad
-    case showDesktop
-
-    /// Exact label shown in macOS System Settings → Trackpad → More Gestures.
-    public var settingName: String {
-        switch self {
-        case .swipeBetweenFullScreenApps: "Swipe between full-screen applications"
-        case .missionControl: "Mission Control"
-        case .appExpose: "App Exposé"
-        case .launchpad: "Launchpad"
-        case .showDesktop: "Show Desktop"
-        }
-    }
-
-    /// Plain-language instruction for disabling this specific macOS gesture conflict.
-    public var guidance: String {
-        switch self {
-        case .swipeBetweenFullScreenApps, .missionControl, .appExpose:
-            "\(settingName) — set to Off (or 3 fingers)"
-        case .launchpad, .showDesktop:
-            "\(settingName) — turn off"
-        }
-    }
-
-    /// Returns only the macOS system gestures that are currently enabled AND collide with at least
-    /// one active gesture binding in `bindings`.
-    public static func detect(
-        preferences: SystemGesturePreferences,
-        bindings: BindingTable
-    ) -> [SystemGestureConflict] {
-        let boundGestures = bindings.gestureEntries.map(\.gesture)
-        guard !boundGestures.isEmpty else { return [] }
-
-        let hasHorizSwipe = boundGestures.contains(where: \.isHorizontalSwipe)
-        let hasVertSwipe = boundGestures.contains(where: \.isVerticalSwipe)
-        let hasPinch = boundGestures.contains(where: \.isPinch)
-
-        var conflicts: [SystemGestureConflict] = []
-        if hasHorizSwipe, preferences.fourFingerHorizSwipe {
-            conflicts.append(.swipeBetweenFullScreenApps)
-        }
-        if hasVertSwipe, preferences.fourFingerVertSwipe {
-            if preferences.missionControlEnabled {
-                conflicts.append(.missionControl)
-            }
-            if preferences.appExposeEnabled {
-                conflicts.append(.appExpose)
-            }
-        }
-        if hasPinch, preferences.fourOrFiveFingerPinch {
-            if preferences.launchpadEnabled {
-                conflicts.append(.launchpad)
-            }
-            if preferences.showDesktopEnabled {
-                conflicts.append(.showDesktop)
-            }
-        }
-        return conflicts
-    }
-
-    /// One-line summary suitable for a menu tooltip naming every active conflicting setting.
-    public static func tooltipText(for conflicts: [SystemGestureConflict]) -> String {
-        let names = conflicts.map(\.settingName).joined(separator: ", ")
-        return "In System Settings → Trackpad → More Gestures, turn off or move to 3 fingers: \(names)."
-    }
-
-    /// Multi-line guidance list suitable for the first-enable notice panel.
-    public static func noticeBody(for conflicts: [SystemGestureConflict]) -> String {
-        let bullets = conflicts.map { "• \($0.guidance)" }.joined(separator: "\n")
-        return "Open System Settings → Trackpad → More Gestures and disable these conflicting 4-finger gestures so macOS does not intercept SweetMX:\n\n\(bullets)"
     }
 }

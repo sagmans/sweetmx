@@ -2,7 +2,7 @@ import AppKit
 import OSLog
 import WMCore
 
-final class AppDelegate: NSObject, NSApplicationDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// Menu bar artwork drawn from the SweetMX logo, so the status item reads as
     /// this app instead of a generic placeholder glyph.
     private enum StatusIcon {
@@ -188,8 +188,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         addStatusAction(to: menu, title: MenuTitle.search, action: #selector(openAppSearchFromMenu))
         addStatusAction(to: menu, title: MenuTitle.clipboard, action: #selector(openClipboardFromMenu))
         menu.addItem(pasteRelaunch.item)
-        // The relaunch item depends on a permission the user changes outside the app.
-        menu.delegate = pasteRelaunch
+        // Refreshes paste permission and live trackpad gesture conflicts each time the menu opens.
+        menu.delegate = self
         menu.addItem(.separator())
         menu.addItem(NSMenuItem(title: MenuTitle.shortcuts, action: nil, keyEquivalent: ""))
         addStatusAction(to: menu, title: MenuTitle.retry, action: #selector(retryShortcutsFromMenu))
@@ -209,9 +209,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         item.menu = menu
         statusItem = item
         pasteRelaunch.onAttentionChange = { [weak self] needed in self?.showStatusBadge(needed) }
-        pasteRelaunch.onMenuOpen = { [weak self] in self?.windowManagerMenu.refreshOnMenuOpen() }
         pasteRelaunch.checkPermissionAtLaunch()
         updateStatusButton()
+    }
+
+    func menuNeedsUpdate(_: NSMenu) {
+        pasteRelaunch.refresh()
+        windowManagerMenu.refreshOnMenuOpen()
     }
 
     /// Keeps the pending relaunch visible after the paste toast fades. A relaunch starts a fresh

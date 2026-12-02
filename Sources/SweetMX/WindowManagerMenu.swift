@@ -1,5 +1,4 @@
 import AppKit
-import WMCore
 
 /// The window manager in the status menu: the on and off switch, and a line that says why tiling
 /// is not running when the user asked for it.
@@ -59,16 +58,14 @@ final class WindowManagerMenu: NSObject {
         permissionItem.toolTip = Title.permissionHelp
         controller.onStatusChange = { [weak self] in self?.show($0) }
         controller.onConfigErrorChange = { [weak self] in self?.showConfigError($0) }
-        controller.onGestureConflictsChange = { [weak self] in self?.showGestureConflicts($0) }
-        controller.onGestureUnavailableChange = { [weak self] in self?.showGestureUnavailable($0) }
+        controller.onGestureNoticeChange = { [weak self] in self?.showGestureNotice($0) }
         controller.onWorkspaceIndicatorChange = { [weak self] indicator in
             self?.showWorkspace(indicator)
             onWorkspaceChange()
         }
         show(controller.status)
         showConfigError(controller.lastConfigError)
-        showGestureConflicts(controller.gestureConflicts)
-        showGestureUnavailable(controller.gestureUnavailableReason)
+        showGestureNotice(controller.gestureNotice)
         showWorkspace(controller.workspaceIndicator)
     }
 
@@ -82,7 +79,8 @@ final class WindowManagerMenu: NSObject {
         // A click is the user's own act, so the system may ask for the permission now. A click
         // while the permission is missing turns tiling off: the user must be able to take the
         // choice back without giving the permission first.
-        controller.setEnabled(controller.status == .off, askForPermission: true)
+        let enabling = controller.status == .off
+        controller.setEnabled(enabling, askForPermission: true, interactiveEnable: enabling)
     }
 
     @objc private func reloadConfig() {
@@ -107,10 +105,6 @@ final class WindowManagerMenu: NSObject {
         }
         reloadItem.isHidden = status != .on
         permissionItem.isHidden = status != .needsPermission
-        if status != .on {
-            gestureGuidanceItem.isHidden = true
-            gestureUnavailableItem.isHidden = true
-        }
     }
 
     private func showConfigError(_ error: String?) {
@@ -118,13 +112,21 @@ final class WindowManagerMenu: NSObject {
         configErrorItem.toolTip = error
     }
 
-    private func showGestureConflicts(_ conflicts: [SystemGestureConflict]) {
-        gestureGuidanceItem.isHidden = controller.status != .on || conflicts.isEmpty
-        gestureGuidanceItem.toolTip = conflicts.isEmpty ? nil : SystemGestureConflict.tooltipText(for: conflicts)
-    }
-
-    private func showGestureUnavailable(_ reason: String?) {
-        gestureUnavailableItem.isHidden = controller.status != .on || reason == nil
+    private func showGestureNotice(_ notice: GestureNotice) {
+        switch notice {
+        case .none:
+            gestureGuidanceItem.isHidden = true
+            gestureGuidanceItem.toolTip = nil
+            gestureUnavailableItem.isHidden = true
+        case let .conflicts(conflicts):
+            gestureGuidanceItem.isHidden = conflicts.isEmpty
+            gestureGuidanceItem.toolTip = conflicts.isEmpty ? nil : GestureConflictCopy.tooltipText(for: conflicts)
+            gestureUnavailableItem.isHidden = true
+        case .unavailable:
+            gestureGuidanceItem.isHidden = true
+            gestureGuidanceItem.toolTip = nil
+            gestureUnavailableItem.isHidden = false
+        }
     }
 
     /// Updates the dropdown workspace status item; hidden when tiling is off.

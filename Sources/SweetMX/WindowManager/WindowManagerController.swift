@@ -31,9 +31,6 @@ final class WindowManagerController {
     /// A new key, not the one the first switch wrote: that switch did nothing, so a choice made
     /// with it was never a choice to have windows moved.
     static let preferenceKey = "WindowManager.tiling"
-    /// Recorded once the first-enable conflicting-system-gesture guidance panel has been shown so
-    /// subsequent restarts or toggles never nag.
-    static let gestureGuidanceShownKey = "WindowManager.gestureGuidanceShown"
     static let configFileName = "window-manager.toml"
     static let rescueFileName = "wm-rescue.json"
 
@@ -80,20 +77,9 @@ final class WindowManagerController {
         }
     }
 
-    /// Conflicting macOS 4/5-finger trackpad settings detected while gestures are bound and running.
-    private(set) var gestureConflicts: [SystemGestureConflict] = [] {
-        didSet {
-            guard gestureConflicts != oldValue else { return }
-            onGestureConflictsChange?(gestureConflicts)
-        }
-    }
-
-    /// Non-nil when the private touch framework failed to load; keyboard shortcuts stay active.
-    private(set) var gestureUnavailableReason: String? {
-        didSet {
-            guard gestureUnavailableReason != oldValue else { return }
-            onGestureUnavailableChange?(gestureUnavailableReason)
-        }
+    /// Mutually exclusive trackpad gesture notice surfaced in the status menu while tiling is on.
+    var gestureNotice: GestureNotice {
+        gestureCoordinator.notice
     }
 
     /// Called on every change of `status`, so the menu always shows what is true.
@@ -102,10 +88,8 @@ final class WindowManagerController {
     var onConfigErrorChange: ((String?) -> Void)?
     /// Called whenever the menu bar / dropdown workspace indicator changes or clears.
     var onWorkspaceIndicatorChange: ((WorkspaceIndicator?) -> Void)?
-    /// Called when conflicting macOS trackpad gesture guidance appears, updates, or clears.
-    var onGestureConflictsChange: (([SystemGestureConflict]) -> Void)?
-    /// Called when trackpad gesture support becomes unavailable or recovers on stop.
-    var onGestureUnavailableChange: ((String?) -> Void)?
+    /// Called whenever trackpad gesture conflict or unavailability state changes.
+    var onGestureNoticeChange: ((GestureNotice) -> Void)?
     /// Supplies SweetMX's active launcher shortcuts so colliding bindings are rejected with the owner name.
     var reservedShortcuts: () -> [ReservedShortcut] = { ReservedShortcut.defaults }
     /// Called immediately when a bound window manager hotkey fires, before any window movement begins.
@@ -117,10 +101,7 @@ final class WindowManagerController {
     private let fileManager: FileManager
     private let logger = Logger(subsystem: LogSubsystem.name, category: "window-manager")
     private let keyRegistry = KeyRegistry(logSubsystem: LogSubsystem.name)
-    private let touchMonitor: TouchMonitor
-    private let readSystemTrackpadPreferences: () -> SystemGesturePreferences
-    private let presentGestureGuidance: ([SystemGestureConflict]) -> Void
-    private let dismissGestureGuidance: () -> Void
+    private let gestureCoordinator: GestureCoordinator
     /// Read by the development control, which asks the engine for its state.
     private(set) var engine: WindowEngine?
     /// Active engine configuration while tiling is on; shares the exact app-management predicate.
@@ -129,8 +110,6 @@ final class WindowManagerController {
     private(set) var activeConfig: WMConfig?
     /// Latest grid cell and zoom depth reported by the running engine.
     private var currentWorkspaceSummary: WorkspaceSummary?
-    /// True after an interactive first enable until `TouchMonitor` reports an active trackpad device.
-    private var pendingFirstEnableGuidance = false
     /// Counts the engines made, so a late message from an old one is not taken for the new one.
     private var engineCount = 0
     private var observers: [(center: NotificationCenter, token: NSObjectProtocol)] = []
@@ -138,17 +117,17 @@ final class WindowManagerController {
 
     /// Number of window manager hotkeys currently registered with Carbon.
     var activeBindingsCount: Int {
-        keyRegistry.activeTable.entries.count
+        keyRegistry.activeTable.keyEntries.count
     }
 
     /// Number of trackpad gestures currently bound from `window-manager.toml`.
     var activeGestureBindingsCount: Int {
-        activeConfig?.bindings.gestureEntries.count ?? 0
+        gestureCoordinator.activeBindingsCount
     }
 
     /// Current runtime status of the multitouch gesture monitor.
     var touchStatus: TouchMonitor.Status {
-        touchMonitor.status
+        gestureCoordinator.touchStatus
     }
 
     /// Number of validated per-app rules currently active from `window-manager.toml`.
@@ -173,38 +152,20 @@ final class WindowManagerController {
 
     var overrides = Overrides()
 
-    init(
-        preferences: UserDefaults = .standard,
-        fileManager: FileManager = .default,
-        touchFrameworkSpec: TouchFrameworkSpec = .system,
-        readSystemTrackpadPreferences: @escaping () -> SystemGesturePreferences = { SystemTrackpadPreferences.current() },
-        presentGestureGuidance: @escaping ([SystemGestureConflict]) -> Void = { GestureGuidancePanel.shared.show(conflicts: $0) },
-        dismissGestureGuidance: @escaping () -> Void = { GestureGuidancePanel.shared.close() }
-    ) {
+    init(preferences: UserDefaults = .standard, fileManager: FileManager = .default) {
         self.preferences = preferences
         self.fileManager = fileManager
-        touchMonitor = TouchMonitor(spec: touchFrameworkSpec, logSubsystem: LogSubsystem.name)
-        self.readSystemTrackpadPreferences = readSystemTrackpadPreferences
-        self.presentGestureGuidance = presentGestureGuidance
-        self.dismissGestureGuidance = dismissGestureGuidance
+        gestureCoordinator = GestureCoordinator(preferences: preferences, logSubsystem: LogSubsystem.name)
+        gestureCoordinator.onNoticeChange = { [weak self] notice in
+            self?.onGestureNoticeChange?(notice)
+        }
     }
 
     /// Re-inspects macOS trackpad preferences (read-only) so the menu guidance item disappears
     /// immediately once the user disables conflicting system gestures in System Settings.
     func refreshGestureConflicts() {
-        guard status == .on,
-              touchMonitor.status.isActive,
-              let bindings = activeConfig?.bindings,
-              !bindings.gestureEntries.isEmpty,
-              gestureUnavailableReason == nil
-        else {
-            gestureConflicts = []
-            return
-        }
-        gestureConflicts = SystemGestureConflict.detect(
-            preferences: readSystemTrackpadPreferences(),
-            bindings: bindings
-        )
+        guard status == .on else { return }
+        gestureCoordinator.refreshConflicts()
     }
 
     /// Description of an active window manager binding for `chord`, or nil if unbound.
@@ -232,7 +193,7 @@ final class WindowManagerController {
             if loaded.rules != previousRules {
                 engine.setRules(loaded.rules)
             }
-            syncTouchMonitor(for: loaded.bindings, interactiveEnable: false, engineNumber: engineCount)
+            gestureCoordinator.apply(loaded.bindings, interactiveEnable: false)
             refreshWorkspaceIndicator()
         }
         return outcome
@@ -298,14 +259,21 @@ final class WindowManagerController {
         setEnabled(true, askForPermission: false)
     }
 
-    /// Turns tiling on or off. `remember` is false for a change that must not outlive this run.
+    /// Turns tiling on or off. `remember` is false for a change that must not outlive this run;
+    /// `interactiveEnable` is true only when the user clicks the menu switch directly.
     /// `whenStopped` runs after the windows went back, or at once when nothing was tiled.
-    func setEnabled(_ enabled: Bool, askForPermission: Bool, remember: Bool = true, whenStopped: @escaping @Sendable () -> Void = {}) {
+    func setEnabled(
+        _ enabled: Bool,
+        askForPermission: Bool,
+        remember: Bool = true,
+        interactiveEnable: Bool = false,
+        whenStopped: @escaping @Sendable () -> Void = {}
+    ) {
         if remember {
             preferences.set(enabled, forKey: Self.preferenceKey)
         }
         if enabled {
-            start(askForPermission: askForPermission, interactiveEnable: askForPermission && remember)
+            start(askForPermission: askForPermission, interactiveEnable: interactiveEnable)
         } else {
             stop(whenStopped: whenStopped)
         }
@@ -357,12 +325,17 @@ final class WindowManagerController {
         keyRegistry.onAction = { [weak self] chord, action in
             self?.handleHotkey(chord: chord, action: action)
         }
+        gestureCoordinator.onAction = { [weak self] gesture, action, recognizedAtNs in
+            self?.handleGesture(gesture: gesture, action: action, recognizedAtNs: recognizedAtNs)
+        }
         engine.start(engineConfig, applications: NSWorkspace.shared.runningApplications.map(Self.application))
         observeSystemEvents(engine)
         observeEndSignals()
         currentWorkspaceSummary = WorkspaceSummary(coord: .origin, zoomDepth: 0)
         status = .on
-        syncTouchMonitor(for: activeConfig?.bindings, interactiveEnable: interactiveEnable, engineNumber: number)
+        if let bindings = activeConfig?.bindings {
+            gestureCoordinator.apply(bindings, interactiveEnable: interactiveEnable)
+        }
         refreshWorkspaceIndicator()
     }
 
@@ -407,17 +380,8 @@ final class WindowManagerController {
     private func tearDown(forExit: Bool = false) {
         keyRegistry.onAction = nil
         keyRegistry.stop()
-        touchMonitor.onGesture = nil
-        touchMonitor.onStatusChange = nil
-        if forExit {
-            touchMonitor.stopForExit()
-        } else {
-            touchMonitor.stop()
-        }
-        dismissGestureGuidance()
-        pendingFirstEnableGuidance = false
-        gestureConflicts = []
-        gestureUnavailableReason = nil
+        gestureCoordinator.onAction = nil
+        gestureCoordinator.stop(forExit: forExit)
         activeConfig = nil
         lastConfigError = nil
         currentWorkspaceSummary = nil
@@ -475,8 +439,8 @@ final class WindowManagerController {
         dispatchBindingAction(action)
     }
 
-    private func handleGesture(_ gesture: TrackpadGesture, recognizedAtNs: UInt64, engineNumber: Int) {
-        guard status == .on, engineNumber == engineCount, let action = activeConfig?.bindings.action(for: gesture) else { return }
+    private func handleGesture(gesture: TrackpadGesture, action: BindingAction, recognizedAtNs: UInt64) {
+        guard status == .on else { return }
         onGestureDispatched?(gesture, action, recognizedAtNs)
         dispatchBindingAction(action)
     }
@@ -488,73 +452,6 @@ final class WindowManagerController {
         case .reloadConfig:
             // Defer disk read and Carbon re-registration off the active input callback.
             DispatchQueue.main.async { [weak self] in _ = self?.reloadConfig() }
-        }
-    }
-
-    /// Starts, keeps, or stops the multitouch monitor to match `bindings` and updates macOS
-    /// trackpad gesture conflict guidance without blocking keyboard shortcuts.
-    private func syncTouchMonitor(for bindings: BindingTable?, interactiveEnable: Bool, engineNumber: Int) {
-        guard let bindings, !bindings.gestureEntries.isEmpty else {
-            touchMonitor.onGesture = nil
-            touchMonitor.onStatusChange = nil
-            touchMonitor.stop()
-            dismissGestureGuidance()
-            pendingFirstEnableGuidance = false
-            gestureConflicts = []
-            gestureUnavailableReason = nil
-            return
-        }
-        if interactiveEnable, !preferences.bool(forKey: Self.gestureGuidanceShownKey) {
-            pendingFirstEnableGuidance = true
-        }
-        touchMonitor.onGesture = { [weak self] gesture, recognizedAtNs in
-            DispatchQueue.main.async {
-                MainActor.assumeIsolated {
-                    self?.handleGesture(gesture, recognizedAtNs: recognizedAtNs, engineNumber: engineNumber)
-                }
-            }
-        }
-        touchMonitor.onStatusChange = { [weak self] newStatus in
-            DispatchQueue.main.async {
-                MainActor.assumeIsolated {
-                    self?.handleTouchStatusChange(newStatus, engineNumber: engineNumber)
-                }
-            }
-        }
-        let currentStatus: TouchMonitor.Status = switch touchMonitor.status {
-        case .active:
-            touchMonitor.status
-        case .stopped, .noDevices, .unavailable:
-            touchMonitor.start()
-        }
-        handleTouchStatusChange(currentStatus, engineNumber: engineNumber)
-    }
-
-    private func handleTouchStatusChange(_ newStatus: TouchMonitor.Status, engineNumber: Int) {
-        guard status == .on, engineNumber == engineCount else { return }
-        switch newStatus {
-        case .active:
-            gestureUnavailableReason = nil
-            refreshGestureConflicts()
-            if pendingFirstEnableGuidance {
-                pendingFirstEnableGuidance = false
-                if !gestureConflicts.isEmpty, !preferences.bool(forKey: Self.gestureGuidanceShownKey) {
-                    preferences.set(true, forKey: Self.gestureGuidanceShownKey)
-                    presentGestureGuidance(gestureConflicts)
-                }
-            }
-        case let .unavailable(reason):
-            pendingFirstEnableGuidance = false
-            gestureUnavailableReason = reason
-            gestureConflicts = []
-            dismissGestureGuidance()
-        case .noDevices:
-            pendingFirstEnableGuidance = false
-            gestureUnavailableReason = nil
-            gestureConflicts = []
-        case .stopped:
-            gestureUnavailableReason = nil
-            gestureConflicts = []
         }
     }
 
@@ -622,22 +519,22 @@ final class WindowManagerController {
         }
         observe(NSWorkspace.willSleepNotification, in: workspace) { [weak self] _ in
             engine.willSleep()
-            MainActor.assumeIsolated { self?.touchMonitor.pauseForSleep() }
+            MainActor.assumeIsolated { self?.gestureCoordinator.pauseForSleep() }
         }
         observe(NSWorkspace.screensDidSleepNotification, in: workspace) { [weak self] _ in
             engine.willSleep()
-            MainActor.assumeIsolated { self?.touchMonitor.resetRecognizer() }
+            MainActor.assumeIsolated { self?.gestureCoordinator.resetRecognizer() }
         }
         observe(NSWorkspace.didWakeNotification, in: workspace) { [weak self] _ in
             MainActor.assumeIsolated {
                 engine.didWake(display: Display.current())
-                self?.touchMonitor.resumeAfterWake()
+                self?.gestureCoordinator.resumeAfterWake()
             }
         }
         observe(NSWorkspace.screensDidWakeNotification, in: workspace) { [weak self] _ in
             MainActor.assumeIsolated {
                 engine.didWake(display: Display.current())
-                self?.touchMonitor.resetRecognizer()
+                self?.gestureCoordinator.resetRecognizer()
             }
         }
         observe(NSWorkspace.activeSpaceDidChangeNotification, in: workspace) { _ in
@@ -646,7 +543,7 @@ final class WindowManagerController {
         observe(Self.screenUnlocked, in: DistributedNotificationCenter.default()) { [weak self] _ in
             MainActor.assumeIsolated {
                 engine.didWake(display: Display.current())
-                self?.touchMonitor.resetRecognizer()
+                self?.gestureCoordinator.resetRecognizer()
             }
         }
         observe(NSApplication.didChangeScreenParametersNotification, in: .default) { _ in

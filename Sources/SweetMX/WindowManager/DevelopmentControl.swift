@@ -338,7 +338,7 @@
                 bindingsCount: controller.activeBindingsCount,
                 gestureBindingsCount: controller.activeGestureBindingsCount,
                 gesturesStatus: controller.touchStatus.summaryText,
-                gestureConflicts: controller.gestureConflicts.map(\.settingName),
+                gestureConflicts: controller.gestureNotice.conflicts.map(\.settingName),
                 rulesCount: controller.activeRulesCount,
                 configError: controller.lastConfigError,
                 launcherShortcuts: launcherShortcuts(),

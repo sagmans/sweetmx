@@ -314,34 +314,37 @@ extension BenchmarkFixtures {
 
     private static let gestureFrameCount = 24
     private static let gestureFrameInterval = 0.008
-    private static let gestureTouchingState: Int32 = 4
+    private static let gestureTouchingState = GestureRecognizer.Threshold.touchingStates.lowerBound
+    private static let gestureSwipeTravel: Float = 0.25
+    private static let gesturePinchExpand: Float = 0.65
+    private static let gestureRestingFour: [(Float, Float)] = [(0.30, 0.50), (0.43, 0.60), (0.56, 0.60), (0.70, 0.50)]
+    private static let gestureRestingFive: [(Float, Float)] = [(0.22, 0.36), (0.35, 0.58), (0.48, 0.64), (0.60, 0.61), (0.72, 0.52)]
 
     private static func makeFourFingerSwipeFrames() -> [TouchFrame] {
-        let rest: [(Float, Float)] = [(0.30, 0.50), (0.43, 0.60), (0.56, 0.60), (0.70, 0.50)]
-        var frames = (0 ..< gestureFrameCount).map { step -> TouchFrame in
-            let progress = Float(step) / Float(gestureFrameCount - 1)
-            let fingers = rest.enumerated().map { idx, point in
-                TouchFinger(id: Int32(idx + 1), state: gestureTouchingState, x: point.0 - 0.25 * progress, y: point.1)
-            }
-            return TouchFrame(t: Double(step) * gestureFrameInterval, fingers: fingers)
+        makeGestureFrames(base: gestureRestingFour) { point, progress in
+            (point.0 - gestureSwipeTravel * progress, point.1)
         }
-        frames.append(TouchFrame(t: Double(gestureFrameCount) * gestureFrameInterval, fingers: []))
-        return frames
     }
 
     private static func makeFiveFingerPinchFrames() -> [TouchFrame] {
-        let rest: [(Float, Float)] = [(0.22, 0.36), (0.35, 0.58), (0.48, 0.64), (0.60, 0.61), (0.72, 0.52)]
-        let centerX = rest.map(\.0).reduce(0, +) / Float(rest.count)
-        let centerY = rest.map(\.1).reduce(0, +) / Float(rest.count)
+        let count = Float(gestureRestingFive.count)
+        let centerX = gestureRestingFive.map(\.0).reduce(0, +) / count
+        let centerY = gestureRestingFive.map(\.1).reduce(0, +) / count
+        return makeGestureFrames(base: gestureRestingFive) { point, progress in
+            let scale: Float = 1 + gesturePinchExpand * progress
+            return (centerX + (point.0 - centerX) * scale, centerY + (point.1 - centerY) * scale)
+        }
+    }
+
+    private static func makeGestureFrames(
+        base: [(Float, Float)],
+        transform: ((Float, Float), Float) -> (Float, Float)
+    ) -> [TouchFrame] {
         var frames = (0 ..< gestureFrameCount).map { step -> TouchFrame in
-            let scale: Float = 1.0 + 0.65 * (Float(step) / Float(gestureFrameCount - 1))
-            let fingers = rest.enumerated().map { idx, point in
-                TouchFinger(
-                    id: Int32(idx + 1),
-                    state: gestureTouchingState,
-                    x: centerX + (point.0 - centerX) * scale,
-                    y: centerY + (point.1 - centerY) * scale
-                )
+            let progress = Float(step) / Float(gestureFrameCount - 1)
+            let fingers = base.enumerated().map { idx, point in
+                let moved = transform(point, progress)
+                return TouchFinger(id: Int32(idx + 1), state: gestureTouchingState, x: moved.0, y: moved.1)
             }
             return TouchFrame(t: Double(step) * gestureFrameInterval, fingers: fingers)
         }

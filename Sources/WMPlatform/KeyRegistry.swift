@@ -76,7 +76,7 @@ public final class KeyRegistry {
     /// any new chord, every newly created registration is rolled back and the previously active
     /// table stays registered unchanged.
     public func apply(_ table: BindingTable) throws(RegistrationFailure) {
-        if table.entries.isEmpty {
+        if table.keyEntries.isEmpty {
             stop()
             return
         }
@@ -89,7 +89,7 @@ public final class KeyRegistry {
             chordByID[registration.id] = chord
         }
         activeTable = table
-        logger.info("Window manager shortcuts applied: count=\(table.entries.count, privacy: .public)")
+        logger.info("Window manager shortcuts applied: count=\(table.keyEntries.count, privacy: .public)")
     }
 
     /// Unregisters every active window manager shortcut and removes the Carbon event handler so
@@ -109,7 +109,7 @@ public final class KeyRegistry {
     private func registerNewChords(in table: BindingTable) throws(RegistrationFailure) -> [(KeyChord, Registration)] {
         var added: [(KeyChord, Registration)] = []
 
-        for binding in table.entries where registrations[binding.chord] == nil {
+        for binding in table.keyEntries where registrations[binding.chord] == nil {
             let id = allocateID()
             var reference: EventHotKeyRef?
             let hotKeyID = EventHotKeyID(signature: Self.signature, id: id)

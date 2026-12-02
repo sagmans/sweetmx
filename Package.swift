@@ -68,6 +68,7 @@ let package = Package(
             name: "SweetMXTests",
             dependencies: [
                 "SweetMX",
+                "WMPlatform",
                 .product(name: "SnapshotTesting", package: "swift-snapshot-testing"),
             ],
             path: "Tests/SweetMXTests",

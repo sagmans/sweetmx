@@ -1,12 +1,12 @@
-// Non-blocking first-enable notice explaining which macOS 4-finger trackpad gestures conflict
-// with SweetMX's window manager bindings, with a one-click jump to Trackpad -> More Gestures.
+// Non-blocking first-enable notice and UI copy explaining which macOS 4-finger trackpad gestures
+// conflict with SweetMX's window manager bindings, with a one-click jump to Trackpad settings.
 //
 // Uses a floating non-modal NSPanel rather than `NSAlert.runModal()` so showing guidance never
 // blocks hotkeys, tiling reconciliation, or the launcher.
 
 import AppKit
 import SwiftUI
-import WMCore
+import WMPlatform
 
 /// Opens System Settings directly at Trackpad -> More Gestures.
 enum TrackpadSettingsLink {
@@ -18,12 +18,38 @@ enum TrackpadSettingsLink {
     }
 }
 
+/// Human-facing menu tooltips and notice body text for conflicting macOS trackpad settings.
+///
+/// Kept in the `SweetMX` UI layer alongside `WindowManagerMenu` so `WMPlatform` carries typed
+/// conflict values without app-specific UI prose.
+enum GestureConflictCopy {
+    private static let settingsPath = "System Settings → Trackpad → More Gestures"
+
+    /// One-line summary suitable for a menu tooltip naming every active conflicting setting.
+    static func tooltipText(for conflicts: [SystemGestureConflict]) -> String {
+        let names = conflicts.map(\.settingName).joined(separator: ", ")
+        let hasThreeFingerOption = conflicts.contains(where: \.supportsThreeFingerAlternative)
+        let action = hasThreeFingerOption ? "turn off or move to 3 fingers" : "turn off"
+        return "In \(settingsPath), \(action): \(names)."
+    }
+
+    /// Multi-line guidance list suitable for the first-enable notice panel.
+    static func noticeBody(for conflicts: [SystemGestureConflict]) -> String {
+        let bullets = conflicts.map { conflict -> String in
+            let suffix = conflict.supportsThreeFingerAlternative ? "set to Off (or 3 fingers)" : "turn off"
+            return "• \(conflict.settingName) — \(suffix)"
+        }.joined(separator: "\n")
+        return "Open \(settingsPath) and disable these conflicting 4-finger gestures so macOS does not intercept SweetMX:\n\n\(bullets)"
+    }
+}
+
 /// Non-blocking floating guidance panel presented once when the user first turns on the window
 /// manager while conflicting macOS 4-finger gestures are still enabled.
-final class GestureGuidancePanel {
+final class GestureGuidancePanel: NSObject, NSWindowDelegate {
     private enum Copy {
         static let windowTitle = "Trackpad Gesture Setup"
         static let heading = "Turn Off Conflicting macOS Gestures"
+        static let symbol = "hand.draw.fill"
         static let openSettings = "Open Trackpad Settings"
         static let dismiss = "Dismiss"
     }
@@ -36,20 +62,17 @@ final class GestureGuidancePanel {
         static let iconSize: CGFloat = 22
     }
 
-    static let shared = GestureGuidancePanel()
-
     private var panel: NSPanel?
 
-    private init() {}
-
-    /// Presents the non-blocking guidance panel listing every active `conflict`.
+    /// Presents the non-blocking guidance panel listing every active conflict.
     func show(conflicts: [SystemGestureConflict]) {
         guard !conflicts.isEmpty else { return }
         close()
 
         let content = GestureGuidanceView(
             heading: Copy.heading,
-            bodyText: SystemGestureConflict.noticeBody(for: conflicts),
+            symbol: Copy.symbol,
+            bodyText: GestureConflictCopy.noticeBody(for: conflicts),
             openSettingsTitle: Copy.openSettings,
             dismissTitle: Copy.dismiss,
             onOpenSettings: { [weak self] in
@@ -61,8 +84,9 @@ final class GestureGuidancePanel {
             }
         )
         let host = NSHostingView(rootView: content)
+        let size = host.fittingSize
         let panel = NSPanel(
-            contentRect: NSRect(origin: .zero, size: host.fittingSize),
+            contentRect: NSRect(origin: .zero, size: size),
             styleMask: [.titled, .closable, .nonactivatingPanel],
             backing: .buffered,
             defer: false
@@ -70,8 +94,8 @@ final class GestureGuidancePanel {
         panel.title = Copy.windowTitle
         panel.level = .floating
         panel.isReleasedWhenClosed = false
+        panel.delegate = self
         panel.contentView = host
-        panel.setContentSize(host.fittingSize)
         panel.center()
         panel.orderFront(nil)
         self.panel = panel
@@ -79,12 +103,20 @@ final class GestureGuidancePanel {
 
     /// Closes the guidance panel if currently displayed.
     func close() {
-        panel?.close()
+        let current = panel
+        panel = nil
+        current?.delegate = nil
+        current?.close()
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        guard let closing = notification.object as? NSPanel, closing === panel else { return }
         panel = nil
     }
 
     private struct GestureGuidanceView: View {
         let heading: String
+        let symbol: String
         let bodyText: String
         let openSettingsTitle: String
         let dismissTitle: String
@@ -94,7 +126,7 @@ final class GestureGuidancePanel {
         var body: some View {
             VStack(alignment: .leading, spacing: Metrics.spacing) {
                 HStack(spacing: Metrics.buttonSpacing) {
-                    Image(systemName: "hand.draw.fill")
+                    Image(systemName: symbol)
                         .font(.system(size: Metrics.iconSize))
                         .foregroundStyle(.secondary)
                         .accessibilityHidden(true)

@@ -16,11 +16,21 @@ enum GestureCheck {
         static let maxSyntheticFingers = 8
         static let extremeFingerCount = GestureRecognizer.Threshold.maximumContactsPerFrame + 4
         static let placementFrames = 14
+        static let minimumStructuredFrames = 3
+        static let batchKindBuckets = 5
+        static let chaosBatchKind = 0
+        static let fourFingerBatchKind = 1
+        static let fiveFingerBatchKind = 2
+        static let twoOrThreeFingerBatchKind = 3
+        static let extremeFrameOdds = 16
+        static let specialCoordOdds = 10
+        static let coordResolution = 1000
+        static let timestampBuckets = 1000
     }
 
     private enum Synthetic {
-        static let touchingState: Int32 = 4
-        static let liftingState: Int32 = 7
+        static let touchingState: Int32 = GestureRecognizer.Threshold.touchingStates.lowerBound
+        static let stateUpperBound = 9
         static let frameInterval = 0.008
         static let baseX: Float = 0.5
         static let baseY: Float = 0.5
@@ -28,6 +38,8 @@ enum GestureCheck {
         static let swipeTravel: Float = 0.28
         static let pinchShrink: Float = 0.45
         static let pinchExpand: Float = 0.65
+        static let twoFingerMinimum = 2
+        static let twoOrThreeSpread = 2
         static let specialValues: [Float] = [.nan, .infinity, -.infinity, 0, -1, 2, 1e20]
     }
 
@@ -116,8 +128,7 @@ enum GestureCheck {
         firedInPlacement: inout Bool,
         resets: inout Int
     ) -> String? {
-        let oversized = frame.fingers.count > GestureRecognizer.Threshold.maximumContactsPerFrame
-        if oversized {
+        if frame.fingers.count > GestureRecognizer.Threshold.maximumContactsPerFrame {
             return result == nil ? nil : "emitted gesture on oversized contact frame"
         }
         let touching = frame.fingers.filter { GestureRecognizer.Threshold.touchingStates.contains($0.state) }
@@ -148,22 +159,22 @@ enum GestureCheck {
     /// Generates either a structured multi-frame hand gesture (so swipes, pinches, and lifts are
     /// thoroughly exercised) or chaotic/adversarial frames (non-finite floats, huge counts, jitter).
     private static func makePlacementBatch(_ generator: inout SeededGenerator, maxFrames: Int) -> [TouchFrame] {
-        let kind = generator.index(below: 5)
-        if kind == 0 || maxFrames < 3 {
+        let kind = generator.index(below: Limit.batchKindBuckets)
+        if kind == Limit.chaosBatchKind || maxFrames < Limit.minimumStructuredFrames {
             return [makeChaoticFrame(&generator)]
         }
         let length = min(maxFrames, Limit.placementFrames)
         let fingerCount = switch kind {
-        case 1: 4
-        case 2: 5
-        case 3: 2 + generator.index(below: 2)
+        case Limit.fourFingerBatchKind: GestureRecognizer.Threshold.swipeFingerCount
+        case Limit.fiveFingerBatchKind: GestureRecognizer.Threshold.maximumPinchFingers
+        case Limit.twoOrThreeFingerBatchKind: Synthetic.twoFingerMinimum + generator.index(below: Synthetic.twoOrThreeSpread)
         default: 1 + generator.index(below: Limit.maxSyntheticFingers)
         }
-        let mode = generator.index(below: 6)
-        return synthesizePlacement(fingerCount: fingerCount, mode: mode, length: length)
+        let gesture = TrackpadGesture.allCases[generator.index(below: TrackpadGesture.allCases.count)]
+        return synthesizePlacement(fingerCount: fingerCount, gesture: gesture, length: length)
     }
 
-    private static func synthesizePlacement(fingerCount: Int, mode: Int, length: Int) -> [TouchFrame] {
+    private static func synthesizePlacement(fingerCount: Int, gesture: TrackpadGesture, length: Int) -> [TouchFrame] {
         var frames: [TouchFrame] = []
         frames.reserveCapacity(length)
         let moveFrames = max(1, length - 1)
@@ -173,7 +184,7 @@ enum GestureCheck {
                 let angle = Float(slot) * (2 * Float.pi / Float(max(1, fingerCount)))
                 let baseOffsetX = cosf(angle) * Synthetic.radius
                 let baseOffsetY = sinf(angle) * Synthetic.radius
-                let (x, y) = displaced(offsetX: baseOffsetX, offsetY: baseOffsetY, mode: mode, progress: progress)
+                let (x, y) = displaced(offsetX: baseOffsetX, offsetY: baseOffsetY, gesture: gesture, progress: progress)
                 return TouchFinger(id: Int32(slot + 1), state: Synthetic.touchingState, x: x, y: y)
             }
             frames.append(TouchFrame(t: Double(index) * Synthetic.frameInterval, fingers: fingers))
@@ -183,42 +194,42 @@ enum GestureCheck {
         return frames
     }
 
-    private static func displaced(offsetX: Float, offsetY: Float, mode: Int, progress: Float) -> (Float, Float) {
-        switch mode {
-        case 0:
+    private static func displaced(offsetX: Float, offsetY: Float, gesture: TrackpadGesture, progress: Float) -> (Float, Float) {
+        switch gesture {
+        case .swipeLeft:
             return (Synthetic.baseX + offsetX - Synthetic.swipeTravel * progress, Synthetic.baseY + offsetY)
-        case 1:
+        case .swipeRight:
             return (Synthetic.baseX + offsetX + Synthetic.swipeTravel * progress, Synthetic.baseY + offsetY)
-        case 2:
+        case .swipeUp:
             return (Synthetic.baseX + offsetX, Synthetic.baseY + offsetY + Synthetic.swipeTravel * progress)
-        case 3:
+        case .swipeDown:
             return (Synthetic.baseX + offsetX, Synthetic.baseY + offsetY - Synthetic.swipeTravel * progress)
-        case 4:
+        case .pinchIn:
             let scale = 1 - Synthetic.pinchShrink * progress
             return (Synthetic.baseX + offsetX * scale, Synthetic.baseY + offsetY * scale)
-        default:
+        case .pinchOut:
             let scale = 1 + Synthetic.pinchExpand * progress
             return (Synthetic.baseX + offsetX * scale, Synthetic.baseY + offsetY * scale)
         }
     }
 
     private static func makeChaoticFrame(_ generator: inout SeededGenerator) -> TouchFrame {
-        let count: Int = generator.index(below: 16) == 0
+        let count: Int = generator.index(below: Limit.extremeFrameOdds) == 0
             ? Limit.extremeFingerCount
             : generator.index(below: Limit.maxSyntheticFingers + 1)
         let fingers = (0 ..< count).map { slot -> TouchFinger in
-            let state = Int32(generator.index(below: Int(Synthetic.liftingState) + 2))
+            let state = Int32(generator.index(below: Synthetic.stateUpperBound))
             let x = randomCoord(&generator)
             let y = randomCoord(&generator)
             return TouchFinger(id: Int32(slot), state: state, x: x, y: y)
         }
-        return TouchFrame(t: Double(generator.index(below: 1000)) * Synthetic.frameInterval, fingers: fingers)
+        return TouchFrame(t: Double(generator.index(below: Limit.timestampBuckets)) * Synthetic.frameInterval, fingers: fingers)
     }
 
     private static func randomCoord(_ generator: inout SeededGenerator) -> Float {
-        if generator.index(below: 10) == 0 {
+        if generator.index(below: Limit.specialCoordOdds) == 0 {
             return Synthetic.specialValues[generator.index(below: Synthetic.specialValues.count)]
         }
-        return Float(generator.index(below: 1000)) / 1000.0
+        return Float(generator.index(below: Limit.coordResolution)) / Float(Limit.coordResolution)
     }
 }

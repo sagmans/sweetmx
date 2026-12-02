@@ -1,6 +1,6 @@
 @testable import SweetMX
 import WMCore
-import WMPlatform
+@testable import WMPlatform
 import XCTest
 
 /// The performance regression gate: measures every hot path the user waits on and every resource the

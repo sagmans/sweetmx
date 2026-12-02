@@ -94,7 +94,7 @@ enum ConfigCheck {
 
     private static func verifyBindingInvariants(_ bindings: BindingTable) -> String? {
         var seenChords: Set<KeyChord> = []
-        for binding in bindings.entries {
+        for binding in bindings.keyEntries {
             guard knownKeys.contains(binding.chord.key) else { return "binding key not in fixed allowlist" }
             guard !reservedChords.contains(binding.chord) else { return "binding collided with reserved shortcut" }
             guard seenChords.insert(binding.chord).inserted else { return "duplicate chord survived validation" }
