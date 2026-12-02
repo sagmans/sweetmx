@@ -189,6 +189,9 @@ final class TilingRun: @unchecked Sendable {
     /// Returns every window that was not given back, hidden or in view, so its first frame is kept
     /// until its app answers again.
     func end() -> [StrandedWindows.Entry] {
+        if let pending = phase.pendingDisplay {
+            configuration.display = pending
+        }
         phase = .stopped
         clearPendingNotifications()
         for watched in applications.values {

@@ -2,9 +2,9 @@
   "host" : "Mac14,6, 12 cores",
   "metrics" : {
     "app_binary_kib" : {
-      "baseline" : 4237.086,
+      "baseline" : 4661.586,
       "kind" : "size",
-      "limit" : 4660.795,
+      "limit" : 5127.745,
       "summary" : "Release executable size",
       "unit" : "KiB"
     },

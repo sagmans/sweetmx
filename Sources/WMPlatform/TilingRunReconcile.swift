@@ -173,7 +173,7 @@ extension TilingRun {
     /// frame on record, and any other window found parked at the hiding corner gets a place on the
     /// screen. `isInPlace` is false when the window may still sit at the hiding corner.
     private func firstFrame(of id: WindowID, now frame: Rect) -> (frame: Rect, isInPlace: Bool) {
-        if let recorded = StrandedWindows.adopt(id) {
+        if let recorded = StrandedWindows.adopt(id, clampTo: configuration.display) {
             return (recorded.original, !recorded.needsReveal)
         }
         guard configuration.display.hidingCorner.holds(frame, tolerance: AccessibleWindow.frameTolerance) else { return (frame, true) }

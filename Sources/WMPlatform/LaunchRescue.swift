@@ -107,7 +107,7 @@ enum LaunchRescue {
 
         let lookup = lookupAccessibleWindows(for: liveRecords)
         let unrestored = StrandedWindows.restore(lookup.entries, clampTo: display)
-        let stranded = StrandedWindows.recordWithoutPublishing(unrestored, display: display, retryOn: context.queue)
+        let stranded = StrandedWindows.recordWithoutPublishing(unrestored, retryOn: context.queue)
         CrashRescue.commitRescue(stranded: stranded, deferred: lookup.pendingRecords, clampTo: display)
         if !lookup.pendingRecords.isEmpty {
             startDeferredRetryIfNeeded(context: context)

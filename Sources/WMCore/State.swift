@@ -370,11 +370,6 @@ public struct WMState: Equatable, Sendable {
         fullScreenSlots[window] != nil
     }
 
-    /// The connected display currently showing `coord`, or nil when `coord` is hidden.
-    public func display(showing coord: Coord) -> DisplayID? {
-        topology.display(showing: coord)
-    }
-
     /// The active workspace coordinate of `displayID`, or nil if that display is not connected.
     public func workspaceCoord(for displayID: DisplayID) -> Coord? {
         topology.coord(for: displayID)

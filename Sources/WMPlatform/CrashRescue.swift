@@ -136,7 +136,7 @@ enum CrashRescue {
     static func commitRescue(
         stranded: [WindowRecord],
         deferred: [RescueSnapshot.WindowRecord],
-        clampTo display: Display?
+        clampTo display: Display
     ) {
         let signalEntries = makeSignalEntries(stranded, clampTo: display)
         entries.withLock { $0.stranded = signalEntries }

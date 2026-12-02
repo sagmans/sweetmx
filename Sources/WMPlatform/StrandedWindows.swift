@@ -36,35 +36,31 @@ enum StrandedWindows {
         var entries: [WindowID: Entry] = [:]
         /// True while a later try is scheduled, so two stops do not start two series.
         var isRetrying = false
-        /// Latest known display topology so retries clamp frames if a monitor disconnected.
-        var display: Display?
     }
 
     private static let store = Mutex(Store())
 
-    /// Updates the display geometry used to clamp restored frames when a monitor disconnects.
-    /// Avoids publishing when no stranded entries exist so an empty store never overwrites disk.
+    /// Refreshes crash-rescue clamping when connected displays change while stranded entries exist.
     static func updateDisplay(_ display: Display) {
-        let hasEntries = store.withLock { store -> Bool in
-            store.display = display
-            return !store.entries.isEmpty
+        let records: [CrashRescue.WindowRecord]? = store.withLock { store in
+            store.entries.isEmpty ? nil : hiddenRecords(in: store)
         }
-        if hasEntries {
-            publish()
+        if let records {
+            CrashRescue.remember(records, slot: .stranded, clampTo: display)
         }
     }
 
     /// Two-pass restore shared by `TilingRun.end()`, `retry()`, and startup crash rescue: reveal
     /// every hidden window before resizing any window, so a slow resize cannot trap a hidden window
-    /// at the corner. Each app that stalls is skipped for the rest of the pass. When `display` is
-    /// provided, frames from disconnected monitors are clamped onto a currently visible display.
-    static func restore(_ entries: [Entry], clampTo display: Display? = nil) -> [Entry] {
+    /// at the corner. Each app that stalls is skipped for the rest of the pass, and frames from
+    /// disconnected monitors are clamped onto a currently visible display.
+    static func restore(_ entries: [Entry], clampTo display: Display) -> [Entry] {
         var silent: Set<pid_t> = []
         var remaining: [Entry] = []
         var toResize: [Entry] = []
 
         for var entry in entries {
-            let target = display?.clampToVisible(entry.original) ?? entry.original
+            let target = display.clampToVisible(entry.original)
             guard entry.needsReveal else {
                 toResize.append(entry)
                 continue
@@ -91,7 +87,7 @@ enum StrandedWindows {
         }
 
         for entry in toResize {
-            let target = display?.clampToVisible(entry.original) ?? entry.original
+            let target = display.clampToVisible(entry.original)
             guard !silent.contains(entry.processID) else {
                 remaining.append(entry)
                 continue
@@ -116,35 +112,22 @@ enum StrandedWindows {
         return remaining
     }
 
-    /// Records the windows a run left behind and starts to try them again on `queue`.
-    static func add(_ entries: [Entry], display: Display? = nil, retryOn queue: DispatchQueue) {
+    /// Records the windows a run left behind, publishes hidden stranded windows to crash rescue,
+    /// and starts trying them again on `queue`.
+    static func add(_ entries: [Entry], display: Display, retryOn queue: DispatchQueue) {
         guard !entries.isEmpty else { return }
-        let starts = store.withLock { store in
-            if let display {
-                store.display = display
-            }
-            for entry in entries {
-                store.entries[entry.window.id] = entry
-            }
-            defer { store.isRetrying = true }
-            return !store.isRetrying
-        }
-        publish()
-        if starts {
-            retryLater(on: queue, attempt: 1)
-        }
+        let records = recordWithoutPublishing(entries, retryOn: queue)
+        CrashRescue.remember(records, slot: .stranded, clampTo: display)
     }
 
-    /// Updates `store.display`, inserts any `unrestored` entries, schedules retries if needed, and
-    /// returns the current hidden stranded records in one lock acquisition without publishing to
-    /// `CrashRescue`, so `LaunchRescue` can commit stranded and deferred records in one disk sync.
+    /// Inserts any `entries`, schedules retries if needed, and returns the current hidden stranded
+    /// records in one lock acquisition without publishing to `CrashRescue`, so `LaunchRescue` can
+    /// commit stranded and deferred records in a single atomic disk sync.
     static func recordWithoutPublishing(
         _ entries: [Entry],
-        display: Display,
         retryOn queue: DispatchQueue
     ) -> [CrashRescue.WindowRecord] {
         let outcome = store.withLock { store -> (starts: Bool, records: [CrashRescue.WindowRecord]) in
-            store.display = display
             var starts = false
             if !entries.isEmpty {
                 for entry in entries {
@@ -163,10 +146,14 @@ enum StrandedWindows {
 
     /// A run found the window and gives it back itself from now on. Returns the frame on record
     /// and whether the window may still sit at the hiding corner.
-    static func adopt(_ id: WindowID) -> (original: Rect, needsReveal: Bool)? {
-        if let entry = store.withLock({ $0.entries.removeValue(forKey: id) }) {
-            publish()
-            return (entry.original, entry.needsReveal)
+    static func adopt(_ id: WindowID, clampTo display: Display) -> (original: Rect, needsReveal: Bool)? {
+        let removed: (entry: Entry, records: [CrashRescue.WindowRecord])? = store.withLock { store in
+            guard let entry = store.entries.removeValue(forKey: id) else { return nil }
+            return (entry, hiddenRecords(in: store))
+        }
+        if let removed {
+            CrashRescue.remember(removed.records, slot: .stranded, clampTo: display)
+            return (removed.entry.original, removed.entry.needsReveal)
         }
         if let deferredOriginal = CrashRescue.adoptDeferred(id) {
             return (deferredOriginal, true)
@@ -174,49 +161,53 @@ enum StrandedWindows {
         return nil
     }
 
-    /// Asks each window once to go back. A window that moved, or that closed, leaves the list.
-    /// Each message has the time limit of every message to an app. Returns how many are left.
+    /// Asks each window once to go back against live `display` geometry. A window that moved, or
+    /// that closed, leaves the list. Returns how many are left.
     @discardableResult
-    static func retry(clampTo display: Display? = nil) -> Int {
-        let snapshot = store.withLock { store -> (entries: [WindowID: Entry], display: Display?) in
-            if let display {
-                store.display = display
-            }
-            return (store.entries, store.display)
-        }
-        guard !snapshot.entries.isEmpty else { return 0 }
-        let sorted = snapshot.entries.sorted { $0.key < $1.key }.map(\.value)
-        let kept = Dictionary(uniqueKeysWithValues: restore(sorted, clampTo: snapshot.display).map { ($0.window.id, $0) })
-        let left = store.withLock { store in
-            for id in snapshot.entries.keys {
+    static func retry(clampTo display: Display) -> Int {
+        let snapshot = store.withLock(\.entries)
+        guard !snapshot.isEmpty else { return 0 }
+        let sorted = snapshot.sorted { $0.key < $1.key }.map(\.value)
+        let kept = Dictionary(uniqueKeysWithValues: restore(sorted, clampTo: display).map { ($0.window.id, $0) })
+        let updated = store.withLock { store -> (count: Int, records: [CrashRescue.WindowRecord]) in
+            for id in snapshot.keys {
                 store.entries[id] = kept[id]
             }
-            return store.entries.count
+            return (store.entries.count, hiddenRecords(in: store))
         }
-        publish()
-        return left
+        CrashRescue.remember(updated.records, slot: .stranded, clampTo: display)
+        return updated.count
     }
 
+    /// Queries live `Display.current()` asynchronously on `main` before each retry tick so
+    /// stranded windows never clamp against a disconnected monitor while tiling is off.
     private static func retryLater(on queue: DispatchQueue, attempt: Int) {
         queue.asyncAfter(deadline: .now() + Retry.delay) {
-            guard retry() > 0, attempt < Retry.limit else {
-                store.withLock { $0.isRetrying = false }
-                return
+            let hasEntries = store.withLock { store -> Bool in
+                guard !store.entries.isEmpty else {
+                    store.isRetrying = false
+                    return false
+                }
+                return true
             }
-            retryLater(on: queue, attempt: attempt + 1)
+            guard hasEntries else { return }
+            DispatchQueue.main.async {
+                let freshDisplay = MainActor.assumeIsolated { Display.current() }
+                queue.async {
+                    let remaining = freshDisplay.map { retry(clampTo: $0) } ?? store.withLock(\.entries.count)
+                    guard remaining > 0, attempt < Retry.limit else {
+                        store.withLock { $0.isRetrying = false }
+                        return
+                    }
+                    retryLater(on: queue, attempt: attempt + 1)
+                }
+            }
         }
     }
 
     /// A fault in SweetMX must also bring back stranded windows that are still hidden at a corner.
     /// In-view stranded windows stay out of this list so a hung app cannot exhaust the crash alarm
     /// before hidden windows are rescued.
-    private static func publish() {
-        let snapshot = store.withLock { store in
-            (records: hiddenRecords(in: store), display: store.display)
-        }
-        CrashRescue.remember(snapshot.records, slot: .stranded, clampTo: snapshot.display)
-    }
-
     private static func hiddenRecords(in store: Store) -> [CrashRescue.WindowRecord] {
         store.entries.values.filter(\.needsReveal).map {
             CrashRescue.WindowRecord(window: $0.window, processID: $0.processID, original: $0.original)

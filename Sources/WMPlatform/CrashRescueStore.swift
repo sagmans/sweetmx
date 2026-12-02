@@ -87,6 +87,9 @@ enum CrashRescueStore {
         case unsafe
     }
 
+    /// Cached immutable boot session UUID (`kern.bootsessionuuid`) read once per process.
+    private static let cachedBootSessionID: String? = readBootSessionID()
+
     /// Writes `records` atomically to `url` with `0700`/`0600` permissions, or deletes `url` when
     /// `records` is empty. Returns true on success.
     @discardableResult
@@ -149,7 +152,7 @@ enum CrashRescueStore {
               snapshot.windows.allSatisfy(\.isValid),
               snapshot.bootSessionID.map(isValidBootSessionID) ?? true
         else { return .corrupt }
-        if let saved = snapshot.bootSessionID, let current = currentBootSessionID(), saved != current {
+        if let current = cachedBootSessionID, snapshot.bootSessionID != current {
             return .preReboot
         }
         return .valid(snapshot.windows)
@@ -172,7 +175,7 @@ enum CrashRescueStore {
     private static func encode(_ records: [RescueSnapshot.WindowRecord]) -> Data? {
         let snapshot = RescueSnapshot(
             version: RescueSnapshot.currentVersion,
-            bootSessionID: currentBootSessionID(),
+            bootSessionID: cachedBootSessionID,
             windows: records
         )
         let encoder = JSONEncoder()
@@ -181,7 +184,7 @@ enum CrashRescueStore {
     }
 
     /// Immutable per-boot UUID from XNU `kern.bootsessionuuid`, constant across NTP/RTC steps.
-    private static func currentBootSessionID() -> String? {
+    private static func readBootSessionID() -> String? {
         var size = 0
         guard sysctlbyname(Limit.bootSessionSysctlName, nil, &size, nil, 0) == 0,
               size > 1,
