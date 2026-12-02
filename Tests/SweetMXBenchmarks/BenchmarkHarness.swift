@@ -167,6 +167,9 @@ enum PerformanceGate {
     /// One step of the window manager model must cost far less than moving one real window, so
     /// the model is never what the user waits for. The budget is fixed by the window manager plan.
     static let windowManagerStep = (name: "wm_reduce_layout_ms", limitMilliseconds: 1.0)
+    /// End-to-end gesture recognition, binding lookup, and command dispatch before window moves.
+    /// The window manager plan sets a 50 ms budget from finger lift to command dispatch.
+    static let windowManagerGestureDispatch = (name: "wm_gesture_dispatch_ms", limitMilliseconds: 50.0)
     /// The slowest move and resize of one window that the window speed spike measured on the
     /// reference Mac, and the room the window manager plan gives a whole command on top of it.
     private static let slowestWindowFrameMilliseconds = 5.19
@@ -190,7 +193,7 @@ enum PerformanceGate {
     /// without them is still complete; see `PerformanceGateTests.measureWindowTiling`.
     static let liveMetricNames = Set(windowTilingCounts.map { windowTiling(count: $0).name } + [workspaceSwitch.name])
     /// Metrics whose limit is a design budget, not a factor of what one recording measured.
-    private static let fixedTimeBudgets = [appIndexScan, windowManagerStep, workspaceSwitch] + windowTilingCounts.map(windowTiling)
+    private static let fixedTimeBudgets = [appIndexScan, windowManagerStep, windowManagerGestureDispatch, workspaceSwitch] + windowTilingCounts.map(windowTiling)
 
     /// Wall time on a shared desktop varies by tens of percent run to run; 1.5x stays clear of that
     /// noise while still catching an accidental quadratic path or a lost cache.

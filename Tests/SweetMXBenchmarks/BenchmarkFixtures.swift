@@ -304,4 +304,48 @@ extension BenchmarkFixtures {
         .command(.gridMove(.right)),
         .command(.sendToWorkspace(otherCell)),
     ]
+
+    /// Representative 4-finger swipe and 5-finger pinch streams (ending in all fingers lifted)
+    /// used to time gesture recognition through binding lookup and command queue dispatch.
+    static let gestureStreams: [[TouchFrame]] = [
+        makeFourFingerSwipeFrames(),
+        makeFiveFingerPinchFrames(),
+    ]
+
+    private static let gestureFrameCount = 24
+    private static let gestureFrameInterval = 0.008
+    private static let gestureTouchingState: Int32 = 4
+
+    private static func makeFourFingerSwipeFrames() -> [TouchFrame] {
+        let rest: [(Float, Float)] = [(0.30, 0.50), (0.43, 0.60), (0.56, 0.60), (0.70, 0.50)]
+        var frames = (0 ..< gestureFrameCount).map { step -> TouchFrame in
+            let progress = Float(step) / Float(gestureFrameCount - 1)
+            let fingers = rest.enumerated().map { idx, point in
+                TouchFinger(id: Int32(idx + 1), state: gestureTouchingState, x: point.0 - 0.25 * progress, y: point.1)
+            }
+            return TouchFrame(t: Double(step) * gestureFrameInterval, fingers: fingers)
+        }
+        frames.append(TouchFrame(t: Double(gestureFrameCount) * gestureFrameInterval, fingers: []))
+        return frames
+    }
+
+    private static func makeFiveFingerPinchFrames() -> [TouchFrame] {
+        let rest: [(Float, Float)] = [(0.22, 0.36), (0.35, 0.58), (0.48, 0.64), (0.60, 0.61), (0.72, 0.52)]
+        let centerX = rest.map(\.0).reduce(0, +) / Float(rest.count)
+        let centerY = rest.map(\.1).reduce(0, +) / Float(rest.count)
+        var frames = (0 ..< gestureFrameCount).map { step -> TouchFrame in
+            let scale: Float = 1.0 + 0.65 * (Float(step) / Float(gestureFrameCount - 1))
+            let fingers = rest.enumerated().map { idx, point in
+                TouchFinger(
+                    id: Int32(idx + 1),
+                    state: gestureTouchingState,
+                    x: centerX + (point.0 - centerX) * scale,
+                    y: centerY + (point.1 - centerY) * scale
+                )
+            }
+            return TouchFrame(t: Double(step) * gestureFrameInterval, fingers: fingers)
+        }
+        frames.append(TouchFrame(t: Double(gestureFrameCount) * gestureFrameInterval, fingers: []))
+        return frames
+    }
 }

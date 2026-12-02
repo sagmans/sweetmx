@@ -95,6 +95,7 @@ final class PerformanceGateTests: XCTestCase {
         measureIdleCost()
         try measureBinarySize()
         measureWindowManagerModel()
+        try measureGestureDispatch()
 
         let environment = ProcessInfo.processInfo.environment
         let timesWindows = environment[Environment.windows] == Environment.on
@@ -302,6 +303,46 @@ final class PerformanceGateTests: XCTestCase {
             "Slowest of \(BenchmarkFixtures.windowManagerInputs.count) inputs: reduce plus layout, \(BenchmarkFixtures.windowManagerWindowCount) windows")
     }
 
+    /// Times touch frame recognition through `TouchMonitor`, binding lookup in `BindingTable`, and
+    /// cross-queue command dispatch, gating well under the 50 ms finger-lift-to-command budget.
+    private func measureGestureDispatch() throws {
+        let bindings = try WMConfig.defaults().bindings
+        let touchQueue = DispatchQueue(label: "com.sagmans.sweetmx.benchmark.touch-source", qos: .userInteractive)
+        let commandQueue = DispatchQueue(label: "com.sagmans.sweetmx.benchmark.gesture-dispatch", qos: .userInteractive)
+        let monitor = TouchMonitor(spec: .system, logSubsystem: Self.windowLogSubsystem)
+        monitor.enableSyntheticDelivery()
+        defer { monitor.stop() }
+
+        let slowest = BenchmarkFixtures.gestureStreams.map { stream in
+            Probe.medianMilliseconds(
+                prepare: { touchQueue.sync { monitor.resetRecognizer() } },
+                {
+                    let delivered = DispatchSemaphore(value: 0)
+                    monitor.onGesture = { gesture, _ in
+                        guard bindings.action(for: gesture) != nil else { return }
+                        commandQueue.async {
+                            delivered.signal()
+                        }
+                    }
+                    touchQueue.async {
+                        for frame in stream {
+                            monitor.processFrame(frame)
+                        }
+                    }
+                    XCTAssertEqual(delivered.wait(timeout: .now() + Self.gestureDispatchTimeout), .success, "Gesture stream must dispatch a bound command")
+                }
+            )
+        }.max() ?? .infinity
+
+        add(
+            PerformanceGate.windowManagerGestureDispatch.name,
+            .time,
+            "ms",
+            slowest,
+            "Worst of 4-finger swipe and 5-finger pinch: recognize, bind lookup, and queue dispatch"
+        )
+    }
+
     /// The time from a command to the last real window in its frame, through the same engine the
     /// app runs. The windows belong to a helper process, so no window of the user is moved.
     ///
@@ -417,6 +458,7 @@ final class PerformanceGateTests: XCTestCase {
     /// The helper's own log lines group with the app's.
     private static let windowLogSubsystem = "com.sagmans.sweetmx.benchmark"
     private static let windowRestoreLimit: DispatchTimeInterval = .seconds(5)
+    private static let gestureDispatchTimeout: DispatchTimeInterval = .seconds(1)
 
     private func add(_ name: String, _ kind: MetricKind, _ unit: String, _ value: Double, _ summary: String) {
         measurements.append(Measurement(name: name, kind: kind, unit: unit, value: value, summary: summary))

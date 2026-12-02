@@ -40,6 +40,7 @@ Fixture apps are written to a temporary folder and removed after the run.
 | `idle_cpu_ms_per_s`                 | ms/s | Process CPU per second while idle                                                 |
 | `app_binary_kib`                    | KiB  | Size of the release executable                                                    |
 | `wm_reduce_layout_ms`               | ms   | One window manager step with 100 windows: `reduce`, then `layout`                 |
+| `wm_gesture_dispatch_ms`            | ms   | 4-finger swipe or 5-finger pinch: recognize, bind lookup, and queue dispatch      |
 | `wm_tile_3_windows_ms`              | ms   | A command to the last real frame, 3 windows (`make benchmark-windows`)            |
 | `wm_tile_10_windows_ms`             | ms   | The same with 10 windows                                                          |
 | `wm_workspace_switch_10_windows_ms` | ms   | Workspace switch hiding 10 and showing 10 real windows (`make benchmark-windows`) |
@@ -66,6 +67,11 @@ scan's queued cache writes to finish before sampling the heap.
 The window manager step has a fixed 1 ms budget in the same way. Its value is
 the slowest of ten inputs, so one slow kind of input cannot hide behind the
 others. No real window is involved.
+
+Trackpad gesture dispatch (`wm_gesture_dispatch_ms`) has a fixed 50 ms budget
+matching the window manager plan's finger-lift-to-command limit. It feeds
+representative 4-finger swipe and 5-finger pinch streams through `TouchMonitor`
+and `BindingTable` onto a background dispatch queue, taking the slower median.
 
 The three live window metrics (`wm_tile_3_windows_ms`, `wm_tile_10_windows_ms`,
 and `wm_workspace_switch_10_windows_ms`) move real windows, so they need an

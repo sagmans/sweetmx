@@ -99,6 +99,13 @@
       "summary" : "Index cache, history load and first app rows, as at launch",
       "unit" : "ms"
     },
+    "wm_gesture_dispatch_ms" : {
+      "baseline" : 0.021,
+      "kind" : "time",
+      "limit" : 50,
+      "summary" : "Worst of 4-finger swipe and 5-finger pinch: recognize, bind lookup, and queue dispatch",
+      "unit" : "ms"
+    },
     "wm_reduce_layout_ms" : {
       "baseline" : 0.071,
       "kind" : "time",
@@ -128,5 +135,5 @@
       "unit" : "ms"
     }
   },
-  "recordedAt" : "2026-12-02T10:34:30Z"
+  "recordedAt" : "2026-12-02T20:03:46Z"
 }
