@@ -1,0 +1,5 @@
+# Duplicate gesture binding must name both lines (line 3 and line 5).
+[bindings]
+"swipe-left-4" = "grid right"
+"pinch-out-4" = "zoom in"
+"swipe-left-4" = "grid left"

@@ -1,0 +1,1 @@
+wm-sim: Tests/WMScenarios/config/invalid/duplicate-gesture-alias.toml:4: duplicate gesture binding 'swipe-left-4' (first bound on line 3)

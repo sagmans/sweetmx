@@ -98,3 +98,9 @@ bind Opt+Y -> goto 14 1
 bind Opt+Shift+Y -> send 14 1
 bind Opt+Z -> goto 15 1
 bind Opt+Shift+Z -> send 15 1
+bind swipe-left-4 -> grid right
+bind swipe-right-4 -> grid left
+bind swipe-up-4 -> grid down
+bind swipe-down-4 -> grid up
+bind pinch-out-4 -> zoom in
+bind pinch-in-4 -> zoom out

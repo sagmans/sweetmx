@@ -15,6 +15,7 @@ enum ConfigCheck {
     }
 
     private static let knownKeys = Set(KeyNames.all)
+    private static let knownGestures = Set(TrackpadGesture.allCases)
     private static let reservedChords = Set(ReservedShortcut.defaults.map(\.chord))
 
     static func stepCount(_ text: String) -> Int? {
@@ -101,6 +102,11 @@ enum ConfigCheck {
                 return "non-function key bound without primary modifier"
             }
         }
+        var seenGestures: Set<TrackpadGesture> = []
+        for binding in bindings.gestureEntries {
+            guard knownGestures.contains(binding.gesture) else { return "binding gesture not in fixed allowlist" }
+            guard seenGestures.insert(binding.gesture).inserted else { return "duplicate gesture survived validation" }
+        }
         return nil
     }
 
@@ -138,6 +144,8 @@ enum ConfigCheck {
         "ctrl+opt+h", "opt+ctrl+h", "cmd+space", "opt+space", "ctrl+opt+=", "ctrl+opt+-", "ctrl+opt+\\\\",
         "ctrl+opt+return", "ctrl+opt+]", "ctrl+opt+[", "ctrl+opt+shift+]", "ctrl+opt+shift+[",
         "cmd+1", "cmd+opt+1", "cmd+opt+0", "opt+w", "f13", "a", "shift+a", "ctrl+ctrl+h", "ctrl+opt+nope", "ctrl+opt+0x31",
+        "swipe-left-4", "Swipe Right 4", "swipe-up-4", "swipe-down-4", "pinch-in-4", "pinch-out-4",
+        "swipe-left-3", "swipe-diagonal-4", "pinch-twist-4", "ctrl+swipe-left-4",
         "inner", "outer", "W", "1", "bad name", "", "ctrl+opt+I",
         "app_id", "float", "workspace", "exec",
     ]

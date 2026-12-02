@@ -41,20 +41,27 @@ readonly INVALID_DIR="$SCENARIO_DIR/invalid"
 readonly CONFIG_DIR="$SCENARIO_DIR/config"
 readonly INVALID_CONFIG_DIR="$CONFIG_DIR/invalid"
 readonly CONFIG_DEFAULTS_EXPECTED="$CONFIG_DIR/defaults.golden"
+readonly GESTURE_DIR="$SCENARIO_DIR/gestures"
+readonly INVALID_GESTURE_DIR="$GESTURE_DIR/invalid"
 readonly EXAMPLE_CONFIG=Resources/window-manager.example.toml
 readonly SCENARIO_SUFFIX=.scn
 readonly CONFIG_SUFFIX=.toml
+readonly GESTURE_SUFFIX=.jsonl
 readonly EXPECTED_SUFFIX=.expected
 # The scenarios that the window manager plan names as proof of the model. The
 # run fails when one is missing, so deleting a file cannot make it pass.
 readonly REQUIRED_SCENARIOS=(three-way-split zoom-in zoom-create deep-zoom grid-walk destroy-zoomed zoom-out-at-root workspace-switch workspace-send focus-follow zoom-multi-workspace multi-display display-focus-move display-fullscreen native-fullscreen)
-# Config error cases required by the window manager plan (P3/P6) and parser hardening.
-readonly REQUIRED_INVALID_CONFIGS=(unknown-command bad-display-target duplicate-key duplicate-key-alias conflict-app-search conflict-clipboard unknown-key raw-keycode int-min-coord trailing-text control-escape custom-workspaces-no-bindings rule-unknown-workspace rule-duplicate-app rule-conflict-float-workspace rule-missing-action rule-invalid-app-id rule-unknown-key rule-missing-app-id rule-table-not-array array-table-non-rule)
+# Config error cases required by the window manager plan (P3/P5/P6) and parser hardening.
+readonly REQUIRED_INVALID_CONFIGS=(unknown-command bad-display-target duplicate-key duplicate-key-alias conflict-app-search conflict-clipboard unknown-key raw-keycode int-min-coord trailing-text control-escape custom-workspaces-no-bindings rule-unknown-workspace rule-duplicate-app rule-conflict-float-workspace rule-missing-action rule-invalid-app-id rule-unknown-key rule-missing-app-id rule-table-not-array array-table-non-rule unknown-gesture duplicate-gesture duplicate-gesture-alias gesture-with-modifier)
+# Real S1 MacBook trackpad recordings (01-20) plus negative/behavioral streams (21-28).
+readonly REQUIRED_GESTURES=(01-swipe-left-4 02-swipe-left-4 03-swipe-left-4 04-swipe-left-4 05-swipe-right-4 06-swipe-right-4 07-swipe-right-4 08-swipe-right-4 09-swipe-up-4 10-swipe-up-4 11-swipe-up-4 12-swipe-up-4 13-swipe-down-4 14-swipe-down-4 15-swipe-down-4 16-swipe-down-4 17-pinch-in-4 18-pinch-in-4 19-pinch-out-4 20-pinch-out-4 21-two-finger-scroll 22-two-finger-pinch 23-three-finger-drag 24-five-finger-slide 25-four-finger-pinch-in 26-four-finger-pinch-out 27-one-gesture-per-placement 28-two-placements)
 # Random inputs in the property runs, and the lines clean runs print.
 readonly FUZZ_STEPS=100000
 readonly FUZZ_LINE="^fuzz ok: steps=${FUZZ_STEPS} seed=[0-9]+ rules=[1-9][0-9]* .*\$"
 readonly CONFIG_FUZZ_STEPS=10000
 readonly CONFIG_FUZZ_LINE="^config fuzz ok: steps=${CONFIG_FUZZ_STEPS} seed=[0-9]+ accepted=[1-9][0-9]* rejected=[1-9][0-9]*\$"
+readonly GESTURE_FUZZ_STEPS=10000
+readonly GESTURE_FUZZ_LINE="^gesture fuzz ok: steps=${GESTURE_FUZZ_STEPS} seed=[0-9]+ gestures=[1-9][0-9]* resets=[1-9][0-9]*\$"
 
 if ! command -v timeout >/dev/null 2>&1; then
 	printf '❌ wm-scenarios: timeout is not installed\n' >&2
@@ -186,9 +193,11 @@ scenario "$SIMULATOR rejects an unknown flag" "$RUN_SECONDS" "$EXIT_USAGE" "$EMP
 scenario "$SIMULATOR rejects an extra argument" "$RUN_SECONDS" "$EXIT_USAGE" "$EMPTY" "$USAGE_LINE" "$SIMULATOR" --version extra
 scenario "$SIMULATOR rejects a missing scenario file" "$RUN_SECONDS" "$EXIT_NO_INPUT" "$EMPTY" "${SIMULATOR}: .*: cannot read the file" "$SIMULATOR" "$SCENARIO_DIR/no-such-file$SCENARIO_SUFFIX"
 scenario "$SIMULATOR rejects a missing config file" "$RUN_SECONDS" "$EXIT_NO_INPUT" "$EMPTY" "${SIMULATOR}: .*: cannot read the file" "$SIMULATOR" --check-config "$CONFIG_DIR/no-such-file$CONFIG_SUFFIX"
+scenario "$SIMULATOR rejects a missing gesture file" "$RUN_SECONDS" "$EXIT_NO_INPUT" "$EMPTY" "${SIMULATOR}: .*: cannot read the file" "$SIMULATOR" --replay-gesture "$GESTURE_DIR/no-such-file$GESTURE_SUFFIX"
 scenario "$SIMULATOR rejects a property run of no steps" "$RUN_SECONDS" "$EXIT_USAGE" "$EMPTY" "$USAGE_LINE" "$SIMULATOR" --fuzz 0
 scenario "$SIMULATOR rejects a seed that is not a number" "$RUN_SECONDS" "$EXIT_USAGE" "$EMPTY" "$USAGE_LINE" "$SIMULATOR" --fuzz 10 --seed x
 scenario "$SIMULATOR rejects a config fuzz run of no steps" "$RUN_SECONDS" "$EXIT_USAGE" "$EMPTY" "$USAGE_LINE" "$SIMULATOR" --fuzz-config 0
+scenario "$SIMULATOR rejects a gesture fuzz run of no steps" "$RUN_SECONDS" "$EXIT_USAGE" "$EMPTY" "$USAGE_LINE" "$SIMULATOR" --fuzz-gesture 0
 
 for name in "${REQUIRED_SCENARIOS[@]}"; do
 	[[ -f "$SCENARIO_DIR/$name$SCENARIO_SUFFIX" ]] || fail "required scenario $name is missing"
@@ -206,6 +215,15 @@ scenario_exact "$EXAMPLE_CONFIG matches defaults.golden" "$EXIT_OK" stdout "$CON
 check_folder "$CONFIG_DIR" "$CONFIG_SUFFIX" "$EXIT_OK" stdout --check-config
 check_folder "$INVALID_CONFIG_DIR" "$CONFIG_SUFFIX" "$EXIT_DATA" stderr --check-config
 scenario "$SIMULATOR --fuzz-config $CONFIG_FUZZ_STEPS keeps every config rule" "$RUN_SECONDS" "$EXIT_OK" "$CONFIG_FUZZ_LINE" "$EMPTY" "$SIMULATOR" --fuzz-config "$CONFIG_FUZZ_STEPS"
+
+# Trackpad gesture replay scenarios: all 20 S1 hardware captures plus negative
+# 2-finger/3-finger/5-finger streams, latch checks, invalid JSONL, and fuzzing.
+for name in "${REQUIRED_GESTURES[@]}"; do
+	[[ -f "$GESTURE_DIR/$name$GESTURE_SUFFIX" ]] || fail "required gesture recording $name is missing"
+done
+check_folder "$GESTURE_DIR" "$GESTURE_SUFFIX" "$EXIT_OK" stdout --replay-gesture
+check_folder "$INVALID_GESTURE_DIR" "$GESTURE_SUFFIX" "$EXIT_DATA" stderr --replay-gesture
+scenario "$SIMULATOR --fuzz-gesture $GESTURE_FUZZ_STEPS keeps every gesture rule" "$RUN_SECONDS" "$EXIT_OK" "$GESTURE_FUZZ_LINE" "$EMPTY" "$SIMULATOR" --fuzz-gesture "$GESTURE_FUZZ_STEPS"
 
 # Random inputs with the rules of a sound state checked after each one. The
 # seed is fixed, so the run is the same on every machine and a failure can be

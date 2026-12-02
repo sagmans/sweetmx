@@ -18,20 +18,26 @@ private enum Invocation {
     static let versionFlag = "--version"
     static let fuzzFlag = "--fuzz"
     static let fuzzConfigFlag = "--fuzz-config"
+    static let fuzzGestureFlag = "--fuzz-gesture"
     static let checkConfigFlag = "--check-config"
     static let checkDefaultsFlag = "--check-defaults"
+    static let replayGestureFlag = "--replay-gesture"
     static let seedFlag = "--seed"
     /// A scenario file may not start with this, so a mistyped flag is never read as a file name.
     static let flagPrefix = "-"
     static let usage = "usage: \(toolName) \(versionFlag) | <scenario-file> | \(checkConfigFlag) <config-file> "
-        + "| \(checkDefaultsFlag) | \(fuzzFlag) <steps> [\(seedFlag) <number>] | \(fuzzConfigFlag) <steps> [\(seedFlag) <number>]"
+        + "| \(checkDefaultsFlag) | \(replayGestureFlag) <recording-file> "
+        + "| \(fuzzFlag) <steps> [\(seedFlag) <number>] | \(fuzzConfigFlag) <steps> [\(seedFlag) <number>] "
+        + "| \(fuzzGestureFlag) <steps> [\(seedFlag) <number>]"
 
     case version
     case scenario(path: String)
     case checkConfig(path: String)
     case checkDefaults
+    case replayGesture(path: String)
     case fuzz(steps: Int, seed: UInt64)
     case fuzzConfig(steps: Int, seed: UInt64)
+    case fuzzGesture(steps: Int, seed: UInt64)
 
     /// Anything but a known form is nil and fails with the usage text: a scenario check must never
     /// pass because the tool ignored an argument it did not understand.
@@ -43,10 +49,14 @@ private enum Invocation {
             .checkDefaults
         case checkConfigFlag where arguments.count == 2 && !arguments[1].isEmpty:
             .checkConfig(path: arguments[1])
+        case replayGestureFlag where arguments.count == 2 && !arguments[1].isEmpty:
+            .replayGesture(path: arguments[1])
         case fuzzFlag:
             parseFuzz(arguments, stepCount: Fuzzer.stepCount).map { .fuzz(steps: $0.steps, seed: $0.seed) }
         case fuzzConfigFlag:
             parseFuzz(arguments, stepCount: ConfigCheck.stepCount).map { .fuzzConfig(steps: $0.steps, seed: $0.seed) }
+        case fuzzGestureFlag:
+            parseFuzz(arguments, stepCount: GestureCheck.stepCount).map { .fuzzGesture(steps: $0.steps, seed: $0.seed) }
         case let path? where arguments.count == 1 && !path.hasPrefix(flagPrefix) && !path.isEmpty:
             .scenario(path: path)
         default:
@@ -72,8 +82,10 @@ private enum Invocation {
         case let .scenario(path): try ScenarioFile.run(path: path)
         case let .checkConfig(path): try ConfigCheck.checkFile(path: path)
         case .checkDefaults: try ConfigCheck.checkDefaults()
+        case let .replayGesture(path): try GestureCheck.replayFile(path: path)
         case let .fuzz(steps, seed): try Fuzzer.run(steps: steps, seed: seed)
         case let .fuzzConfig(steps, seed): try ConfigCheck.fuzz(steps: steps, seed: seed)
+        case let .fuzzGesture(steps, seed): try GestureCheck.fuzz(steps: steps, seed: seed)
         }
     }
 }

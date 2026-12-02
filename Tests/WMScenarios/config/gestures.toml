@@ -1,0 +1,12 @@
+# Custom config mixing keyboard chords, canonical gestures, space-separated
+# gesture aliases, and intentionally unbound gestures (pinches omitted).
+[workspaces]
+"1" = [0, 0]
+"2" = [1, 0]
+
+[bindings]
+"ctrl+opt+r" = "reload config"
+"swipe-left-4" = "grid left"
+"Swipe Right 4" = "grid right"
+"swipe up 4" = "grid up"
+"SWIPE-DOWN-4" = "grid down"

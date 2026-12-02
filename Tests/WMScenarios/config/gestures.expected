@@ -1,0 +1,8 @@
+gaps 0 0
+workspace 1 0,0
+workspace 2 1,0
+bind Ctrl+Opt+R -> reload config
+bind swipe-left-4 -> grid left
+bind swipe-right-4 -> grid right
+bind swipe-up-4 -> grid up
+bind swipe-down-4 -> grid down

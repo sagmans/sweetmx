@@ -1,0 +1,4 @@
+# Equivalent gesture spellings ("swipe-left-4" and "Swipe Left 4") must be rejected naming both lines.
+[bindings]
+"swipe-left-4" = "grid right"
+"Swipe Left 4" = "grid left"

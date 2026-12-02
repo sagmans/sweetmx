@@ -1,0 +1,3 @@
+# Gesture names outside the fixed allowlist must be rejected with line number.
+[bindings]
+"swipe-left-3" = "grid right"
