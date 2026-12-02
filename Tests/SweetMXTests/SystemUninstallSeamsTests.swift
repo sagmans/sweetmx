@@ -27,7 +27,13 @@ final class SystemUninstallSeamsTests: XCTestCase {
         static let largeFileBytes = 1_048_576
         static let underLimit = 100
         static let belowEntryCount = 3
-        static let unmappedCode = -50
+        static let unmappedCode = -42
+        static let invalidURLCode = -50
+        static let eventFailedCode = -10000
+        static let minTimeoutSeconds: TimeInterval = 1
+        static let defaultFinderTimeoutSeconds: TimeInterval = 120
+        static let maxTimeoutSeconds: TimeInterval = 3600
+        static let shortProbeTimeout: Duration = .seconds(5)
     }
 
     private var root: URL!
@@ -76,6 +82,10 @@ final class SystemUninstallSeamsTests: XCTestCase {
         try FileManager.default.removeItem(at: swapped)
         try FileManager.default.createSymbolicLink(at: swapped, withDestinationURL: target)
         XCTAssertTrue(fileSystem.isSymbolicLink(at: swapped))
+
+        // Non-file URLs must never be reinterpreted against the local filesystem (e.g. `/var`).
+        let remoteURL = try XCTUnwrap(URL(string: "https://example.com/var"))
+        XCTAssertFalse(fileSystem.isSymbolicLink(at: remoteURL))
     }
 
     func testResolvingSymlinksFollowsTheLink() throws {
@@ -145,26 +155,40 @@ final class SystemUninstallSeamsTests: XCTestCase {
         XCTAssertNotNil(fileSystem.allocatedSize(at: tree, limit: 2))
     }
 
-    func testFinderOutcomeMapping() async throws {
+    func testFinderOutcomeMapping() {
         XCTAssertEqual(SystemFinderTrash.outcome(forCode: 0), .moved)
         XCTAssertEqual(SystemFinderTrash.outcome(forCode: -1743), .consentRefused)
         XCTAssertEqual(SystemFinderTrash.outcome(forCode: -128), .cancelled)
         XCTAssertEqual(SystemFinderTrash.outcome(forCode: -1712), .timedOut)
         XCTAssertEqual(SystemFinderTrash.outcome(forCode: Fixture.unmappedCode), .failed(code: Fixture.unmappedCode))
-        XCTAssertEqual(SystemFinderTrash.outcome(forSendErrorCode: 0), .failed(code: -10000))
+        XCTAssertEqual(SystemFinderTrash.outcome(forSendErrorCode: 0), .failed(code: Fixture.eventFailedCode))
         XCTAssertEqual(SystemFinderTrash.outcome(forSendErrorCode: -1743), .consentRefused)
-        XCTAssertEqual(SystemFinderTrash.boundedTimeoutSeconds(for: .seconds(0)), 1)
-        XCTAssertEqual(SystemFinderTrash.boundedTimeoutSeconds(for: .seconds(-5)), 1)
-        XCTAssertEqual(SystemFinderTrash.boundedTimeoutSeconds(for: .seconds(120)), 120)
-        XCTAssertEqual(SystemFinderTrash.boundedTimeoutSeconds(for: .seconds(100_000)), 3600)
+    }
 
-        let nonFile = try XCTUnwrap(URL(string: "https://example.com/Sample.app"))
-        let remoteFile = try XCTUnwrap(URL(string: "file://remote-host/Applications/Sample.app"))
+    func testFinderTimeoutClamping() {
+        XCTAssertEqual(SystemFinderTrash.boundedTimeoutSeconds(for: .seconds(0)), Fixture.minTimeoutSeconds)
+        XCTAssertEqual(SystemFinderTrash.boundedTimeoutSeconds(for: .seconds(-5)), Fixture.minTimeoutSeconds)
+        XCTAssertEqual(
+            SystemFinderTrash.boundedTimeoutSeconds(for: .seconds(Int(Fixture.defaultFinderTimeoutSeconds))),
+            Fixture.defaultFinderTimeoutSeconds
+        )
+        XCTAssertEqual(SystemFinderTrash.boundedTimeoutSeconds(for: .seconds(100_000)), Fixture.maxTimeoutSeconds)
+    }
+
+    func testFinderRejectsInvalidURLs() async throws {
+        let invalidURLs = try [
+            XCTUnwrap(URL(string: "https://example.com/Sample.app")),
+            XCTUnwrap(URL(string: "file://remote-host/Applications/Sample.app")),
+            XCTUnwrap(URL(string: "file:///")),
+            XCTUnwrap(URL(string: "file:///Applications/../etc/passwd")),
+            XCTUnwrap(URL(string: "file:///Applications/Sample.app?query=1")),
+            XCTUnwrap(URL(string: "file:///Applications/Sample.app#frag")),
+        ]
         let finder = SystemFinderTrash()
-        let nonFileOutcome = await finder.moveToTrash(nonFile, timeout: .seconds(5))
-        let remoteOutcome = await finder.moveToTrash(remoteFile, timeout: .seconds(5))
-        XCTAssertEqual(nonFileOutcome, .failed(code: Fixture.unmappedCode))
-        XCTAssertEqual(remoteOutcome, .failed(code: Fixture.unmappedCode))
+        for url in invalidURLs {
+            let outcome = await finder.moveToTrash(url, timeout: Fixture.shortProbeTimeout)
+            XCTAssertEqual(outcome, .failed(code: Fixture.invalidURLCode), url.absoluteString)
+        }
     }
 
     func testAllocatedSizeOfARegularFileIsItsOwnSize() throws {

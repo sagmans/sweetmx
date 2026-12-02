@@ -101,7 +101,7 @@ public nonisolated protocol FileSystemProtocol: Sendable {
     func allocatedSize(at url: URL, limit: Int) -> Int64?
 }
 
-/// Extension to provide default implementations for overloaded methods
+/// Extension to provide default implementations and path-safety helpers shared across system and domain seams.
 public nonisolated extension FileSystemProtocol {
     func createDirectory(at url: URL, withIntermediateDirectories createIntermediates: Bool) throws {
         try createDirectory(at: url, withIntermediateDirectories: createIntermediates, attributes: nil)
@@ -109,5 +109,68 @@ public nonisolated extension FileSystemProtocol {
 
     func write(_ data: Data, to url: URL, options: Data.WritingOptions = []) throws {
         try data.write(to: url, options: options)
+    }
+
+    /// Walks `url` incrementally from `startingAtComponentCount` down to the leaf, reporting true if
+    /// any component is a symbolic link. Builds each component with `isDirectory: false` so Foundation
+    /// never issues extra `stat` calls or appends trailing slashes. When `allowingSealedRootLinks` is
+    /// true, the three sealed macOS root-volume links (`/var`, `/tmp`, `/etc`) are skipped strictly as
+    /// ancestors (never as a target), matching Foundation's canonicalization while refusing all links
+    /// beneath them.
+    func hasSymbolicLinkComponent(
+        at url: URL,
+        startingAtComponentCount startCount: Int? = nil,
+        allowingSealedRootLinks: Bool = false
+    ) -> Bool {
+        let parts = url.pathComponents
+        let firstCount = max(
+            startCount ?? FileSystemPathConstants.firstNonRootComponentCount,
+            FileSystemPathConstants.firstNonRootComponentCount
+        )
+        guard parts.count >= firstCount else { return isSymbolicLink(at: url) }
+
+        var current = URL(fileURLWithPath: FileSystemPathConstants.rootPath, isDirectory: true)
+        for index in 1 ..< parts.count {
+            current = current.appendingPathComponent(parts[index], isDirectory: false)
+            let count = index + 1
+            guard count >= firstCount else { continue }
+            if allowingSealedRootLinks,
+               count == FileSystemPathConstants.firstNonRootComponentCount,
+               count < parts.count,
+               FileSystemPathConstants.sealedSystemRootLinks.contains(current.path.lowercased())
+            {
+                continue
+            }
+            if isSymbolicLink(at: current) {
+                return true
+            }
+        }
+        return false
+    }
+
+    /// True when resolving symbolic links keeps `url` at the same standardized path (allowing APFS
+    /// case and canonical Unicode normalization while rejecting redirection elsewhere).
+    func resolvesInPlace(_ url: URL) -> Bool {
+        let resolvedPath = resolvingSymlinks(url).standardizedFileURL.path
+        return resolvedPath.compare(url.path, options: [.caseInsensitive]) == .orderedSame
+    }
+}
+
+private nonisolated enum FileSystemPathConstants {
+    static let rootPath = "/"
+    static let localHostName = "localhost"
+    /// `pathComponents` starts with `"/"` at index 0, so count 2 is the first folder under `/`.
+    static let firstNonRootComponentCount = 2
+    /// Sealed root-volume links (`/var`, `/tmp`, `/etc`) preserved by Foundation's `standardizedFileURL`.
+    static let sealedSystemRootLinks: Set<String> = ["/var", "/tmp", "/etc"]
+}
+
+/// Shared URL boundary checks so domain and system layers validate local file URLs identically.
+public nonisolated extension URL {
+    /// True only for an absolute `file://` URL pointing at the local host (empty host or `localhost`).
+    var isLocalAbsoluteFileURL: Bool {
+        guard isFileURL, path.hasPrefix(FileSystemPathConstants.rootPath) else { return false }
+        guard let host = host(percentEncoded: false), !host.isEmpty else { return true }
+        return host.lowercased() == FileSystemPathConstants.localHostName
     }
 }

@@ -71,11 +71,14 @@ nonisolated struct UninstallTargetResolver: Sendable {
     func resolve(bundlePath: String) -> Result<UninstallTarget, UninstallRefusal> {
         guard bundlePath.hasPrefix(Self.rootPath) else { return .failure(.notAnApplication) }
         let bundleURL = URL(fileURLWithPath: bundlePath).standardizedFileURL
-        if Self.hasSymbolicLinkComponent(at: bundleURL, using: fileSystem) {
+        if fileSystem.hasSymbolicLinkComponent(at: bundleURL, allowingSealedRootLinks: true) {
             return .failure(.symlinkedApp)
         }
         if fileSystem.resolvingSymlinks(bundleURL).path.lowercased().hasPrefix(Self.systemPathPrefix) {
             return .failure(.systemApp)
+        }
+        if !fileSystem.resolvesInPlace(bundleURL) {
+            return .failure(.symlinkedApp)
         }
         guard bundleURL.pathExtension.lowercased() == Self.bundleExtension, isDirectory(bundleURL) else {
             return .failure(.notAnApplication)
@@ -104,35 +107,6 @@ nonisolated struct UninstallTargetResolver: Sendable {
             identityConfirmed: codeIdentity.signedIdentifier(at: bundleURL) == bundleID,
             needsFinder: !fileSystem.isWritableDirectory(at: bundleURL.deletingLastPathComponent())
         ))
-    }
-
-    /// `pathComponents` starts with `"/"` at index 0, so index 1 (prefix count 2) is the first real
-    /// directory below the filesystem root.
-    private static let firstNonRootComponentCount = 2
-    /// Sealed root-volume symlinks (`/var` -> `private/var`, `/tmp` -> `private/tmp`, `/etc` ->
-    /// `private/etc`) that Foundation's `standardizedFileURL` and `resolvingSymlinksInPath` keep as
-    /// canonical prefixes. Only skipped as strict ancestors (directly under `/`, with deeper
-    /// components), never as a target, so real paths pass while every symlink below them is refused.
-    private static let sealedSystemRootLinks: Set<String> = ["/var", "/tmp", "/etc"]
-
-    /// Checks the path and every folder above it for a symbolic link, so a link anywhere along the
-    /// path cannot redirect reads or a Trash request to another place. APFS firmlinks such as
-    /// `/Applications` and `/Users` report false for `isSymbolicLink`, so real install paths pass.
-    static func hasSymbolicLinkComponent(at url: URL, using fileSystem: FileSystemProtocol) -> Bool {
-        let parts = url.pathComponents
-        guard parts.count >= firstNonRootComponentCount else { return fileSystem.isSymbolicLink(at: url) }
-        for count in firstNonRootComponentCount ... parts.count {
-            let component = URL(fileURLWithPath: NSString.path(withComponents: Array(parts.prefix(count))))
-            if count == firstNonRootComponentCount, count < parts.count,
-               sealedSystemRootLinks.contains(component.path.lowercased())
-            {
-                continue
-            }
-            if fileSystem.isSymbolicLink(at: component) {
-                return true
-            }
-        }
-        return false
     }
 
     /// A bundle ID becomes part of file names and match keys later, so only plain dotted

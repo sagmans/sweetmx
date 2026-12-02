@@ -17,8 +17,10 @@ struct UninstallSettings {
     }
 
     /// Read on each use, never cached, so `defaults write` takes effect without a relaunch. A missing
-    /// or non-boolean value reads as on; an explicit `false` disables uninstall.
+    /// value reads as on; any present value follows `UserDefaults.bool(forKey:)` so `-bool false`,
+    /// string `"false"`/`"NO"`/`"0"`, launch arguments, and malformed values all disable uninstall.
     var isEnabled: Bool {
-        preferences.object(forKey: Self.preferenceKey) as? Bool ?? true
+        guard preferences.object(forKey: Self.preferenceKey) != nil else { return true }
+        return preferences.bool(forKey: Self.preferenceKey)
     }
 }

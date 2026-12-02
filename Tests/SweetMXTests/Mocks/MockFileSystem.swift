@@ -405,21 +405,18 @@ final nonisolated class MockFileSystem: FileSystemProtocol, @unchecked Sendable 
     }
 
     func trashItem(at url: URL) throws -> URL? {
-        let outcome: Result<URL?, Error>
-        let hook: (@Sendable (URL) -> Void)?
-        stateLock.lock()
-        _trashItemCalls.append(url)
-        hook = _onTrashItem
-        if let result = _trashItemResults[url.path] {
-            outcome = result
-            if case .success = result {
-                clearItem(at: url.path)
+        let (outcome, hook): (Result<URL?, Error>, (@Sendable (URL) -> Void)?) = withStateLock {
+            _trashItemCalls.append(url)
+            let hook = _onTrashItem
+            if let result = _trashItemResults[url.path] {
+                if case .success = result {
+                    clearItem(at: url.path)
+                }
+                return (result, hook)
             }
-        } else {
             clearItem(at: url.path)
-            outcome = .success(_defaultTrashURL)
+            return (.success(_defaultTrashURL), hook)
         }
-        stateLock.unlock()
         hook?(url)
         return try outcome.get()
     }

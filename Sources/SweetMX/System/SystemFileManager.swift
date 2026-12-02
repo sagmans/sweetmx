@@ -11,8 +11,6 @@ public final nonisolated class SystemFileManager: FileSystemProtocol, @unchecked
     private let applicationPackageType = "APPL"
     private let searchFolderKeys: Set<URLResourceKey> = [.isDirectoryKey, .isPackageKey, .isSymbolicLinkKey]
     private let sizeKeys: [URLResourceKey] = [.totalFileAllocatedSizeKey, .fileAllocatedSizeKey]
-    private static let rootPathPrefix = "/"
-    private static let localHostName = "localhost"
 
     public init(fileManager: FileManager = .default) {
         self.fileManager = fileManager
@@ -101,6 +99,7 @@ public final nonisolated class SystemFileManager: FileSystemProtocol, @unchecked
     }
 
     public func isSymbolicLink(at url: URL) -> Bool {
+        guard url.isLocalAbsoluteFileURL else { return false }
         // Fresh non-directory URL avoids cached resource values and trailing slashes that follow links.
         let fresh = URL(fileURLWithPath: url.path, isDirectory: false)
         return (try? fresh.resourceValues(forKeys: [.isSymbolicLinkKey]))?.isSymbolicLink == true
@@ -112,7 +111,7 @@ public final nonisolated class SystemFileManager: FileSystemProtocol, @unchecked
 
     public func isSameItem(_ first: URL, as second: URL) -> Bool {
         // Non-local, empty or relative URLs fail closed so an unexpected URL can never alias a path on disk.
-        guard Self.isLocalAbsoluteFileURL(first), Self.isLocalAbsoluteFileURL(second) else { return false }
+        guard first.isLocalAbsoluteFileURL, second.isLocalAbsoluteFileURL else { return false }
         // Fresh URLs avoid cached resource values so a moved or replaced item is never misidentified.
         let firstURL = URL(fileURLWithPath: first.path)
         let secondURL = URL(fileURLWithPath: second.path)
@@ -120,12 +119,6 @@ public final nonisolated class SystemFileManager: FileSystemProtocol, @unchecked
               let secondID = try? secondURL.resourceValues(forKeys: [.fileResourceIdentifierKey]).fileResourceIdentifier
         else { return false }
         return firstID.isEqual(secondID)
-    }
-
-    static func isLocalAbsoluteFileURL(_ url: URL) -> Bool {
-        guard url.isFileURL, url.path.hasPrefix(rootPathPrefix) else { return false }
-        guard let host = url.host(percentEncoded: false), !host.isEmpty else { return true }
-        return host.lowercased() == localHostName
     }
 
     public func readData(at url: URL, maxBytes: Int) -> Data? {

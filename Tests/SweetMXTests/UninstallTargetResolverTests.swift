@@ -76,6 +76,14 @@ final class UninstallTargetResolverTests: XCTestCase {
         XCTAssertTrue(fileSystem.readDataCalls.isEmpty)
     }
 
+    func testRefusesAppThatRedirectsElsewhereOutsideSystem() throws {
+        try install(info: [Fixture.plistKey: Fixture.thirdPartyID])
+        fileSystem.resolvedPaths[Fixture.folder] = URL(fileURLWithPath: "/Volumes/Elsewhere")
+
+        XCTAssertEqual(resolve(), .failure(.symlinkedApp))
+        XCTAssertTrue(fileSystem.readDataCalls.isEmpty)
+    }
+
     func testRefusesAppThatResolvesUnderSystem() throws {
         try install(info: [Fixture.plistKey: Fixture.thirdPartyID])
         fileSystem.resolvedPaths[Fixture.bundlePath] = URL(fileURLWithPath: "/System/Applications/Sample.app")

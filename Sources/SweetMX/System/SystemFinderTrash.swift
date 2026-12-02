@@ -26,6 +26,7 @@ public nonisolated struct SystemFinderTrash: FinderTrashProtocol {
         static let none = 0
     }
 
+    private static let rootPath = "/"
     /// A zero or negative timeout would mean "wait forever" to the Apple Event API; capping the upper
     /// bound keeps the conversion to Apple Event ticks from overflowing into a negative sentinel.
     private static let minimumTimeout: Duration = .seconds(1)
@@ -40,13 +41,19 @@ public nonisolated struct SystemFinderTrash: FinderTrashProtocol {
     public init() {}
 
     public func moveToTrash(_ url: URL, timeout: Duration) async -> FinderTrashOutcome {
-        guard SystemFileManager.isLocalAbsoluteFileURL(url) else {
+        guard url.isLocalAbsoluteFileURL,
+              url.path == url.standardizedFileURL.path,
+              url.path != Self.rootPath,
+              url.query == nil,
+              url.fragment == nil
+        else {
             return .failed(code: ErrorCode.invalidURL)
         }
+        let targetURL = URL(fileURLWithPath: url.path, isDirectory: false)
         let bounded = Self.boundedTimeoutSeconds(for: timeout)
         return await withCheckedContinuation { continuation in
             Self.sendQueue.async {
-                continuation.resume(returning: Self.send(url, timeout: bounded))
+                continuation.resume(returning: Self.send(targetURL, timeout: bounded))
             }
         }
     }

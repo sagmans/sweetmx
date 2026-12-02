@@ -192,18 +192,31 @@ final class UninstallExecutor {
         }
     }
 
-    /// Runs the pre-Finder link and identity checks in one off-main-actor pass so links are rejected
-    /// before reading the bundle and again immediately after signature validation.
+    /// Runs the pre-Finder resolution and link checks in one off-main-actor pass: first verifies the
+    /// target URL shape, resolves the bundle (which checks links before reading metadata and validates
+    /// identity and signature), and then re-checks links right before dispatching the Apple Event.
     private nonisolated static func verifyAppForFinder(
         _ target: UninstallTarget, resolver: UninstallTargetResolver, fileSystem: FileSystemProtocol
     ) -> UninstallItemResult.Reason? {
-        if let reason = verifyAppPath(target.bundleURL, using: fileSystem) {
-            return reason
-        }
-        guard resolvedTargetMatches(target, using: resolver) else {
+        let url = target.bundleURL
+        guard url.isLocalAbsoluteFileURL, url.path == url.standardizedFileURL.path else {
             return .targetChanged
         }
-        return verifyAppPath(target.bundleURL, using: fileSystem)
+        switch resolver.resolve(bundlePath: url.path) {
+        case .failure(.symlinkedApp):
+            return .becameSymlink
+        case .failure(.notAnApplication) where !fileSystem.fileExists(atPath: url.path):
+            return .missing
+        case .failure:
+            return .targetChanged
+        case let .success(current):
+            guard current.bundleID == target.bundleID,
+                  !(target.identityConfirmed && !current.identityConfirmed)
+            else {
+                return .targetChanged
+            }
+            return verifyAppLinksAndExistence(url, using: fileSystem)
+        }
     }
 
     private func moveRelated(_ item: RelatedItem) async -> UninstallItemResult.Outcome {
@@ -228,13 +241,8 @@ final class UninstallExecutor {
         _ url: URL, in library: UserLibrary, using fileSystem: FileSystemProtocol
     ) -> UninstallItemResult.Outcome {
         guard url.path == url.standardizedFileURL.path, library.contains(url) else { return .notMoved(.targetChanged) }
-
-        let parts = url.pathComponents
-        for count in library.root.pathComponents.count ... parts.count {
-            let ancestor = URL(fileURLWithPath: NSString.path(withComponents: Array(parts.prefix(count))))
-            if fileSystem.isSymbolicLink(at: ancestor) {
-                return .notMoved(.becameSymlink)
-            }
+        if fileSystem.hasSymbolicLinkComponent(at: url, startingAtComponentCount: library.root.pathComponents.count) {
+            return .notMoved(.becameSymlink)
         }
         guard library.resolvingSymlinks(using: fileSystem).components(of: fileSystem.resolvingSymlinks(url)) != nil else {
             return .notMoved(.becameSymlink)
@@ -246,27 +254,24 @@ final class UninstallExecutor {
     /// A link anywhere along the app's path could point the move at something else, so the app and
     /// every ancestor folder are checked right before the move.
     private nonisolated static func trashApp(_ url: URL, using fileSystem: FileSystemProtocol) -> UninstallItemResult.Outcome {
-        if let reason = verifyAppPath(url, using: fileSystem) {
+        guard url.isLocalAbsoluteFileURL, url.path == url.standardizedFileURL.path else {
+            return .notMoved(.targetChanged)
+        }
+        if let reason = verifyAppLinksAndExistence(url, using: fileSystem) {
             return .notMoved(reason)
         }
         return trash(url, using: fileSystem)
     }
 
-    /// Fails closed if the app path is not a standardized local file URL, if the app or any folder
-    /// above it is a symbolic link, if resolving links redirects elsewhere, or if the app is gone.
-    private nonisolated static func verifyAppPath(
+    /// Fails closed if the app or any folder above it is a symbolic link, if resolving links redirects
+    /// elsewhere, or if the app is gone.
+    private nonisolated static func verifyAppLinksAndExistence(
         _ url: URL, using fileSystem: FileSystemProtocol
     ) -> UninstallItemResult.Reason? {
-        guard SystemFileManager.isLocalAbsoluteFileURL(url), url.path == url.standardizedFileURL.path else {
-            return .targetChanged
-        }
-        if UninstallTargetResolver.hasSymbolicLinkComponent(at: url, using: fileSystem) {
+        if fileSystem.hasSymbolicLinkComponent(at: url, allowingSealedRootLinks: true) {
             return .becameSymlink
         }
-        let resolvedPath = fileSystem.resolvingSymlinks(url).standardizedFileURL.path
-        // Case- and canonical-Unicode-insensitive comparison matches APFS spelling normalization
-        // while rejecting any symlink redirection to a different path.
-        guard resolvedPath.compare(url.path, options: [.caseInsensitive]) == .orderedSame else {
+        guard fileSystem.resolvesInPlace(url) else {
             return .becameSymlink
         }
         guard fileSystem.fileExists(atPath: url.path) else {
@@ -275,9 +280,9 @@ final class UninstallExecutor {
         return nil
     }
 
-    /// The single removal call of the flow. It is a Trash move, so nothing is deleted for good.
+    /// The single removal call of the flow. Callers verify path safety and existence immediately before
+    /// invoking it. It is a Trash move, so nothing is deleted for good.
     private nonisolated static func trash(_ url: URL, using fileSystem: FileSystemProtocol) -> UninstallItemResult.Outcome {
-        guard fileSystem.fileExists(atPath: url.path) else { return .notMoved(.missing) }
         do {
             return try .moved(to: fileSystem.trashItem(at: url))
         } catch {

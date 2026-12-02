@@ -9,29 +9,35 @@ final nonisolated class MockFinderTrash: FinderTrashProtocol, @unchecked Sendabl
     private var outcomes: [String: FinderTrashOutcome] = [:]
     private var _defaultOutcome: FinderTrashOutcome = .moved
     private var requested: [(url: URL, timeout: Duration)] = []
+    private var _onMove: (@Sendable (URL, FinderTrashOutcome) -> Void)?
+
+    /// Optional side effect run right after a `moveToTrash` call completes (outside `stateLock`),
+    /// so tests can clear or mutate the mock file system without custom wrapper classes.
+    var onMove: (@Sendable (URL, FinderTrashOutcome) -> Void)? {
+        get { stateLock.withLock { _onMove } }
+        set { stateLock.withLock { _onMove = newValue } }
+    }
 
     /// Outcome for an item that has no scripted outcome.
     var defaultOutcome: FinderTrashOutcome {
-        get { stateLock.lock(); defer { stateLock.unlock() }; return _defaultOutcome }
-        set { stateLock.lock(); defer { stateLock.unlock() }; _defaultOutcome = newValue }
+        get { stateLock.withLock { _defaultOutcome } }
+        set { stateLock.withLock { _defaultOutcome = newValue } }
     }
 
     func setOutcome(_ outcome: FinderTrashOutcome, for url: URL) {
-        stateLock.lock()
-        defer { stateLock.unlock() }
-        outcomes[url.path] = outcome
+        stateLock.withLock { outcomes[url.path] = outcome }
     }
 
     var moveToTrashCalls: [(url: URL, timeout: Duration)] {
-        stateLock.lock()
-        defer { stateLock.unlock() }
-        return requested
+        stateLock.withLock { requested }
     }
 
     func moveToTrash(_ url: URL, timeout: Duration) async -> FinderTrashOutcome {
-        stateLock.withLock {
+        let (outcome, hook): (FinderTrashOutcome, (@Sendable (URL, FinderTrashOutcome) -> Void)?) = stateLock.withLock {
             requested.append((url: url, timeout: timeout))
-            return outcomes[url.path] ?? _defaultOutcome
+            return (outcomes[url.path] ?? _defaultOutcome, _onMove)
         }
+        hook?(url, outcome)
+        return outcome
     }
 }

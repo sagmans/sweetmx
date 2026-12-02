@@ -475,6 +475,18 @@ final class LauncherModelTests: XCTestCase {
         preferences.defaults.set(false, forKey: UninstallSettings.preferenceKey)
         XCTAssertFalse(settings.isEnabled, "An explicit false opt-out must apply without a new value")
 
+        // String opt-outs (e.g., `defaults write ... false` without `-bool`, or launch arguments)
+        // and malformed values must fail closed rather than leaving uninstall enabled.
+        for disabledValue in ["false", "NO", "0", "off"] {
+            preferences.defaults.set(disabledValue, forKey: UninstallSettings.preferenceKey)
+            XCTAssertFalse(settings.isEnabled, "Expected '\(disabledValue)' to disable uninstall")
+        }
+
+        for enabledValue in ["true", "YES", "1"] {
+            preferences.defaults.set(enabledValue, forKey: UninstallSettings.preferenceKey)
+            XCTAssertTrue(settings.isEnabled, "Expected '\(enabledValue)' to keep uninstall enabled")
+        }
+
         preferences.defaults.set(true, forKey: UninstallSettings.preferenceKey)
         XCTAssertTrue(settings.isEnabled)
 
