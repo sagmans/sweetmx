@@ -10,6 +10,15 @@ Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- App uninstall from app search with `Cmd+U` and the row context menu
+  **Uninstall…** (on by default; opt out via `Uninstall.enabled = false`):
+  - Confirmation sheet with **App only** / **App and all related files** (`Cmd+A`),
+    `Cmd+Return` confirmation, and Trash-only removal (no permanent deletion)
+  - Strict allowlisted `~/Library` scan with code-signature identity checks,
+    second-copy detection, locked sandbox containers, Homebrew cask and vendor
+    uninstaller notices, and blocks for system extensions and security software
+  - Polite quit wait without force-quit, plus Finder administrator hand-off via
+    a structured Apple Event after pre-Finder symlink and identity re-checks
 - Tiling window manager (off by default under **Window Manager** in the SweetMX
   menu, no SIP changes required):
   - Pure `WMCore` tiling tree and infinite 2D virtual workspace grid with

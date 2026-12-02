@@ -203,9 +203,11 @@ disk use of the running app. See [docs/PERFORMANCE.md](docs/PERFORMANCE.md).
   under the pointer. It does not take focus from the app that will receive a
   paste.
 - **Escape Key**: Press `Esc` to dismiss the launcher
-- **Uninstall**: Press `Cmd+U` to uninstall the selected app (off by default;
-  see [docs/UNINSTALL.md](docs/UNINSTALL.md)). It works in app search only.
-  Everything goes to Trash.
+- **Uninstall**: Press `Cmd+U` (or choose **Uninstall…** from the row menu) to
+  uninstall the selected app (on by default; opt out with
+  `Uninstall.enabled = false`; see [docs/UNINSTALL.md](docs/UNINSTALL.md)). It
+  works in app search only, moves chosen items to Trash only, and hands off to
+  Finder for macOS administrator authentication when needed.
 - **Window Manager** (off by default): Turn on **Window Manager** in the
   SweetMX menu to tile windows on an infinite 2D grid of virtual workspaces
   with zoomable split trees and no SIP changes. See

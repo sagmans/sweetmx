@@ -8,7 +8,7 @@ maintainers.
 
 ## Contents
 
-- [Turn it on](#turn-it-on)
+- [Turn it off](#turn-it-off)
 - [What Cmd+U does](#what-cmdu-does)
 - [Choose what to move](#choose-what-to-move)
 - [Related files](#related-files)
@@ -21,19 +21,19 @@ maintainers.
 - [Security promises](#security-promises)
 - [For maintainers](#for-maintainers)
 
-## Turn it on
+## Turn it off
 
-Uninstall is off by default. Its use on a real Mac is not proven yet, so
-nobody reaches it by accident. While it is off, `⌘U` does nothing in
-SweetMX, and the row menu and the footer do not show it.
+Uninstall is on by default in app search. Press `⌘U` on a selected app, or
+choose **Uninstall…** from the row's context menu.
 
-To turn it on, run this command in Terminal:
+To turn it off, run this command in Terminal:
 
 ```sh
-defaults write com.sagmans.sweetmx Uninstall.enabled -bool true
+defaults write com.sagmans.sweetmx Uninstall.enabled -bool false
 ```
 
-To turn it off again, run this command:
+While it is off, `⌘U` passes through in SweetMX, and the row menu and footer do
+not show it. To restore the default (on), run this command:
 
 ```sh
 defaults delete com.sagmans.sweetmx Uninstall.enabled
@@ -218,33 +218,34 @@ When a block and other notices apply, the block shows first.
 ## When your account cannot move the app
 
 Some apps sit in a folder that your account cannot write, for example an app
-that an administrator installed. Then the sheet shows this line under the
-button:
+that an administrator installed in `/Applications`. Then the sheet shows this
+line under the button:
 
-> Your account may need an administrator for this app. If the move fails,
-> finish in Finder.
+> Finder will ask for an administrator name and password.
 
-SweetMX does not ask Finder to move the app. A later version may do so. Before
-that, SweetMX must check the links on the app again right before it asks
-Finder, and the switch stays off until that check exists. No administrator
-prompt appears from SweetMX. If the move fails with a permission error, the
-result view says so:
+After you confirm, SweetMX tries a direct move to Trash first. If macOS refuses
+it for lack of permission, SweetMX checks the app path (every folder above it
+and the app itself) for symbolic links and re-checks the bundle identity right
+before asking Finder to move the app to Trash.
 
-> SweetMX does not have permission to move this item. Move it to Trash in
-> Finder; Finder asks for an administrator password.
+Finder shows the macOS administrator password dialog. SweetMX never runs as
+root and never sees the password.
 
-Do these steps:
+- The first time SweetMX asks Finder to move an app, macOS asks whether SweetMX
+  may control Finder. If you refuse, nothing moves. If the launcher closed
+  while that prompt was up, SweetMX reveals the app in Finder right away; the
+  result view says "SweetMX may not control Finder. Move the app to Trash in
+  Finder." and offers **Show in Finder**.
+- If you cancel Finder's administrator dialog, nothing moves. The result view
+  says "The administrator prompt was cancelled, so nothing moved."
+- If Finder does not answer before the timeout, the result view says "Finder
+  did not answer in time."
+- Whenever the app stays in place, the related files you ticked stay in place
+  too. Their rows say, "Kept because the app did not move." SweetMX keeps them
+  so that you do not get a half-removed app.
 
-1. Click **Show in Finder** on the row of the app.
-2. In Finder, move the app to Trash.
-3. When Finder asks, type an administrator name and password.
-
-The related files that you ticked stay in place. Their rows say, "Kept because
-the app did not move." SweetMX keeps them so that you do not get a
-half-removed app.
-
-When SweetMX cannot move a related file, its row says, "SweetMX could not move
-this item. Move it to Trash in Finder."
+When SweetMX cannot move a related file, it never hands that file to Finder;
+its row says, "SweetMX could not move this item. Move it to Trash in Finder."
 
 ## Apps that are open
 
@@ -273,7 +274,10 @@ Each row has a mark and one sentence:
 | "The item changed after you confirmed, so it was left in place." | The item or the app changed while the sheet was open. |
 | "The item is now a link, so it was left in place." | A link replaced the item, or a folder above it. |
 | "The item is no longer there." | The item was already gone. |
-| "SweetMX does not have permission to move this item. Move it to Trash in Finder; Finder asks for an administrator password." | Your account cannot move the app. See the section above. |
+| "SweetMX does not have permission to move this item. Move it to Trash in Finder; Finder asks for an administrator password." | Your account cannot move the app and the Finder hand-off is off. |
+| "The administrator prompt was cancelled, so nothing moved." | You dismissed Finder's administrator password dialog. |
+| "SweetMX may not control Finder. Move the app to Trash in Finder." | macOS Automation permission to control Finder was refused. |
+| "Finder did not answer in time." | Finder did not finish the Trash request within the timeout. |
 | "SweetMX could not move this item. Move it to Trash in Finder." | Your account cannot move a related file. |
 | "Kept because the app did not move." | A related file stays because the app stayed. |
 | "The app did not quit. Quit it and try again." | The app was still open after the wait. |
@@ -301,8 +305,9 @@ You can restore items until you empty Trash. The sheet says the same:
 
 - SweetMX never runs as root.
 - SweetMX never runs a shell or a script. It runs no `brew` command.
-- SweetMX never sees an administrator password. Finder asks for it, and only
-  when you move the app in Finder yourself.
+- SweetMX never sees an administrator password. When an app needs an
+  administrator, SweetMX asks Finder via a structured Apple Event (never script
+  text), and macOS and Finder own the password prompt.
 - SweetMX moves items to Trash only. The code has no permanent delete.
 - SweetMX checks the app and each ticked item again, right before the move.
   It refuses a link, an item outside `~/Library`, and a changed app.
@@ -334,10 +339,11 @@ to compile until it has text.
 An app passes these steps in this order. A step that fails stops the steps
 after it.
 
-1. `UninstallTargetResolver` refuses a link, an app under `/System/`, a path
-   that is not an `.app` folder, an unreadable or malformed bundle ID,
-   SweetMX itself, and a required Apple app. It also reads the code
-   signature and sets `identityConfirmed`.
+1. `UninstallTargetResolver` refuses a link on the app, any folder above it,
+   `Contents`, or `Contents/Info.plist`, an app under `/System/`, a path that is
+   not an `.app` folder, an unreadable or malformed bundle ID, SweetMX itself,
+   and a required Apple app. It also reads the code signature and sets
+   `identityConfirmed`.
 2. `HomebrewReceipt.find` accepts one receipt only when the Caskroom links to
    this exact copy.
 3. `RelatedItemScanner` lists the related files. A second copy is any other
@@ -351,8 +357,12 @@ after it.
 5. `UninstallSheetModel` blocks the sheet for a refusal or a blocking notice.
    Only rows that are ticked and not locked go into the request.
 6. `UninstallExecutor` resolves the target again, asks the app to quit and
-   waits, resolves the target again, and moves the app. If the app moved, it
-   checks each item again (depth, links, location) and moves it.
+   waits, resolves the target again, checks every path component for links, and
+   moves the app. If a direct Trash move fails with a permission error and the
+   Finder hand-off is enabled, it re-checks every path component for links and
+   resolves the target again right before asking Finder, then verifies the app
+   left its path. If the app moved, it checks each related item again (depth,
+   links, location) and moves it.
 
 `UserLibrary` holds the Library folder and the minimum depth (two levels
 below `~/Library`) once. The scan, the Homebrew receipt, the move check and
@@ -385,6 +395,10 @@ through the type.
 
 ### The Finder hand-off
 
-`UninstallPolicy.finderHandOffEnabled` is `false`. The Finder hand-off code
-exists behind that switch. It is off because it is not yet proven on a real
-Mac, and it must stay off until it is.
+`UninstallPolicy.finderHandOffEnabled` is `true`. Right before sending the
+structured `core`/`delo` Apple Event to Finder, `UninstallExecutor` re-checks
+the standardized local path, every ancestor and target component for symbolic
+links (preserving APFS firmlinks such as `/Applications` and `/Users`), symlink
+resolution consistency, and bundle identity via `UninstallTargetResolver`.
+`UninstallExecutor` takes the switch through its initializer so tests cover
+both settings.
