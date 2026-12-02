@@ -274,7 +274,7 @@ Each row has a mark and one sentence:
 | "The item changed after you confirmed, so it was left in place." | The item or the app changed while the sheet was open. |
 | "The item is now a link, so it was left in place." | A link replaced the item, or a folder above it. |
 | "The item is no longer there." | The item was already gone. |
-| "SweetMX does not have permission to move this item. Move it to Trash in Finder; Finder asks for an administrator password." | Your account cannot move the app and the Finder hand-off is off. |
+| "SweetMX does not have permission to move this item. Move it to Trash in Finder; Finder asks for an administrator password." | Your account cannot move the app directly (shown only in builds where the Finder hand-off is compiled off). |
 | "The administrator prompt was cancelled, so nothing moved." | You dismissed Finder's administrator password dialog. |
 | "SweetMX may not control Finder. Move the app to Trash in Finder." | macOS Automation permission to control Finder was refused. |
 | "Finder did not answer in time." | Finder did not finish the Trash request within the timeout. |
