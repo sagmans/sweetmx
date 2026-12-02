@@ -368,9 +368,13 @@ after it.
 below `~/Library`) once. The scan, the Homebrew receipt, the move check and
 the shown paths all use the same value, so they cannot disagree.
 
-A process that already runs as the same user can swap a folder for a link
-between the last check and the move. It can delete those files anyway, so
-this race crosses no privilege boundary.
+For a direct same-user Trash move, a process that already runs as the same user
+can swap a folder for a link between the last check and the move, and can
+delete those files anyway, so that race crosses no privilege boundary. For an
+app handed to Finder for administrator authentication, Apple Events provide no
+file-descriptor move API, so a narrow window remains between the pre-Finder
+re-check and Finder acting on the path; the pre-Finder link and identity checks
+plus Finder's interactive administrator prompt bound that window.
 
 ### Protected folders
 

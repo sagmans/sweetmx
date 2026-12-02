@@ -538,10 +538,10 @@ Tests pass small values, so a wait runs in milliseconds.
 
 `UninstallPolicy.finderHandOffEnabled` is `true`. The executor takes the value
 as a parameter, so tests cover both settings as well as pre-Finder symlink and
-target refusal. `MockFinderTrash` and local recording stubs are the only way
-tests reach the Finder code. `SystemFinderTrash` itself has no automated test
-that sends an event to the real Finder; its error mapping, timeout clamping,
-and URL validation are tested directly.
+target refusal. `MockFinderTrash` is the only way tests reach the Finder code.
+`SystemFinderTrash` itself has no automated test that sends an event to the
+real Finder; its error mapping, timeout clamping, and URL validation are tested
+directly.
 
 #### Test files
 
@@ -551,7 +551,7 @@ and URL validation are tested directly.
 | `RelatedItemScannerTests.swift` | Which Library items the scan lists, which rows it locks, and in which order the lock reasons apply. It also proves the Homebrew cleanup list rules. |
 | `UninstallNoticeTests.swift` | The Homebrew command, the vendor notices, and the blocks for a system extension. A listing error blocks. |
 | `UninstallExecutorTests.swift` | What moves and in which order. It proves the app quit wait, the checks right before each move, and that one failure does not stop the next item. It proves that `removeItem` is never called. |
-| `UninstallExecutorRealFileSystemTests.swift` | The last safety gate on a real temporary folder, where a link in the middle of a path or on an app right before Finder hand-off must stop the move. The Trash move and Finder hand-off are recording stubs. |
+| `UninstallExecutorRealFileSystemTests.swift` | The last safety gate on a real temporary folder, where a link in the middle of a path or on an app right before Finder hand-off must stop the move. The Trash move is a recording stub and the Finder hand-off uses `MockFinderTrash`. |
 | `SystemUninstallSeamsTests.swift` | The system implementations of the seams (links, permissions, sizes, signatures) on a temporary folder. It never calls the real Trash move. |
 | `UninstallSheetModelTests.swift` | The decisions of the sheet: the two-way choice, `⌘A`, locked rows, the button text, and that only ticked, unlocked rows reach the executor. |
 | `UninstallSheetFixture.swift` | A scripted Mac (one app, its Library items, a cask receipt) that the model tests and the snapshots share. It has no tests. |
