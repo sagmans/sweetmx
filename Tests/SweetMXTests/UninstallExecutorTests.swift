@@ -89,14 +89,13 @@ final class UninstallExecutorTests: XCTestCase {
     }
 
     private func executor(
-        finder: FinderTrashProtocol? = nil,
         finderHandOffEnabled: Bool = UninstallPolicy.finderHandOffEnabled,
         quitTimeout: Duration = Fixture.quitTimeout
     ) -> UninstallExecutor {
         UninstallExecutor(
             fileSystem: fileSystem,
             workspace: workspace,
-            finder: finder ?? self.finder,
+            finder: finder,
             resolver: UninstallTargetResolver(fileSystem: fileSystem, codeIdentity: identity, ownBundleID: nil),
             library: UserLibrary(home: fileSystem.homeDirectoryForCurrentUser),
             finderHandOffEnabled: finderHandOffEnabled,
@@ -220,7 +219,7 @@ final class UninstallExecutorTests: XCTestCase {
     }
 
     func testAbortsWhenIdentityNoLongerConfirmed() async {
-        identity.setIdentifier("com.example.forged", forBundleAt: appURL)
+        identity.setIdentifier(Fixture.forgedBundleID, forBundleAt: appURL)
 
         let results = await run(executor(), items: [item(Fixture.cachePath)])
 
@@ -229,7 +228,7 @@ final class UninstallExecutorTests: XCTestCase {
     }
 
     func testUnconfirmedIdentityStaysUnconfirmedAndStillMovesApp() async {
-        identity.setIdentifier("com.example.forged", forBundleAt: appURL)
+        identity.setIdentifier(Fixture.forgedBundleID, forBundleAt: appURL)
 
         let results = await run(executor(), target: target(identityConfirmed: false), items: [])
 

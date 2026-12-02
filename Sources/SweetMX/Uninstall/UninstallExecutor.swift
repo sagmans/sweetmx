@@ -140,15 +140,35 @@ final class UninstallExecutor {
     /// main actor because it reads the bundle and checks its signature.
     private func targetStillMatches(_ target: UninstallTarget) async -> Bool {
         let resolver = resolver
-        return await Task.detached { Self.resolvedTargetMatches(target, using: resolver) }.value
+        let fileSystem = fileSystem
+        return await Task.detached {
+            Self.verifyResolvedTarget(target, resolver: resolver, fileSystem: fileSystem) == nil
+        }.value
     }
 
-    private nonisolated static func resolvedTargetMatches(
-        _ target: UninstallTarget, using resolver: UninstallTargetResolver
-    ) -> Bool {
-        let result = resolver.resolve(bundlePath: target.bundleURL.path)
-        guard case let .success(current) = result, current.bundleID == target.bundleID else { return false }
-        return !(target.identityConfirmed && !current.identityConfirmed)
+    /// Validates the standardized local URL, re-resolves the bundle (which checks links before
+    /// reading metadata and verifies code identity), and enforces that bundle ID and signature
+    /// confirmation still match what the person approved.
+    private nonisolated static func verifyResolvedTarget(
+        _ target: UninstallTarget, resolver: UninstallTargetResolver, fileSystem: FileSystemProtocol
+    ) -> UninstallItemResult.Reason? {
+        let url = target.bundleURL
+        guard url.isStandardizedLocalFileURL else { return .targetChanged }
+        switch resolver.resolve(bundlePath: url.path) {
+        case .failure(.symlinkedApp):
+            return .becameSymlink
+        case .failure(.notAnApplication) where !fileSystem.fileExists(atPath: url.path):
+            return .missing
+        case .failure:
+            return .targetChanged
+        case let .success(current):
+            guard current.bundleID == target.bundleID,
+                  !(target.identityConfirmed && !current.identityConfirmed)
+            else {
+                return .targetChanged
+            }
+            return nil
+        }
     }
 
     private func moveApp(_ target: UninstallTarget) async -> UninstallItemResult.Outcome {
@@ -168,7 +188,8 @@ final class UninstallExecutor {
         let resolver = resolver
         let url = target.bundleURL
         if let reason = await Task.detached(operation: {
-            Self.verifyAppForFinder(target, resolver: resolver, fileSystem: fileSystem)
+            Self.verifyResolvedTarget(target, resolver: resolver, fileSystem: fileSystem)
+                ?? Self.verifyAppLinksAndExistence(url, using: fileSystem)
         }).value {
             return .notMoved(reason)
         }
@@ -189,33 +210,6 @@ final class UninstallExecutor {
             return .notMoved(.finderTimedOut)
         case let .failed(code):
             return .notMoved(.other(domain: Self.finderErrorDomain, code: code))
-        }
-    }
-
-    /// Runs the pre-Finder resolution and link checks in one off-main-actor pass: first verifies the
-    /// target URL shape, resolves the bundle (which checks links before reading metadata and validates
-    /// identity and signature), and then re-checks links right before dispatching the Apple Event.
-    private nonisolated static func verifyAppForFinder(
-        _ target: UninstallTarget, resolver: UninstallTargetResolver, fileSystem: FileSystemProtocol
-    ) -> UninstallItemResult.Reason? {
-        let url = target.bundleURL
-        guard url.isLocalAbsoluteFileURL, url.path == url.standardizedFileURL.path else {
-            return .targetChanged
-        }
-        switch resolver.resolve(bundlePath: url.path) {
-        case .failure(.symlinkedApp):
-            return .becameSymlink
-        case .failure(.notAnApplication) where !fileSystem.fileExists(atPath: url.path):
-            return .missing
-        case .failure:
-            return .targetChanged
-        case let .success(current):
-            guard current.bundleID == target.bundleID,
-                  !(target.identityConfirmed && !current.identityConfirmed)
-            else {
-                return .targetChanged
-            }
-            return verifyAppLinksAndExistence(url, using: fileSystem)
         }
     }
 
@@ -240,7 +234,7 @@ final class UninstallExecutor {
     private nonisolated static func recheckAndTrash(
         _ url: URL, in library: UserLibrary, using fileSystem: FileSystemProtocol
     ) -> UninstallItemResult.Outcome {
-        guard url.path == url.standardizedFileURL.path, library.contains(url) else { return .notMoved(.targetChanged) }
+        guard url.isStandardizedLocalFileURL, library.contains(url) else { return .notMoved(.targetChanged) }
         if fileSystem.hasSymbolicLinkComponent(at: url, startingAtComponentCount: library.root.pathComponents.count) {
             return .notMoved(.becameSymlink)
         }
@@ -254,20 +248,20 @@ final class UninstallExecutor {
     /// A link anywhere along the app's path could point the move at something else, so the app and
     /// every ancestor folder are checked right before the move.
     private nonisolated static func trashApp(_ url: URL, using fileSystem: FileSystemProtocol) -> UninstallItemResult.Outcome {
-        guard url.isLocalAbsoluteFileURL, url.path == url.standardizedFileURL.path else {
-            return .notMoved(.targetChanged)
-        }
         if let reason = verifyAppLinksAndExistence(url, using: fileSystem) {
             return .notMoved(reason)
         }
         return trash(url, using: fileSystem)
     }
 
-    /// Fails closed if the app or any folder above it is a symbolic link, if resolving links redirects
-    /// elsewhere, or if the app is gone.
+    /// Fails closed if `url` is not a standardized local file URL, if the app or any folder above it
+    /// is a symbolic link, if resolving links redirects elsewhere, or if the app is gone.
     private nonisolated static func verifyAppLinksAndExistence(
         _ url: URL, using fileSystem: FileSystemProtocol
     ) -> UninstallItemResult.Reason? {
+        guard url.isStandardizedLocalFileURL else {
+            return .targetChanged
+        }
         if fileSystem.hasSymbolicLinkComponent(at: url, allowingSealedRootLinks: true) {
             return .becameSymlink
         }

@@ -155,7 +155,10 @@ final class UninstallExecutorRealFileSystemTests: XCTestCase {
 
     func testPreFinderGateAllowsCleanRealAppOnPermissionDenied() async throws {
         let target = try makeApp()
-        let finder = RealRemovingFinder()
+        let finder = MockFinderTrash()
+        finder.onMove = { url, _ in
+            try? FileManager.default.removeItem(at: url)
+        }
         recorder.trashHandler = { _ in
             throw NSError(domain: NSCocoaErrorDomain, code: NSFileWriteNoPermissionError)
         }
@@ -163,28 +166,7 @@ final class UninstallExecutorRealFileSystemTests: XCTestCase {
         let results = try await run(items: [], target: target, finder: finder)
 
         XCTAssertEqual(results.first?.outcome, .moved(to: nil))
-        XCTAssertEqual(finder.movedPaths, [target.bundleURL.path])
-    }
-}
-
-/// Removes the temporary app directory on disk inside the test sandbox so the post-Finder existence
-/// check sees the app gone without ever driving the real Finder.
-private final class RealRemovingFinder: FinderTrashProtocol, @unchecked Sendable {
-    private let lock = NSLock()
-    private var paths: [String] = []
-
-    var movedPaths: [String] {
-        lock.withLock { paths }
-    }
-
-    func moveToTrash(_ url: URL, timeout _: Duration) async -> FinderTrashOutcome {
-        lock.withLock { paths.append(url.path) }
-        do {
-            try FileManager.default.removeItem(at: url)
-            return .moved
-        } catch {
-            return .failed(code: (error as NSError).code)
-        }
+        XCTAssertEqual(finder.moveToTrashCalls.map(\.url.path), [target.bundleURL.path])
     }
 }
 

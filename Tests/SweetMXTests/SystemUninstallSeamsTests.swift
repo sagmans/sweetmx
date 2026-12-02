@@ -34,6 +34,8 @@ final class SystemUninstallSeamsTests: XCTestCase {
         static let defaultFinderTimeoutSeconds: TimeInterval = 120
         static let maxTimeoutSeconds: TimeInterval = 3600
         static let shortProbeTimeout: Duration = .seconds(5)
+        static let sealedVarPath = "/var"
+        static let belowSealedVarDepth = 3
     }
 
     private var root: URL!
@@ -189,6 +191,26 @@ final class SystemUninstallSeamsTests: XCTestCase {
             let outcome = await finder.moveToTrash(url, timeout: Fixture.shortProbeTimeout)
             XCTAssertEqual(outcome, .failed(code: Fixture.invalidURLCode), url.absoluteString)
         }
+    }
+
+    func testPathSafetyHelpersRejectNonLocalAndUnstandardizedURLs() throws {
+        let remoteHTTPS = try XCTUnwrap(URL(string: "https://example.com/var/Sample.app"))
+        let remoteFile = try XCTUnwrap(URL(string: "file://remote-host/var/Sample.app"))
+        let relativeFile = try XCTUnwrap(URL(string: "file:var/Sample.app"))
+        let unstandardized = try XCTUnwrap(URL(string: "file:///Applications/../Applications/Sample.app"))
+
+        for url in [remoteHTTPS, remoteFile, relativeFile] {
+            XCTAssertFalse(fileSystem.hasSymbolicLinkComponent(at: url), url.absoluteString)
+            XCTAssertFalse(fileSystem.resolvesInPlace(url), url.absoluteString)
+        }
+        XCTAssertFalse(fileSystem.resolvesInPlace(unstandardized))
+        // A path shallower than `startingAtComponentCount` does not probe above the floor.
+        XCTAssertFalse(
+            fileSystem.hasSymbolicLinkComponent(
+                at: URL(fileURLWithPath: Fixture.sealedVarPath),
+                startingAtComponentCount: Fixture.belowSealedVarDepth
+            )
+        )
     }
 
     func testAllocatedSizeOfARegularFileIsItsOwnSize() throws {

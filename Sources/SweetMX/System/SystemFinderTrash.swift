@@ -41,8 +41,7 @@ public nonisolated struct SystemFinderTrash: FinderTrashProtocol {
     public init() {}
 
     public func moveToTrash(_ url: URL, timeout: Duration) async -> FinderTrashOutcome {
-        guard url.isLocalAbsoluteFileURL,
-              url.path == url.standardizedFileURL.path,
+        guard url.isStandardizedLocalFileURL,
               url.path != Self.rootPath,
               url.query == nil,
               url.fragment == nil

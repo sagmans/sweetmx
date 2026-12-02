@@ -112,7 +112,8 @@ public nonisolated extension FileSystemProtocol {
     }
 
     /// Walks `url` incrementally from `startingAtComponentCount` down to the leaf, reporting true if
-    /// any component is a symbolic link. Builds each component with `isDirectory: false` so Foundation
+    /// any component is a symbolic link. Non-local URLs and paths shallower than the requested floor
+    /// return false without probing disk. Builds each component with `isDirectory: false` so Foundation
     /// never issues extra `stat` calls or appends trailing slashes. When `allowingSealedRootLinks` is
     /// true, the three sealed macOS root-volume links (`/var`, `/tmp`, `/etc`) are skipped strictly as
     /// ancestors (never as a target), matching Foundation's canonicalization while refusing all links
@@ -122,12 +123,13 @@ public nonisolated extension FileSystemProtocol {
         startingAtComponentCount startCount: Int? = nil,
         allowingSealedRootLinks: Bool = false
     ) -> Bool {
+        guard url.isLocalAbsoluteFileURL else { return false }
         let parts = url.pathComponents
         let firstCount = max(
             startCount ?? FileSystemPathConstants.firstNonRootComponentCount,
             FileSystemPathConstants.firstNonRootComponentCount
         )
-        guard parts.count >= firstCount else { return isSymbolicLink(at: url) }
+        guard parts.count >= firstCount else { return false }
 
         var current = URL(fileURLWithPath: FileSystemPathConstants.rootPath, isDirectory: true)
         for index in 1 ..< parts.count {
@@ -148,9 +150,11 @@ public nonisolated extension FileSystemProtocol {
         return false
     }
 
-    /// True when resolving symbolic links keeps `url` at the same standardized path (allowing APFS
-    /// case and canonical Unicode normalization while rejecting redirection elsewhere).
+    /// True when `url` is a standardized local file URL and resolving symbolic links keeps it at the
+    /// same path (allowing APFS case and canonical Unicode normalization while failing closed on
+    /// non-local URLs or redirection elsewhere).
     func resolvesInPlace(_ url: URL) -> Bool {
+        guard url.isStandardizedLocalFileURL else { return false }
         let resolvedPath = resolvingSymlinks(url).standardizedFileURL.path
         return resolvedPath.compare(url.path, options: [.caseInsensitive]) == .orderedSame
     }
@@ -172,5 +176,10 @@ public nonisolated extension URL {
         guard isFileURL, path.hasPrefix(FileSystemPathConstants.rootPath) else { return false }
         guard let host = host(percentEncoded: false), !host.isEmpty else { return true }
         return host.lowercased() == FileSystemPathConstants.localHostName
+    }
+
+    /// True only for a standardized local absolute `file://` URL with no `..`, `.`, or `//` segments.
+    var isStandardizedLocalFileURL: Bool {
+        isLocalAbsoluteFileURL && path == standardizedFileURL.path
     }
 }
