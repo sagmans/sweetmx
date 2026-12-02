@@ -80,8 +80,6 @@ public final class WindowEngine: @unchecked Sendable {
         /// Nil while tiling is off.
         public let state: WMState?
         public let windows: [ManagedWindow]
-        /// Managed windows temporarily out of the tree in macOS native full screen.
-        public let fullScreenWindows: [WindowID]
     }
 
     /// One window of a `Snapshot`: where the model puts it and where it is.
@@ -294,7 +292,7 @@ public final class WindowEngine: @unchecked Sendable {
         let stranded = run.end()
         // In this order, so no window is off both lists of the crash rescue for a moment.
         StrandedWindows.add(stranded, display: run.currentDisplay, retryOn: queue)
-        CrashRescue.remember([], slot: .hidden)
+        CrashRescue.remember([], slot: .hidden, clampTo: run.currentDisplay)
         logger.info("Window tiling stopped: operation=stop windows=\(run.windowCount, privacy: .public) stranded=\(stranded.count, privacy: .public)")
     }
 
@@ -319,7 +317,7 @@ public final class WindowEngine: @unchecked Sendable {
 
     /// Runs a command, when there is one and tiling is on, and says what the engine holds then.
     private func answer(to command: Command?) -> Snapshot {
-        guard let run else { return Snapshot(state: nil, windows: [], fullScreenWindows: []) }
+        guard let run else { return Snapshot(state: nil, windows: []) }
         if let command {
             run.perform(command)
         }

@@ -160,7 +160,7 @@ enum CrashRescue {
 
     /// Records the hidden or stranded windows for both the crash signal handler and the on-disk
     /// snapshot.
-    static func remember(_ windows: [WindowRecord], slot: Slot, clampTo display: Display? = nil) {
+    static func remember(_ windows: [WindowRecord], slot: Slot, clampTo display: Display) {
         let signalEntries = makeSignalEntries(windows, clampTo: display)
         entries.withLock { store in
             switch slot {
@@ -182,9 +182,9 @@ enum CrashRescue {
         syncDisk(force: true) { _ in }
     }
 
-    private static func makeSignalEntries(_ windows: [WindowRecord], clampTo display: Display?) -> [Entry] {
+    private static func makeSignalEntries(_ windows: [WindowRecord], clampTo display: Display) -> [Entry] {
         windows.compactMap { record -> Entry? in
-            let target = display?.clampToVisible(record.original) ?? record.original
+            let target = display.clampToVisible(record.original)
             return entry(record.window, target.origin)
         }
     }

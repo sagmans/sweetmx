@@ -396,11 +396,7 @@ final class TilingRun: @unchecked Sendable {
                 WindowEngine.ManagedWindow(id: id, processID: known.processID, frame: frames[id],
                                            actual: attempt(on: id) { window throws(AccessibilityFailure) in try window.frame() })
             }
-        return WindowEngine.Snapshot(
-            state: state,
-            windows: rows,
-            fullScreenWindows: state.fullScreenWindows
-        )
+        return WindowEngine.Snapshot(state: state, windows: rows)
     }
 }
 

@@ -40,12 +40,10 @@ enum StrandedWindows {
 
     private static let store = Mutex(Store())
 
-    /// Refreshes crash-rescue clamping when connected displays change while stranded entries exist.
+    /// Refreshes crash-rescue clamping when connected displays change while hidden stranded windows exist.
     static func updateDisplay(_ display: Display) {
-        let records: [CrashRescue.WindowRecord]? = store.withLock { store in
-            store.entries.isEmpty ? nil : hiddenRecords(in: store)
-        }
-        if let records {
+        let records = store.withLock { hiddenRecords(in: $0) }
+        if !records.isEmpty {
             CrashRescue.remember(records, slot: .stranded, clampTo: display)
         }
     }

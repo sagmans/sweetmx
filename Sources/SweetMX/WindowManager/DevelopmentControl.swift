@@ -304,7 +304,7 @@
                 workspace: currentWorkspace,
                 workspaces: workspaceCells,
                 displays: reportDisplays,
-                fullScreenWindows: (snapshot?.fullScreenWindows ?? []).map(\.rawValue),
+                fullScreenWindows: (snapshot?.state?.fullScreenWindows ?? []).map(\.rawValue),
                 screen: (snapshot?.state?.screen).map(ReportFrame.init),
                 state: snapshot?.state.map(StateText.lines) ?? [],
                 windows: (snapshot?.windows ?? []).map { window in

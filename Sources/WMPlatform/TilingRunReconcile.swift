@@ -79,14 +79,15 @@ extension TilingRun {
         inputs: inout [Input],
         found: inout [(window: AccessibleWindow, processID: pid_t, frame: Rect)]
     ) {
-        guard let watched = applications[processID], let listing = attempt(processID, { () throws(AccessibilityFailure) in
+        guard let watched = applications[processID] else { return }
+        if appRule(for: processID) == .float {
+            reconcileForcedFloat(processID, inputs: &inputs)
+            return
+        }
+        guard let listing = attempt(processID, { () throws(AccessibilityFailure) in
             try Listing(of: watched.application)
         }) else { return }
 
-        if appRule(for: processID) == .float {
-            reconcileForcedFloat(processID, listing: listing, inputs: &inputs)
-            return
-        }
         let tileable = Set(listing.tileable.map(\.id))
         for id in windows(of: processID) where !tileable.contains(id) {
             inputs += reconcileUntiledWindow(id, listing: listing)
@@ -96,9 +97,9 @@ extension TilingRun {
         }
     }
 
-    private func reconcileForcedFloat(_ processID: pid_t, listing: Listing, inputs: inout [Input]) {
+    private func reconcileForcedFloat(_ processID: pid_t, inputs: inout [Input]) {
         for id in windows(of: processID) {
-            if !listing.present.contains(id), !WindowServer.holds(id) {
+            if !WindowServer.holds(id) {
                 if let input = drop(id) {
                     inputs.append(input)
                 }
