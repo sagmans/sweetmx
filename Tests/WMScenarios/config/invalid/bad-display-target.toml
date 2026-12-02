@@ -1,0 +1,3 @@
+# Invalid display target for focus display / move display.
+[bindings]
+"ctrl+opt+]" = "focus display diagonal"

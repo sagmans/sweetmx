@@ -35,6 +35,10 @@ bind Ctrl+Opt+Left -> focus left
 bind Ctrl+Opt+Right -> focus right
 bind Ctrl+Opt+Up -> focus up
 bind Ctrl+Opt+Down -> focus down
+bind Ctrl+Opt+] -> focus display next
+bind Ctrl+Opt+[ -> focus display prev
+bind Ctrl+Opt+Shift+] -> move display next
+bind Ctrl+Opt+Shift+[ -> move display prev
 bind Ctrl+Opt+Shift+H -> move left
 bind Ctrl+Opt+Shift+J -> move down
 bind Ctrl+Opt+Shift+K -> move up
@@ -43,25 +47,25 @@ bind Ctrl+Opt+\ -> split horizontal
 bind Ctrl+Opt+Return -> split vertical
 bind Ctrl+Opt+R -> reload config
 bind Cmd+1 -> goto 0 0
-bind Cmd+Shift+1 -> send 0 0
+bind Opt+Cmd+1 -> send 0 0
 bind Cmd+2 -> goto 1 0
-bind Cmd+Shift+2 -> send 1 0
+bind Opt+Cmd+2 -> send 1 0
 bind Cmd+3 -> goto 2 0
-bind Cmd+Shift+3 -> send 2 0
+bind Opt+Cmd+3 -> send 2 0
 bind Cmd+4 -> goto 3 0
-bind Cmd+Shift+4 -> send 3 0
+bind Opt+Cmd+4 -> send 3 0
 bind Cmd+5 -> goto 4 0
-bind Cmd+Shift+5 -> send 4 0
+bind Opt+Cmd+5 -> send 4 0
 bind Cmd+6 -> goto 5 0
-bind Cmd+Shift+6 -> send 5 0
+bind Opt+Cmd+6 -> send 5 0
 bind Cmd+7 -> goto 6 0
-bind Cmd+Shift+7 -> send 6 0
+bind Opt+Cmd+7 -> send 6 0
 bind Cmd+8 -> goto 7 0
-bind Cmd+Shift+8 -> send 7 0
+bind Opt+Cmd+8 -> send 7 0
 bind Cmd+9 -> goto 8 0
-bind Cmd+Shift+9 -> send 8 0
+bind Opt+Cmd+9 -> send 8 0
 bind Cmd+0 -> goto 9 0
-bind Cmd+Shift+0 -> send 9 0
+bind Opt+Cmd+0 -> send 9 0
 bind Opt+A -> goto 0 1
 bind Opt+Shift+A -> send 0 1
 bind Opt+B -> goto 1 1

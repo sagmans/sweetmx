@@ -1,0 +1,184 @@
+> displays 1 0 0 1920 1080 2 1920 0 1440 900
+grid 0,0 workspaces 1 zoom 0
+display 1 0 0 1920 1080* tree -
+display 2 1920 0 1440 900 tree -
+tree -
+hidden -
+effects 0
+
+> create
+grid 0,0 workspaces 1 zoom 0
+display 1 0 0 1920 1080* tree @1*
+display 2 1920 0 1440 900 tree -
+tree @1*
+frame 1 0 0 1920 1080
+hidden -
+effects 2
+  frame 1 0 0 1920 1080
+  focus 1
+
+> create
+grid 0,0 workspaces 1 zoom 0
+display 1 0 0 1920 1080* tree @h(1 2*)
+display 2 1920 0 1440 900 tree -
+tree @h(1 2*)
+frame 1 0 0 960 1080
+frame 2 960 0 960 1080
+hidden -
+effects 3
+  frame 1 0 0 960 1080
+  frame 2 960 0 960 1080
+  focus 2
+
+> create-on 2
+grid 0,0 workspaces 1 zoom 0
+display 1 0 0 1920 1080* tree @h(1 2*)
+display 2 1920 0 1440 900 tree @3*
+tree @h(1 2*)
+frame 1 0 0 960 1080
+frame 2 960 0 960 1080
+frame 3 1920 0 1440 900
+hidden -
+effects 1
+  frame 3 1920 0 1440 900
+
+> create-on 2
+grid 0,0 workspaces 1 zoom 0
+display 1 0 0 1920 1080* tree @h(1 2*)
+display 2 1920 0 1440 900 tree @h(3 4*)
+tree @h(1 2*)
+frame 1 0 0 960 1080
+frame 2 960 0 960 1080
+frame 3 1920 0 720 900
+frame 4 2640 0 720 900
+hidden -
+effects 2
+  frame 3 1920 0 720 900
+  frame 4 2640 0 720 900
+
+> create-on 2
+grid 0,0 workspaces 1 zoom 0
+display 1 0 0 1920 1080* tree @h(1 2*)
+display 2 1920 0 1440 900 tree @h(3 4 5*)
+tree @h(1 2*)
+frame 1 0 0 960 1080
+frame 2 960 0 960 1080
+frame 3 1920 0 480 900
+frame 4 2400 0 480 900
+frame 5 2880 0 480 900
+hidden -
+effects 3
+  frame 3 1920 0 480 900
+  frame 4 2400 0 480 900
+  frame 5 2880 0 480 900
+
+> fullscreen-enter 4
+grid 0,0 workspaces 1 zoom 0
+display 1 0 0 1920 1080* tree @h(1 2*)
+display 2 1920 0 1440 900 tree @h(3 5*)
+tree @h(1 2*)
+frame 1 0 0 960 1080
+frame 2 960 0 960 1080
+frame 3 1920 0 720 900
+frame 5 2640 0 720 900
+hidden -
+fullscreen 4
+effects 2
+  frame 3 1920 0 720 900
+  frame 5 2640 0 720 900
+
+> goto 2
+grid 1,0 workspaces 2 zoom 0
+display 1 0 0 1920 1080* tree -
+display 2 1920 0 1440 900 tree -
+tree -
+hidden 1 2 3 5
+fullscreen 4
+effects 4
+  hide 1
+  hide 2
+  hide 3
+  hide 5
+
+> fullscreen-exit 4
+grid 0,0 workspaces 1 zoom 0
+display 1 0 0 1920 1080 tree @h(1 2*)
+display 2 1920 0 1440 900* tree @h(3 4* 5)
+tree @h(3 4* 5)
+frame 1 0 0 960 1080
+frame 2 960 0 960 1080
+frame 3 1920 0 480 900
+frame 4 2400 0 480 900
+frame 5 2880 0 480 900
+hidden -
+effects 6
+  frame 1 0 0 960 1080
+  frame 2 960 0 960 1080
+  frame 3 1920 0 480 900
+  frame 4 2400 0 480 900
+  frame 5 2880 0 480 900
+  focus 4
+
+> fullscreen-enter 4
+grid 0,0 workspaces 1 zoom 0
+display 1 0 0 1920 1080 tree @h(1 2*)
+display 2 1920 0 1440 900* tree @h(3* 5)
+tree @h(3* 5)
+frame 1 0 0 960 1080
+frame 2 960 0 960 1080
+frame 3 1920 0 720 900
+frame 5 2640 0 720 900
+hidden -
+fullscreen 4
+effects 3
+  frame 3 1920 0 720 900
+  frame 5 2640 0 720 900
+  focus 3
+
+> displays 1 0 0 1920 1080
+grid 0,0 workspaces 1 zoom 0
+tree @h(1 2 3* 5)
+frame 1 0 0 480 1080
+frame 2 480 0 480 1080
+frame 3 960 0 480 1080
+frame 5 1440 0 480 1080
+hidden -
+fullscreen 4
+effects 4
+  frame 1 0 0 480 1080
+  frame 2 480 0 480 1080
+  frame 3 960 0 480 1080
+  frame 5 1440 0 480 1080
+
+> fullscreen-exit 4
+grid 0,0 workspaces 1 zoom 0
+tree @h(1 2 h(3 4*) 5)
+frame 1 0 0 480 1080
+frame 2 480 0 480 1080
+frame 3 960 0 240 1080
+frame 4 1200 0 240 1080
+frame 5 1440 0 480 1080
+hidden -
+effects 3
+  frame 3 960 0 240 1080
+  frame 4 1200 0 240 1080
+  focus 4
+
+> displays 1 0 0 1920 1080 2 1920 0 1440 900
+grid 0,0 workspaces 1 zoom 0
+display 1 0 0 1920 1080* tree @h(1 2*)
+display 2 1920 0 1440 900 tree @h(3 4 5*)
+tree @h(1 2*)
+frame 1 0 0 960 1080
+frame 2 960 0 960 1080
+frame 3 1920 0 480 900
+frame 4 2400 0 480 900
+frame 5 2880 0 480 900
+hidden -
+effects 6
+  frame 1 0 0 960 1080
+  frame 2 960 0 960 1080
+  frame 3 1920 0 480 900
+  frame 4 2400 0 480 900
+  frame 5 2880 0 480 900
+  focus 2

@@ -1,18 +1,23 @@
-# Multi-display per-display workspaces, resolution changes, per-app workspace
-# placement, and display connect/disconnect evacuation.
+# Synced multi-display workspaces: per-display trees in every workspace,
+# simultaneous workspace switches without windows jumping displays, send
+# preserving display ownership, focus landing on occupied displays, display
+# disconnect evacuation across all workspaces, and reconnect restoration.
 create
 create
 displays 1 0 0 2560 1440
 displays 1 0 0 2560 1440 2 2560 0 1440 900
-create-at 2
-create-at W
+create-on 2
+create-on 2 W
 goto 2
 create
-grid right
-goto 2
-displays 1 0 0 2560 1440
-goto 2
-displays 1 0 0 2560 1440 2 2560 0 1440 900
-grid up
+create-on 2
+goto 1
+send 2
+goto W
+goto 0 -1
+focused 4
 goto 1
 displays 1 0 0 2560 1440
+goto 2
+displays 1 0 0 2560 1440 2 2560 0 1440 900
+goto 1

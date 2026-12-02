@@ -133,8 +133,8 @@ EOF
 		fail 'reloading float = true did not release TextEdit from tiling' || return 1
 }
 
-# P6 Live: display topology query reports connected displays, focused workspace
-# synchronization, and live gap/layout reconciliation.
+# P6 Live: display topology query reports connected displays synced on one active
+# workspace across switches and live gap/layout reconciliation.
 check_display_reconcile_smoke() {
 	local config_path
 	config_path="$scratch/$SIMULATED_HOME/$WM_CONFIG_RELPATH"
@@ -143,13 +143,13 @@ check_display_reconcile_smoke() {
 
 	jq -e '(.displays | length) >= 1 and ([.displays[] | select(.focused)] | length) == 1' "$scratch/query.json" >/dev/null ||
 		fail "unexpected displays report: $(jq -c '.displays' "$scratch/query.json")" || return 1
-	jq -e '([.displays[] | select(.focused)][0].workspace) == {x: .workspace.x, y: .workspace.y}' "$scratch/query.json" >/dev/null ||
-		fail 'focused display workspace disagreed with top-level workspace summary' || return 1
+	jq -e '(.workspace | {x, y}) as $ws | all(.displays[]; .workspace == $ws and .workspace == {x: 0, y: 0}) and .workspace.name == "1"' "$scratch/query.json" >/dev/null ||
+		fail 'connected displays disagreed with synced top-level workspace 1' || return 1
 	wait_for "$REACTION_SECONDS" frames_match "$window_pid" || fail 'initial display frames did not match model' || return 1
 
 	ctl 'do' goto 2 >"$scratch/query.json" || return 1
-	jq -e '([.displays[] | select(.focused)][0].workspace) == {x: 1, y: 0} and .workspace.name == "2"' "$scratch/query.json" >/dev/null ||
-		fail 'focused display did not track workspace jump to 2' || return 1
+	jq -e 'all(.displays[]; .workspace == {x: 1, y: 0} and .workspaceName == "2") and .workspace.name == "2"' "$scratch/query.json" >/dev/null ||
+		fail 'connected displays did not switch together to workspace 2' || return 1
 
 	ctl 'do' goto 1 >"$scratch/query.json" || return 1
 	mkdir -p "$(dirname "$config_path")"
@@ -160,4 +160,60 @@ outer = 12
 EOF
 	ctl reload >"$scratch/query.json" || fail 'gap reload failed' || return 1
 	wait_for "$REACTION_SECONDS" frames_match "$window_pid" || fail 'display layout did not reconcile after gap reload' || return 1
+}
+
+# ASG-1515 Live: synced multi-display workspace switch, focus display, move
+# display, and cross-display drag settling (full dual-display proof when 2+
+# physical monitors are attached, clean no-op verification on 1-display hosts).
+check_multi_display_synced() {
+	local display_count d1 d2 win_on_d1 d2_cx d2_cy
+	start_windows --count 3 || return 1
+	start_app && tile "$window_pid" || return 1
+	[[ $(tiled_count) -eq 3 ]] || fail "expected 3 tiled windows on primary display, saw $(tiled_count)" || return 1
+	wait_for "$REACTION_SECONDS" frames_match "$window_pid" || fail 'initial 3-window layout did not match model' || return 1
+
+	display_count=$(jq '.displays | length' "$scratch/query.json")
+	if [[ "$display_count" -lt 2 ]]; then
+		ctl 'do' focus display next >"$scratch/query.json" || fail 'focus display next failed on single display' || return 1
+		ctl 'do' focus display prev >"$scratch/query.json" || fail 'focus display prev failed on single display' || return 1
+		ctl 'do' move display next >"$scratch/query.json" || fail 'move display next failed on single display' || return 1
+		ctl 'do' move display prev >"$scratch/query.json" || fail 'move display prev failed on single display' || return 1
+		[[ $(tiled_count) -eq 3 ]] || fail 'single-display focus/move display disturbed tiled window count' || return 1
+		printf 'multi_display_synced: single-display host (verified safe no-ops; dual-display assertions require 2+ monitors)\n'
+		return 0
+	fi
+
+	d1=$(jq '[.displays[] | select(.focused)][0].id' "$scratch/query.json")
+	# Move focused window to the next display; focus follows and both displays tile independently.
+	ctl 'do' move display next >"$scratch/query.json" || fail 'move display next failed' || return 1
+	d2=$(jq '[.displays[] | select(.focused)][0].id' "$scratch/query.json")
+	[[ "$d1" != "$d2" ]] || fail 'move display next did not switch focus to secondary display' || return 1
+	[[ $(display_tiled_count "$d1") -eq 2 && $(display_tiled_count "$d2") -eq 1 ]] ||
+		fail "expected 2 windows on display $d1 and 1 on display $d2" || return 1
+	wait_for "$REACTION_SECONDS" frames_match "$window_pid" || fail 'frames did not match after move display next' || return 1
+	fills_display "$d1" && fills_display "$d2" || fail 'both displays did not fill cleanly after move display next' || return 1
+
+	# Synced workspace switch: both displays move to workspace 2 together and hide all 3 windows.
+	ctl 'do' goto 2 >"$scratch/query.json" || return 1
+	jq -e 'all(.displays[]; .workspace == {x: 1, y: 0}) and ([.windows[] | select(.frame)] | length == 0)' "$scratch/query.json" >/dev/null ||
+		fail 'goto 2 did not sync all displays and hide workspace 1 windows' || return 1
+
+	# Returning to workspace 1 keeps each window pinned to its own display.
+	ctl 'do' goto 1 >"$scratch/query.json" || return 1
+	[[ $(display_tiled_count "$d1") -eq 2 && $(display_tiled_count "$d2") -eq 1 ]] ||
+		fail 'windows jumped displays after synced workspace round-trip' || return 1
+	wait_for "$REACTION_SECONDS" frames_match "$window_pid" || fail 'frames did not match after synced workspace round-trip' || return 1
+
+	# Focus display cycles back to display 1 and forward to display 2.
+	ctl 'do' focus display prev >"$scratch/query.json" || return 1
+	jq -e --argjson d1 "$d1" '([.displays[] | select(.focused)][0].id) == $d1' "$scratch/query.json" >/dev/null ||
+		fail 'focus display prev did not focus display 1' || return 1
+
+	# Simulate dragging a display-1 window onto display 2 via Accessibility position change.
+	win_on_d1=$(jq --argjson d1 "$d1" '[.windows[] | select(.display == $d1)][0].id' "$scratch/query.json")
+	d2_cx=$(jq --argjson d2 "$d2" '([.displays[] | select(.id == $d2)][0].screen) | (.x + 40 | floor)' "$scratch/query.json")
+	d2_cy=$(jq --argjson d2 "$d2" '([.displays[] | select(.id == $d2)][0].screen) | (.y + 40 | floor)' "$scratch/query.json")
+	probe move "$window_pid" "$win_on_d1" "$d2_cx" "$d2_cy" || return 1
+	wait_for "$START_SECONDS" eval "query && [[ \$(display_tiled_count $d1) -eq 1 && \$(display_tiled_count $d2) -eq 2 ]] && fills_display $d1 && fills_display $d2 && frames_match $window_pid" ||
+		fail 'dragging a tiled window onto display 2 did not reassign it to display 2' || return 1
 }

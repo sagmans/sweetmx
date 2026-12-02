@@ -5,7 +5,7 @@
 [[ -n "${WM_LIVE_LIB_LOADED:-}" ]] || . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib.sh"
 
 # P3 hotkey live verification constants (ANSI virtual key codes from Events.h).
-readonly DEFAULT_BINDING_COUNT=69
+readonly DEFAULT_BINDING_COUNT=73
 readonly HOTKEY_LATENCY_LIMIT_MS=5.0
 readonly HOTKEY_TIMING_SAMPLES=25
 readonly VK_H=4
@@ -18,6 +18,8 @@ readonly VK_1=18
 readonly VK_2=19
 readonly VK_EQUAL=24
 readonly VK_MINUS=27
+readonly VK_RIGHT_BRACKET=30
+readonly VK_LEFT_BRACKET=33
 readonly VK_BACKSLASH=42
 readonly VK_LEFT=123
 readonly VK_RIGHT=124
@@ -53,9 +55,13 @@ check_hotkeys_defaults() {
 	start_windows --count 3 || return 1
 	start_app && tile "$window_pid" && require_default_bindings || return 1
 
-	# Focus left / right, move window, split, zoom in / out, grid moves, workspace jumps & send.
+	# Focus left / right, display focus & move, move window, split, zoom in / out, grid moves, workspace jumps & send.
 	send_hotkey "$VK_LEFT" 'ctrl,opt' 'Ctrl+Opt+Left' || return 1
 	send_hotkey "$VK_RIGHT" 'ctrl,opt' 'Ctrl+Opt+Right' || return 1
+	send_hotkey "$VK_RIGHT_BRACKET" 'ctrl,opt' 'Ctrl+Opt+]' || return 1
+	send_hotkey "$VK_LEFT_BRACKET" 'ctrl,opt' 'Ctrl+Opt+[' || return 1
+	send_hotkey "$VK_RIGHT_BRACKET" 'ctrl,opt,shift' 'Ctrl+Opt+Shift+]' || return 1
+	send_hotkey "$VK_LEFT_BRACKET" 'ctrl,opt,shift' 'Ctrl+Opt+Shift+[' || return 1
 	send_hotkey "$VK_H" 'ctrl,opt,shift' 'Ctrl+Opt+Shift+H' || return 1
 	send_hotkey "$VK_L" 'ctrl,opt,shift' 'Ctrl+Opt+Shift+L' || return 1
 	send_hotkey "$VK_EQUAL" 'ctrl,opt' 'Ctrl+Opt+=' || return 1
@@ -74,8 +80,8 @@ check_hotkeys_defaults() {
 	jq -e '.state[0] | startswith("grid 1,0 ")' "$scratch/query.json" >/dev/null ||
 		fail 'Cmd+2 did not jump to workspace 2 (1,0)' || return 1
 	send_hotkey "$VK_1" 'cmd' 'Cmd+1' || return 1
-	send_hotkey "$VK_2" 'cmd,shift' 'Cmd+Shift+2' || return 1
-	[[ $(tiled_count) -eq 2 ]] || fail 'Cmd+Shift+2 did not send one window to workspace 2' || return 1
+	send_hotkey "$VK_2" 'cmd,opt' 'Opt+Cmd+2' || return 1
+	[[ $(tiled_count) -eq 2 ]] || fail 'Opt+Cmd+2 did not send one window to workspace 2' || return 1
 	send_hotkey "$VK_W" 'opt' 'Opt+W' || return 1
 	jq -e '.state[0] | startswith("grid 12,1 ")' "$scratch/query.json" >/dev/null ||
 		fail 'Opt+W did not jump to workspace W (12,1)' || return 1

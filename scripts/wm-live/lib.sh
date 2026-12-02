@@ -191,6 +191,7 @@ tile() {
 	ctl scope "$@" >/dev/null || fail 'the scope was refused' || return 1
 	ctl on >"$scratch/query.json" || fail 'tiling did not start' || return 1
 	jq '.screen' "$scratch/query.json" >"$scratch/screen.json"
+	jq '[.displays[].screen]' "$scratch/query.json" >"$scratch/displays.json"
 }
 
 # query: the build's state, into query.json.
@@ -198,9 +199,14 @@ query() {
 	ctl query >"$scratch/query.json"
 }
 
-# tiled_count: how many windows the model has on the focused display's workspace.
+# tiled_count: how many windows the model tiles on the focused display.
 tiled_count() {
-	jq '.workspace as $ws | [.windows[] | select(.frame and .workspace.x == $ws.x and .workspace.y == $ws.y)] | length' "$scratch/query.json"
+	jq '([.displays[] | select(.focused)][0].id) as $d | [.windows[] | select(.frame and .display == $d)] | length' "$scratch/query.json"
+}
+
+# display_tiled_count <display_id>: how many windows the model tiles on <display_id>.
+display_tiled_count() {
+	jq --argjson d "$1" '[.windows[] | select(.frame and .display == $d)] | length' "$scratch/query.json"
 }
 
 # frames_match_subset <expected_frames_json> <pid>...: verifies every window in
@@ -229,49 +235,62 @@ frames_match() {
 }
 
 # fills_screen: the tiled frames on the focused display cover its whole tiling
-# area and nothing more. Scoping to the focused workspace keeps the check valid
+# area and nothing more. Scoping to the focused display keeps the check valid
 # on multi-monitor Macs where secondary displays hold their own tiled windows.
 fills_screen() {
 	jq -e --argjson tolerance "$FRAME_TOLERANCE" '
-		.workspace as $ws
-		| ([.windows[] | select(.frame and .workspace.x == $ws.x and .workspace.y == $ws.y)
+		([.displays[] | select(.focused)][0].id) as $d
+		| ([.windows[] | select(.frame and .display == $d)
 			| .frame.width * .frame.height] | add // 0) as $tiled
 		| (.screen.width * .screen.height) as $screen
 		| (($tiled - $screen) | fabs) <= $tolerance * (.screen.width + .screen.height)
 	' "$scratch/query.json" >/dev/null
 }
 
-# all_on_screen <pid>...: every window of the processes is inside the tiling area for more than
-# its corner. A hidden window shows one point; a real one shows its title bar.
+# fills_display <display_id>: the tiled frames on <display_id> cover its whole tiling area.
+fills_display() {
+	jq -e --argjson d "$1" --argjson tolerance "$FRAME_TOLERANCE" '
+		([.displays[] | select(.id == $d)][0].screen) as $screen
+		| $screen != null
+		and (([.windows[] | select(.frame and .display == $d)
+			| .frame.width * .frame.height] | add // 0) as $tiled
+			| (($tiled - ($screen.width * $screen.height)) | fabs) <= $tolerance * ($screen.width + $screen.height))
+	' "$scratch/query.json" >/dev/null
+}
+
+# all_on_screen <pid>...: every window of the processes is inside at least one connected
+# display's tiling area for more than its corner. A hidden window shows one point; a real one
+# shows its title bar.
 all_on_screen() {
 	local real
 	real=$(probe frames "$@") || return 1
-	jq -e --argjson need "$VISIBLE_POINTS" --slurpfile state "$scratch/screen.json" '
-		$state[0] as $screen
+	jq -e --argjson need "$VISIBLE_POINTS" --slurpfile displays "$scratch/displays.json" '
+		$displays[0] as $screens
 		| length > 0
-		and all(.[]; .x + $need <= $screen.x + $screen.width and .y + $need <= $screen.y + $screen.height
-			and .x + .width >= $screen.x + $need and .y + .height >= $screen.y + $need)
+		and all(.[]; . as $w
+			| any($screens[]; $w.x + $need <= .x + .width and $w.y + $need <= .y + .height
+				and $w.x + $w.width >= .x + $need and $w.y + $w.height >= .y + $need))
 	' <<<"$real" >/dev/null
 }
 
 # windows_hidden <pid> <window_id>...: verifies every listed window (at least one)
-# has fewer than VISIBLE_POINTS inside the tiling area (all are parked at the corner).
+# has fewer than VISIBLE_POINTS inside every connected display's tiling area.
 windows_hidden() {
 	local pid=$1 real ids_json
 	shift
 	[[ $# -gt 0 ]] || return 1
 	real=$(probe frames "$pid") || return 1
 	ids_json=$(printf '%s\n' "$@" | jq -s '.') || return 1
-	jq -en --argjson ids "$ids_json" --argjson real "$real" --argjson need "$VISIBLE_POINTS" --slurpfile state "$scratch/screen.json" '
-		$state[0] as $screen
+	jq -en --argjson ids "$ids_json" --argjson real "$real" --argjson need "$VISIBLE_POINTS" --slurpfile displays "$scratch/displays.json" '
+		$displays[0] as $screens
 		| ($ids | length) > 0
 		and all($ids[]; . as $id
 			| [$real[] | select(.id == $id)] as $seen
 			| ($seen | length) == 0
-			or ($seen[0].x + $need > $screen.x + $screen.width
-				or $seen[0].y + $need > $screen.y + $screen.height
-				or $seen[0].x + $seen[0].width < $screen.x + $need
-				or $seen[0].y + $seen[0].height < $screen.y + $need))
+			or all($screens[]; $seen[0].x + $need > .x + .width
+				or $seen[0].y + $need > .y + .height
+				or $seen[0].x + $seen[0].width < .x + $need
+				or $seen[0].y + $seen[0].height < .y + $need))
 	' >/dev/null
 }
 

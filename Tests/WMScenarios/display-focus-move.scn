@@ -1,0 +1,24 @@
+# Keyboard focus/move across displays (spatial direction with perpendicular
+# tie-breaking and cyclic next/prev), mouse-drag cross-display reassignment,
+# and safe no-ops on disconnected targets or single-display setups.
+displays 1 0 0 1920 1080 2 1920 0 1440 900 3 1920 900 1440 900
+create
+create
+create-on 2
+create-on 3
+focus display right
+focus display down
+focus display up
+focus display left
+focus display left
+focus display next
+focus display next
+focus display next
+focus display prev
+move display left
+move display next
+drag-display 1 3
+drag-display 1 99
+displays 1 0 0 1920 1080
+focus display next
+move display next

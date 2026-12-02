@@ -1,0 +1,16 @@
+# Native macOS full screen on a secondary display: exiting returns to the
+# original workspace, display, and tree slot; exiting after that display
+# disconnects falls back to primary and restores cleanly on reconnect.
+displays 1 0 0 1920 1080 2 1920 0 1440 900
+create
+create
+create-on 2
+create-on 2
+create-on 2
+fullscreen-enter 4
+goto 2
+fullscreen-exit 4
+fullscreen-enter 4
+displays 1 0 0 1920 1080
+fullscreen-exit 4
+displays 1 0 0 1920 1080 2 1920 0 1440 900

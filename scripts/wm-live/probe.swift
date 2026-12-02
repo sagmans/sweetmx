@@ -8,6 +8,7 @@ import Foundation
 // Usage: probe locked                 exit 0 when the screen is unlocked
 //        probe frames <pid>...        the on-screen windows of the processes, as JSON
 //        probe close <pid> <window>   press the close button of one window
+//        probe move <pid> <window> <x> <y>  move one window via Accessibility (simulates drag)
 //        probe key <keycode> <mods>   post synthetic key press and print CLOCK_UPTIME_RAW ns
 //        probe type <text>            post synthetic unbound ASCII text keystrokes
 //        probe activate <pid>         bring the process to the front via Accessibility
@@ -77,6 +78,18 @@ private func close(window: CGWindowID, of process: pid_t) {
     // The type check above is what makes this cast safe.
     let error = AXUIElementPerformAction(unsafeDowncast(button, to: AXUIElement.self), kAXPressAction as CFString)
     guard error == .success else { fail("the close button of window \(window) refused: \(error.rawValue)") }
+}
+
+private func move(window: CGWindowID, of process: pid_t, toX x: Double, y: Double) {
+    guard let element = windowElement(id: window, of: process) else {
+        fail("cannot find accessible window \(window) of process \(process)")
+    }
+    var point = CGPoint(x: x, y: y)
+    guard let value = AXValueCreate(.cgPoint, &point) else {
+        fail("cannot build AX point value")
+    }
+    let error = AXUIElementSetAttributeValue(element, kAXPositionAttribute as CFString, value)
+    guard error == .success else { fail("moving window \(window) failed: \(error.rawValue)") }
 }
 
 private func parseFlags(_ raw: String) -> CGEventFlags? {
@@ -207,6 +220,13 @@ case "frames" where arguments.count > 1:
 case "close" where arguments.count == 3:
     guard let process = pid_t(arguments[1]), let window = CGWindowID(arguments[2]) else { fail("a process ID and a window are numbers", Exit.usage) }
     close(window: window, of: process)
+case "move" where arguments.count == 5:
+    guard let process = pid_t(arguments[1]),
+          let window = CGWindowID(arguments[2]),
+          let x = Double(arguments[3]), x.isFinite,
+          let y = Double(arguments[4]), y.isFinite
+    else { fail("expected pid, window, finite x, and finite y", Exit.usage) }
+    move(window: window, of: process, toX: x, y: y)
 case "key" where arguments.count == 3:
     guard let code = CGKeyCode(arguments[1]), let flags = parseFlags(arguments[2]) else {
         fail("expected numeric keycode and modifier list (ctrl,opt,cmd,shift or none)", Exit.usage)
@@ -234,5 +254,5 @@ case "has-panel" where arguments.count == 2:
     guard let process = Int(arguments[1]) else { fail("a process ID is a number", Exit.usage) }
     exit(hasPanel(process: process) ? 0 : Exit.failed)
 default:
-    fail("usage: probe locked | frames <pid>... | close <pid> <window> | key <code> <mods> | type <text> | activate <pid> | ax-text <pid> [window] | has-panel <pid>", Exit.usage)
+    fail("usage: probe locked | frames <pid>... | close <pid> <window> | move <pid> <window> <x> <y> | key <code> <mods> | type <text> | activate <pid> | ax-text <pid> [window] | has-panel <pid>", Exit.usage)
 }
