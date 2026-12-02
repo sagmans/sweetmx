@@ -676,7 +676,7 @@ check_hotkeys_timing() {
 		send_hotkey "$code" 'ctrl,opt' "$chord" || return 1
 		posted=$(cat "$scratch/posted_ns")
 		dispatched=$(jq -r '.lastHotkey.dispatchedAtNs' "$scratch/query.json")
-		delta_ms=$(perl -e "printf '%.3f\n', ($dispatched - $posted) / 1000000.0")
+		delta_ms=$(perl -e 'printf "%.3f\n", ($ARGV[0] - $ARGV[1]) / 1000000.0' "$dispatched" "$posted")
 		samples+=("$delta_ms")
 	done
 	median=$(printf '%s\n' "${samples[@]}" | sort -n | sed -n "$(((HOTKEY_TIMING_SAMPLES + 1) / 2))p")

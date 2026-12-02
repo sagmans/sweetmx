@@ -26,6 +26,13 @@ private let normalLayer = 0
 private let panelMinimumWidth = 200.0
 private let panelMinimumHeight = 100.0
 private let keystrokePauseMicros: useconds_t = 3_000
+/// Wait after priming the HID tap with a no-op `.null` event so WindowServer finishes its
+/// one-time per-process connection and TCC check before the measured keystroke timestamp starts.
+private let postKeyPrimeMicros: useconds_t = 25_000
+/// Keep the posting process alive briefly after `CGEvent.post` so WindowServer finishes
+/// verifying the sender's audit token and delivers the hotkey before process exit tears down
+/// the Mach connection.
+private let postKeyFlushMicros: useconds_t = 20_000
 private let maxAccessibilityDepth = 12
 
 /// The private call that names the window behind an Accessibility element; see
@@ -98,15 +105,24 @@ private func parseFlags(_ raw: String) -> CGEventFlags? {
 }
 
 private func postKey(code: CGKeyCode, flags: CGEventFlags) -> UInt64 {
-    guard let source = CGEventSource(stateID: .hidSystemState),
+    // Private event state avoids inheriting physical Caps Lock or held modifiers while preserving
+    // intrinsic key-class flags (such as `.maskSecondaryFn` and `.maskNumericPad` on arrow and
+    // function keys) that WindowServer requires when matching Carbon hotkeys.
+    guard let source = CGEventSource(stateID: .privateState),
+          let prime = CGEvent(source: source),
           let down = CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: true),
           let up = CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: false)
     else { fail("cannot create synthetic keyboard event") }
-    down.flags = flags
-    up.flags = flags
+    down.flags.formUnion(flags)
+    up.flags.formUnion(flags)
+    // Establish the per-process HID tap connection with a side-effect-free `.null` event before
+    // capturing the keystroke timestamp so cold-process setup is not counted as hotkey latency.
+    prime.post(tap: .cghidEventTap)
+    usleep(postKeyPrimeMicros)
     let timestamp = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
     down.post(tap: .cghidEventTap)
     up.post(tap: .cghidEventTap)
+    usleep(postKeyFlushMicros)
     return timestamp
 }
 
