@@ -87,6 +87,11 @@ public nonisolated protocol FileSystemProtocol: Sendable {
     /// Compare locations by what they really are, not by the path text a caller built.
     func resolvingSymlinks(_ url: URL) -> URL
 
+    /// Distinguish two distinct bundles from two spellings of the same on-disk item (such as an APFS
+    /// firmlink or volume prefix that symlink resolution does not fold). Returns false whenever either
+    /// item is missing or unreadable, so callers fail closed.
+    func isSameItem(_ first: URL, as second: URL) -> Bool
+
     /// Read a small metadata file (an app's Info.plist) without trusting its size or any link:
     /// nil when it is missing, not a regular file, a link, unreadable, or larger than `maxBytes`.
     func readData(at url: URL, maxBytes: Int) -> Data?

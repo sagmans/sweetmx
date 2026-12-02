@@ -42,6 +42,9 @@ nonisolated struct UninstallTargetResolver: Sendable {
     private static let strippedCategories: Set<Unicode.GeneralCategory> = [
         .control, .format, .lineSeparator, .paragraphSeparator,
     ]
+    /// Shown in place of a path component made solely of stripped hidden characters so the path never
+    /// collapses into `//` and hides a real directory segment.
+    private static let hiddenComponentPlaceholder = "\u{FFFD}"
     /// Real Info.plist files are a few KB; the bound stops a crafted bundle from exhausting memory.
     private static let infoPlistMaxBytes = 1_048_576
     private static let bundleIDSeparator: Character = "."
@@ -176,5 +179,17 @@ nonisolated struct UninstallTargetResolver: Sendable {
         let words = String(line).split(separator: Character(nameSeparator), omittingEmptySubsequences: true)
         let joined = words.joined(separator: String(nameSeparator))
         return String(String.UnicodeScalarView(joined.unicodeScalars.prefix(displayNameMaxScalars)))
+    }
+
+    /// Cleans one folder or file name for a shown path without altering valid spaces or truncating long
+    /// names, so distinct paths (such as `Foo ` and `Foo`) never look identical in confirmation headers
+    /// or help text. Only hidden, control and reordering characters are stripped; a non-empty component
+    /// that becomes empty shows a replacement mark instead of collapsing into `//`.
+    static func sanitizedPathComponent(_ component: String) -> String {
+        guard !component.isEmpty else { return component }
+        let cleaned = String(String.UnicodeScalarView(
+            component.unicodeScalars.filter { !strippedCategories.contains($0.properties.generalCategory) }
+        ))
+        return cleaned.isEmpty ? hiddenComponentPlaceholder : cleaned
     }
 }

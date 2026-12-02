@@ -106,6 +106,18 @@ public final nonisolated class SystemFileManager: FileSystemProtocol, @unchecked
         url.resolvingSymlinksInPath()
     }
 
+    public func isSameItem(_ first: URL, as second: URL) -> Bool {
+        // Non-file URLs fail closed so an unexpected scheme can never alias a real path on disk.
+        guard first.isFileURL, second.isFileURL else { return false }
+        // Fresh URLs avoid cached resource values so a moved or replaced item is never misidentified.
+        let firstURL = URL(fileURLWithPath: first.path)
+        let secondURL = URL(fileURLWithPath: second.path)
+        guard let firstID = try? firstURL.resourceValues(forKeys: [.fileResourceIdentifierKey]).fileResourceIdentifier,
+              let secondID = try? secondURL.resourceValues(forKeys: [.fileResourceIdentifierKey]).fileResourceIdentifier
+        else { return false }
+        return firstID.isEqual(secondID)
+    }
+
     public func readData(at url: URL, maxBytes: Int) -> Data? {
         guard maxBytes > 0, maxBytes < Int.max else { return nil }
         // O_NOFOLLOW refuses a link as the last component; O_NONBLOCK stops a FIFO from hanging the read.

@@ -127,8 +127,9 @@ private struct UninstallConfirmationView: View {
                 Text(DesignTokens.Copy.uninstallChoiceEverything).tag(UninstallSheetModel.Choice?.some(.everything))
             }
             .pickerStyle(.segmented)
+            // Picker's title already supplies the VoiceOver label when visually hidden; adding
+            // .accessibilityLabel here makes macOS speak "What to move, What to move".
             .labelsHidden()
-            .accessibilityLabel(DesignTokens.Copy.uninstallChoiceLabel)
             .accessibilityHint(DesignTokens.Copy.uninstallChoiceHelp)
             .help(DesignTokens.Copy.uninstallChoiceHelp)
             .disabled(!model.canChoose)

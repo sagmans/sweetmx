@@ -130,6 +130,14 @@ final nonisolated class MockFileSystem: FileSystemProtocol, @unchecked Sendable 
         _modify { stateLock.lock(); defer { stateLock.unlock() }; yield &_resolvedPaths }
     }
 
+    /// Scripted on-disk identity token per path, so tests can simulate firmlink spellings of the same item.
+    /// Absent paths have no identity and fail closed in `isSameItem`.
+    private var _fileResourceIdentifiers: [String: String] = [:]
+    var fileResourceIdentifiers: [String: String] {
+        _read { stateLock.lock(); defer { stateLock.unlock() }; yield _fileResourceIdentifiers }
+        _modify { stateLock.lock(); defer { stateLock.unlock() }; yield &_fileResourceIdentifiers }
+    }
+
     /// Size per path; a path that is absent here is unreadable (nil). `allocatedSizeCalls` records the limit asked for.
     private var _allocatedSizes: [String: Int64] = [:]
     var allocatedSizes: [String: Int64] {
@@ -221,6 +229,12 @@ final nonisolated class MockFileSystem: FileSystemProtocol, @unchecked Sendable 
     var resolvingSymlinksCalls: [URL] {
         _read { stateLock.lock(); defer { stateLock.unlock() }; yield _resolvingSymlinksCalls }
         _modify { stateLock.lock(); defer { stateLock.unlock() }; yield &_resolvingSymlinksCalls }
+    }
+
+    private var _isSameItemCalls: [(first: URL, second: URL)] = []
+    var isSameItemCalls: [(first: URL, second: URL)] {
+        _read { stateLock.lock(); defer { stateLock.unlock() }; yield _isSameItemCalls }
+        _modify { stateLock.lock(); defer { stateLock.unlock() }; yield &_isSameItemCalls }
     }
 
     private var _readDataCalls: [URL] = []
@@ -423,6 +437,16 @@ final nonisolated class MockFileSystem: FileSystemProtocol, @unchecked Sendable 
         }
     }
 
+    func isSameItem(_ first: URL, as second: URL) -> Bool {
+        withStateLock {
+            _isSameItemCalls.append((first: first, second: second))
+            guard let firstID = _fileResourceIdentifiers[first.path],
+                  let secondID = _fileResourceIdentifiers[second.path]
+            else { return false }
+            return firstID == secondID
+        }
+    }
+
     /// Serves `fileContents`, so a test scripts an Info.plist with `addFile(at:contents:)`; a file over the bound reads as nil.
     func readData(at url: URL, maxBytes: Int) -> Data? {
         withStateLock {
@@ -468,6 +492,7 @@ final nonisolated class MockFileSystem: FileSystemProtocol, @unchecked Sendable 
         isWritableDirectoryCalls = []
         isSymbolicLinkCalls = []
         resolvingSymlinksCalls = []
+        isSameItemCalls = []
         allocatedSizeCalls = []
         readDataCalls = []
     }

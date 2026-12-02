@@ -98,6 +98,10 @@ nonisolated struct RelatedItemScanner: Sendable {
     private static let knownSuffixes = [".plist", ".binarycookies", ".savedState"]
     /// Short names such as "Go" match too many unrelated folders to trust.
     private static let minimumNameLength = 4
+    /// Homebrew cleanup rows sit directly inside one top-level Library folder (for example
+    /// `Caches/<item>`), matching the bundle-ID and name rules; kept separate from
+    /// `UserLibrary.minimumDepth` because this is an exact depth, not a lower bound.
+    private static let homebrewRowDepth = 2
     /// Stops a crafted Library folder from stalling the scan.
     private static let folderListLimit = 10000
     /// Entry budget for sizing one item, so a huge cache shows "size unknown" instead of blocking.
@@ -123,10 +127,7 @@ nonisolated struct RelatedItemScanner: Sendable {
     ) -> [RelatedItem] {
         guard UninstallTargetResolver.isWellFormed(bundleID: target.bundleID) else { return [] }
         let ownPath = Self.standardPath(target.bundleURL.path)
-        let resolvedOwnPath = resolvedStandardPath(of: target.bundleURL)
-        let registeredSecondCopy = registeredCopies.contains {
-            Self.standardPath($0.path) != ownPath && resolvedStandardPath(of: $0) != resolvedOwnPath
-        }
+        let registeredSecondCopy = hasRegisteredSecondCopy(target.bundleURL, ownPath: ownPath, in: registeredCopies)
         let others = InstalledApps(apps: installedApps, target: target).others.map { apps in
             apps.map { OtherApp(info: $0, identity: readIdentity(of: $0)) }
         }
@@ -188,12 +189,29 @@ nonisolated struct RelatedItemScanner: Sendable {
         URL(fileURLWithPath: path).standardizedFileURL.path
     }
 
-    /// The system may name the target through a link. Only a path that still differs after links are
-    /// resolved counts as a second copy, so any doubt keeps the rows locked; a spelling that no link
-    /// explains (a volume prefix) stays a second copy. Callers compare the plain paths first only to
-    /// skip this disk read.
-    private func resolvedStandardPath(of url: URL) -> String {
-        Self.standardPath(fileSystem.resolvingSymlinks(url).path)
+    /// The system may report the target under a second spelling of its own path (a symlink or an APFS
+    /// firmlink such as a `/System/Volumes/Data` prefix). Plain standardized paths are compared first
+    /// to skip disk I/O in the common case; only copies whose paths still differ resolve links and
+    /// compare on-disk file identity, failing closed whenever identity cannot be read.
+    private func hasRegisteredSecondCopy(_ targetURL: URL, ownPath: String, in registeredCopies: [URL]) -> Bool {
+        var cachedResolvedOwn: (url: URL, path: String)?
+        return registeredCopies.contains { copy in
+            guard Self.standardPath(copy.path) != ownPath else { return false }
+            let resolvedOwn: (url: URL, path: String)
+            if let existing = cachedResolvedOwn {
+                resolvedOwn = existing
+            } else {
+                let url = fileSystem.resolvingSymlinks(targetURL)
+                let pair = (url: url, path: Self.standardPath(url.path))
+                cachedResolvedOwn = pair
+                resolvedOwn = pair
+            }
+            let resolvedCopy = fileSystem.resolvingSymlinks(copy)
+            if Self.standardPath(resolvedCopy.path) == resolvedOwn.path {
+                return false
+            }
+            return !fileSystem.isSameItem(resolvedCopy, as: resolvedOwn.url)
+        }
     }
 
     /// A second install with the same bundle ID shares every file, so removing one app's data would
@@ -290,14 +308,14 @@ nonisolated struct RelatedItemScanner: Sendable {
     }
 
     /// The receipt only says where the cask's own data may be, so a row can be ticked only when its name
-    /// also ties it to this app; anything else is shown locked. Rows sit exactly one level inside a
-    /// known folder, the Library's minimum depth.
+    /// also ties it to this app; anything else is shown locked. Rows sit at `homebrewRowDepth`, one
+    /// level inside a known top-level Library folder.
     private func homebrewCandidates(
         _ receipt: HomebrewReceipt?, target: UninstallTarget, nameIsCertain: Bool
     ) -> [Candidate] {
         guard let receipt else { return [] }
         return receipt.cleanupPaths.compactMap { url in
-            guard let parts = library.components(of: url), parts.count == UserLibrary.minimumDepth,
+            guard let parts = library.components(of: url), parts.count == Self.homebrewRowDepth,
                   let first = parts.first
             else { return nil }
             if Self.guardedFolders.contains(first) {

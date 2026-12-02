@@ -136,6 +136,10 @@ final nonisolated class SandboxFileSystem: FileSystemProtocol, @unchecked Sendab
         system.resolvingSymlinks(url)
     }
 
+    func isSameItem(_ first: URL, as second: URL) -> Bool {
+        inside(first.path) && inside(second.path) && system.isSameItem(first, as: second)
+    }
+
     func readData(at url: URL, maxBytes: Int) -> Data? {
         inside(url.path) ? system.readData(at: url, maxBytes: maxBytes) : nil
     }

@@ -397,6 +397,10 @@ private final nonisolated class NonDirectoryCopyFileSystem: FileSystemProtocol, 
         base.resolvingSymlinks(url)
     }
 
+    func isSameItem(_ first: URL, as second: URL) -> Bool {
+        base.isSameItem(first, as: second)
+    }
+
     func readData(at url: URL, maxBytes: Int) -> Data? {
         base.readData(at: url, maxBytes: maxBytes)
     }
