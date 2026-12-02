@@ -152,19 +152,15 @@ enum BindingTrigger: Hashable, Sendable {
     }
 
     static func parse(_ raw: String) throws(TextSyntaxError) -> BindingTrigger {
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else {
-            throw TextSyntaxError(message: "empty key combination")
-        }
-        // Pass raw un-trimmed text to `TrackpadGesture.named` so leading or trailing tabs and
-        // Unicode whitespace are rejected consistently rather than silently stripped.
+        // Pass raw un-trimmed text to every parser so each owns its whitespace contract: gestures
+        // reject non-ASCII-space whitespace, while key chords reject newlines and control breaks.
         if let gesture = TrackpadGesture.named(raw) {
             return .gesture(gesture)
         }
         if TrackpadGesture.looksLikeGesture(raw) {
             throw TextSyntaxError(message: "unknown gesture name '\(raw)'")
         }
-        return try .key(KeyChord.parse(trimmed))
+        return try .key(KeyChord.parse(raw))
     }
 }
 

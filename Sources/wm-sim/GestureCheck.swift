@@ -162,17 +162,24 @@ enum GestureCheck {
     /// Generates either a structured multi-frame hand gesture (so swipes, pinches, and lifts are
     /// thoroughly exercised) or chaotic/adversarial frames (non-finite floats, huge counts, jitter).
     private static func makePlacementBatch(_ generator: inout SeededGenerator, maxFrames: Int) -> [TouchFrame] {
-        let kind = BatchKind.allCases[generator.index(below: BatchKind.allCases.count)]
-        if kind == .chaos || maxFrames < Limit.minimumStructuredFrames {
+        guard maxFrames >= Limit.minimumStructuredFrames else {
             return [makeChaoticFrame(&generator)]
         }
-        let length = min(maxFrames, Limit.placementFrames)
-        let fingerCount = switch kind {
-        case .fourFinger: GestureRecognizer.Threshold.swipeFingerCount
-        case .fiveFinger: GestureRecognizer.Threshold.maximumPinchFingers
-        case .twoOrThreeFinger: Synthetic.twoFingerMinimum + generator.index(below: Synthetic.twoOrThreeSpread)
-        case .arbitrary, .chaos: 1 + generator.index(below: Limit.maxSyntheticFingers)
+        let kind = BatchKind.allCases[generator.index(below: BatchKind.allCases.count)]
+        let fingerCount: Int
+        switch kind {
+        case .chaos:
+            return [makeChaoticFrame(&generator)]
+        case .fourFinger:
+            fingerCount = GestureRecognizer.Threshold.swipeFingerCount
+        case .fiveFinger:
+            fingerCount = GestureRecognizer.Threshold.maximumPinchFingers
+        case .twoOrThreeFinger:
+            fingerCount = Synthetic.twoFingerMinimum + generator.index(below: Synthetic.twoOrThreeSpread)
+        case .arbitrary:
+            fingerCount = 1 + generator.index(below: Limit.maxSyntheticFingers)
         }
+        let length = min(maxFrames, Limit.placementFrames)
         let gesture = TrackpadGesture.allCases[generator.index(below: TrackpadGesture.allCases.count)]
         return synthesizePlacement(fingerCount: fingerCount, gesture: gesture, length: length)
     }

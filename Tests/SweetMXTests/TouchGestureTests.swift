@@ -183,6 +183,15 @@ final class TouchGestureTests: XCTestCase {
                 )
             }
         }
+
+        // Key-chord bindings must keep rejecting newline and Unicode line-break wrappers.
+        let rejectedChordTOMLs = [
+            "[bindings]\n\"\\nctrl+opt+h\\n\" = \"grid left\"",
+            "[bindings]\n\"\\u2028ctrl+opt+h\" = \"grid left\"",
+        ]
+        for toml in rejectedChordTOMLs {
+            XCTAssertThrowsError(try WMConfig.parse(toml), "Expected newline-wrapped chord to fail: \(toml)")
+        }
     }
 
     func testSystemTrackpadConflictDetectionRespectsPreferencesAndBindings() throws {
