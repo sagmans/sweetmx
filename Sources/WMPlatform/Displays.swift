@@ -202,9 +202,9 @@ public struct Display: Equatable, Sendable {
         guard let primary = monitors.first else { return nil }
         let otherRects = monitors.dropFirst().map(\.frame)
         let fallbackCorner = chooseHidingCorner(main: primary.frame, others: otherRects)
-        var corners: [DisplayID: HidingCorner] = [:]
+        var corners: [DisplayID: HidingCorner] = [primary.id: fallbackCorner]
         corners.reserveCapacity(monitors.count)
-        for monitor in monitors {
+        for monitor in monitors.dropFirst() {
             let siblings = monitors.compactMap { $0.id == monitor.id ? nil : $0.frame }
             corners[monitor.id] = unobstructedCorner(for: monitor.frame, others: siblings) ?? fallbackCorner
         }

@@ -171,10 +171,11 @@ extension TilingRun {
         return .event(.created(id, workspace: workspace, display: display))
     }
 
-    /// Physical display owning `frame`, or `nil` when `frame` rests at the hiding corner so
-    /// callers fall back cleanly instead of pinning hidden windows to the corner's monitor.
+    /// Physical display owning `frame`, or `nil` when `frame` is unusable or rests at a hiding
+    /// corner so callers fail closed instead of pinning untrusted or hidden frames to the primary
+    /// display.
     private func visibleDisplay(for frame: Rect) -> DisplayID? {
-        guard !configuration.display.isHidden(frame, tolerance: AccessibleWindow.frameTolerance) else {
+        guard frame.isUsable, !configuration.display.isHidden(frame, tolerance: AccessibleWindow.frameTolerance) else {
             return nil
         }
         return configuration.display.displayID(containing: frame)
@@ -194,8 +195,8 @@ extension TilingRun {
                 display: visibleDisplay(for: recorded.original)
             )
         }
-        if let display = visibleDisplay(for: frame) {
-            return InitialFrame(original: frame, isInPlace: true, display: display)
+        if !configuration.display.isHidden(frame, tolerance: AccessibleWindow.frameTolerance) {
+            return InitialFrame(original: frame, isInPlace: true, display: visibleDisplay(for: frame))
         }
         let area = configuration.display.tilingArea
         return InitialFrame(

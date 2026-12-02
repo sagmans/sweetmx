@@ -369,14 +369,7 @@ public struct WMState: Equatable, Sendable {
     /// The starting state on one display: one empty workspace at `(0, 0)`. `screen` must be usable
     /// (see `Rect.isUsable`); the layout gives no frame on a screen that is not.
     public init(screen: Rect, gaps: Gaps = .none) {
-        grid = Grid()
-        currentCoord = .origin
-        topology = DisplayTopology(screen: screen)
-        evacuatedDisplays = [:]
-        fullScreenSlots = [:]
-        self.gaps = gaps
-        nodeIDs = NodeIDSource()
-        minimumSizes = [:]
+        self.init(topology: DisplayTopology(screen: screen), gaps: gaps)
     }
 
     /// The starting state across one or more connected displays, all synchronized on workspace
@@ -384,6 +377,10 @@ public struct WMState: Equatable, Sendable {
     /// usable display rectangle.
     public init?(displays screens: [DisplayScreen], gaps: Gaps = .none) {
         guard let topology = DisplayTopology(screens: screens) else { return nil }
+        self.init(topology: topology, gaps: gaps)
+    }
+
+    private init(topology: DisplayTopology, gaps: Gaps) {
         grid = Grid()
         currentCoord = .origin
         self.topology = topology
@@ -466,7 +463,7 @@ public struct WMState: Equatable, Sendable {
     /// deterministically.
     public func preferredWindow(among candidates: Set<WindowID>) -> WindowID? {
         guard !candidates.isEmpty else { return nil }
-        var best: (tier: Int, y: Int, x: Int, display: DisplayID, id: WindowID)?
+        var best: (tier: Int, coord: Coord, display: DisplayID, id: WindowID)?
         for (coord, cell) in grid.cells {
             let isCurrentWorkspace = coord == currentCoord
             for (display, workspace) in cell.displays {
@@ -481,7 +478,7 @@ public struct WMState: Equatable, Sendable {
                         focused: focused,
                         visible: visible
                     )
-                    let rank = (tier: tier, y: coord.y, x: coord.x, display: display, id: id)
+                    let rank = (tier: tier, coord: coord, display: display, id: id)
                     if best.map({ rank < $0 }) ?? true {
                         best = rank
                     }

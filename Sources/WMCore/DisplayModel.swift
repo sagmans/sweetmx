@@ -67,7 +67,7 @@ struct DisplayTopology: Equatable, Sendable {
     /// `screens`; every sound state holds `screens[focused]`.
     private static let emptyScreen = Rect(x: 0, y: 0, width: 0, height: 0)
 
-    var screens: [DisplayID: Rect]
+    private(set) var screens: [DisplayID: Rect]
     /// Primary display reported first by macOS; receives evacuated windows on disconnect.
     private(set) var primary: DisplayID
     private(set) var focused: DisplayID

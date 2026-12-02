@@ -352,7 +352,10 @@ extension TilingRun {
         case .follow:
             step([.event(.focused(focused))], raise: false)
         case let .restore(target):
-            _ = attempt(on: target) { window throws(AccessibilityFailure) in try window.raise() }
+            guard let targetRef = windowRef(for: target),
+                  attempt(on: target, { window throws(AccessibilityFailure) in try window.raise() }) != nil
+            else { return }
+            focusTracker.noteBounceRestored(targetRef)
         }
     }
 }
