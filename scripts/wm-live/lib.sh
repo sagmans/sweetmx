@@ -198,9 +198,9 @@ query() {
 	ctl query >"$scratch/query.json"
 }
 
-# tiled_count: how many windows the model has on the screen.
+# tiled_count: how many windows the model has on the focused display's workspace.
 tiled_count() {
-	jq '[.windows[] | select(.frame)] | length' "$scratch/query.json"
+	jq '.workspace as $ws | [.windows[] | select(.frame and .workspace.x == $ws.x and .workspace.y == $ws.y)] | length' "$scratch/query.json"
 }
 
 # frames_match_subset <expected_frames_json> <pid>...: verifies every window in

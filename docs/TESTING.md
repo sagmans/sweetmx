@@ -438,12 +438,12 @@ No check moves a window that it did not open.
 | `hotkeys_switch_off`             | `Cmd+1` is intercepted while tiling is on, and reaches the focused app after `wmctl off`.                                                                |
 | `hotkeys_launcher`               | `Cmd+Space` and `Opt+Space` still open App Search and Clipboard History while tiling is on.                                                              |
 | `hotkeys_timing`                 | Median latency from synthetic key press to command dispatch (no window moves) is under 5 ms.                                                             |
-| `grid_switch`                    | 3 windows on workspace 1 + 2 on workspace 2 across 20 switches keep exact frames with the opposite workspace hidden and live menu bar updates.           |
+| `grid_switch`                    | 3 windows on workspace 1 + 2 on workspace A across 20 switches keep exact frames with the opposite workspace hidden and live menu bar updates.           |
 | `zoom_create`                    | Zoom in, open 2 windows, zoom out matches `wm-sim` scenario 3 within 2 pt and captures `p4-zoom-before.png` / `p4-zoom-after.png`.                       |
 | `grid_empty_cell`                | Moving up into `(0,-1)`, opening a window, moving down and back preserves the window and updates the unnamed menu bar label.                             |
-| `app_search_workspace`           | Picking a running TextEdit on workspace 1 via App Search while on workspace 2 switches SweetMX directly to workspace 1.                                  |
+| `app_search_workspace`           | Picking a running TextEdit on workspace 1 via App Search while on workspace A switches SweetMX directly to workspace 1.                                  |
 | `clipboard_paste_zoomed`         | Pasting from Clipboard History while zoomed lands in the zoomed window without disturbing `viewRoot` or revealing hidden siblings.                       |
-| `quit_zoomed_restore`            | Quitting SweetMX while zoomed on workspace 3 restores every window across all workspaces to its original frame.                                          |
+| `quit_zoomed_restore`            | Quitting SweetMX while zoomed on workspace B restores every window across all workspaces to its original frame.                                          |
 | `sigkill_multi_workspace_rescue` | `SIGKILL` while zoomed across 3 workspaces writes `0600`/`0700` `wm-rescue.json`; restarting with tiling off restores every window and deletes the file. |
 | `native_fullscreen_roundtrip`    | Toggling native macOS full screen removes the middle window so siblings fill the screen; exiting returns it to its exact middle slot.                    |
 | `app_rule_placement`             | `[[rules]]` places TextEdit onto workspace `W` at start, then live reload to `float = true` releases it cleanly from the tree.                           |
