@@ -108,10 +108,16 @@ final class ApplicationObserver {
 /// Questions for the window server, which answers at once and needs no permission.
 enum WindowServer {
     /// Owning process ID of `window` according to the window server, or nil when closed.
-    /// Used both to tell closed windows from windows on another Space and to verify ownership
-    /// before startup crash rescue moves a persisted window ID.
+    ///
+    /// Uses `CGWindowListCreateDescriptionFromArray` instead of `.optionIncludingWindow` because
+    /// `.optionIncludingWindow` omits off-screen, other-Space, native full-screen, and locked-screen
+    /// windows, which would falsely report live windows as closed during full-screen transitions or
+    /// launch crash rescue.
     static func ownerPID(of window: WindowID) -> pid_t? {
-        guard let list = CGWindowListCopyWindowInfo([.optionIncludingWindow], window.rawValue) as? [[String: Any]],
+        guard window.rawValue != 0 else { return nil }
+        var rawID = UnsafeRawPointer(bitPattern: UInt(window.rawValue))
+        guard let ids = CFArrayCreate(kCFAllocatorDefault, &rawID, 1, nil),
+              let list = CGWindowListCreateDescriptionFromArray(ids) as? [[String: Any]],
               let entry = list.first,
               let owner = entry[kCGWindowOwnerPID as String] as? NSNumber
         else { return nil }

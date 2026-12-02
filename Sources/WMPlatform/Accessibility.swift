@@ -85,6 +85,16 @@ struct AccessibleApplication {
     }
 }
 
+/// How tiling treats one real Accessibility window after inspecting its attributes once.
+enum WindowClassification: Equatable, Sendable {
+    /// A standard resizable window on the active desktop Space that tiling manages.
+    case tileable
+    /// A standard window currently held by macOS in a native full-screen Space.
+    case fullScreen
+    /// A dialog, sheet, panel, minimized, modal, or fixed-size window left unmanaged.
+    case floating
+}
+
 /// One real window.
 struct AccessibleWindow {
     /// Sizes and positions are whole points; a difference below this is rounding, not a refusal.
@@ -102,27 +112,30 @@ struct AccessibleWindow {
         AXUIElementSetMessagingTimeout(element, AccessibleApplication.messageTimeout)
     }
 
-    /// True while macOS holds this window in a native full-screen Space.
+    /// True while macOS holds this window in a native full-screen Space. Used when probing a
+    /// retained window element that disappeared from the desktop Space's `kAXWindowsAttribute`.
     func isFullScreen() throws(AccessibilityFailure) -> Bool {
         try Accessibility.value(element, Accessibility.fullScreenAttribute) ?? false
     }
 
-    /// True for a window that tiling may move and size: a plain document window that is on the
-    /// screen and can change size. Everything else floats: dialogs, sheets, panels, fixed-size
-    /// windows, minimized and full-screen windows.
-    func isTileable() throws(AccessibilityFailure) -> Bool {
+    /// Classifies this window in a single Accessibility attribute pass so `AXFullScreen` is never
+    /// queried twice across `Listing` or `settle`.
+    func classify() throws(AccessibilityFailure) -> WindowClassification {
         let role: String? = try Accessibility.value(element, kAXRoleAttribute)
         let subrole: String? = try Accessibility.value(element, kAXSubroleAttribute)
-        guard role == kAXWindowRole, subrole == kAXStandardWindowSubrole else { return false }
-        for state in [kAXMinimizedAttribute, kAXModalAttribute, Accessibility.fullScreenAttribute] {
+        guard role == kAXWindowRole, subrole == kAXStandardWindowSubrole else { return .floating }
+        if try isFullScreen() {
+            return .fullScreen
+        }
+        for state in [kAXMinimizedAttribute, kAXModalAttribute] {
             if try Accessibility.value(element, state) ?? false {
-                return false
+                return .floating
             }
         }
         var resizable: DarwinBoolean = false
         let error = AXUIElementIsAttributeSettable(element, kAXSizeAttribute as CFString, &resizable)
         guard error == .success else { throw AccessibilityFailure(error) }
-        return resizable.boolValue
+        return resizable.boolValue ? .tileable : .floating
     }
 
     func size() throws(AccessibilityFailure) -> Size {

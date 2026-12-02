@@ -150,21 +150,19 @@ public final class WindowEngine: @unchecked Sendable {
     /// windows left hidden by an earlier crash or `SIGKILL` even if tiling starts off.
     public static func rescueOnLaunch(
         rescueFileURL: URL,
-        display: Display,
+        display: Display?,
         logSubsystem: String,
         isTrusted: @escaping @Sendable () -> Bool = { AXIsProcessTrusted() }
     ) {
         sharedQueue.async {
             let logger = Logger(subsystem: logSubsystem, category: Self.logCategory)
-            CrashRescue.configure(fileURL: rescueFileURL)
-            StrandedWindows.updateDisplay(display)
-            let unrestored = CrashRescueStore.restoreOnLaunch(
-                from: rescueFileURL,
-                display: display,
+            let context = LaunchRescue.Context(
+                rescueFileURL: rescueFileURL,
                 isTrusted: isTrusted,
+                queue: sharedQueue,
                 logger: logger
             )
-            StrandedWindows.add(unrestored, display: display, retryOn: sharedQueue)
+            LaunchRescue.restoreOnLaunch(context: context, display: display)
         }
     }
 
@@ -230,13 +228,6 @@ public final class WindowEngine: @unchecked Sendable {
         queue.async { self.run?.setRules(rules) }
     }
 
-    /// Looks at every app again and gives every window its frame again. For the moments when
-    /// apps could not be asked and sent no news: while the screen is locked, the system answers
-    /// for no window.
-    public func refresh() {
-        queue.async { self.run?.refresh() }
-    }
-
     /// Runs `command` asynchronously without reading every window's frame back afterward.
     ///
     /// Used by production hotkey dispatch so keypresses never pay cross-process AX frame reads
@@ -274,6 +265,17 @@ public final class WindowEngine: @unchecked Sendable {
             return
         }
         Accessibility.limitMessageTime()
+        // Rescue any deferred or unscanned crash-rescue records before enabling live mirroring or
+        // scanning windows, so previously hidden windows return to their true frames first.
+        if let rescueFileURL = configuration.rescueFileURL {
+            let context = LaunchRescue.Context(
+                rescueFileURL: rescueFileURL,
+                isTrusted: configuration.isTrusted,
+                queue: queue,
+                logger: logger
+            )
+            LaunchRescue.retryDeferred(context: context, display: configuration.display)
+        }
         CrashRescue.configure(fileURL: configuration.rescueFileURL)
         CrashRescue.install()
         StrandedWindows.updateDisplay(configuration.display)
@@ -299,7 +301,7 @@ public final class WindowEngine: @unchecked Sendable {
         let stranded = run.end()
         // In this order, so no window is off both lists of the crash rescue for a moment.
         StrandedWindows.add(stranded, display: run.currentDisplay, retryOn: queue)
-        CrashRescue.remember([])
+        CrashRescue.remember([], slot: .hidden)
         logger.info("Window tiling stopped: operation=stop windows=\(run.windowCount, privacy: .public) stranded=\(stranded.count, privacy: .public)")
     }
 

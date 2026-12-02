@@ -212,13 +212,11 @@ final class WindowManagerController {
     /// Restores any windows left hidden on disk by an earlier crash or `SIGKILL` before tiling
     /// starts, regardless of whether the window manager preference is currently on or off.
     func rescueCrashedWindowsOnLaunch() {
-        guard let display = Display.current() else { return }
-        let withdrawn = overrides.permissionWithdrawn
         WindowEngine.rescueOnLaunch(
             rescueFileURL: rescueFileURL(),
-            display: display,
+            display: Display.current(),
             logSubsystem: LogSubsystem.name,
-            isTrusted: { AXIsProcessTrusted() && !withdrawn() }
+            isTrusted: trustCheck()
         )
     }
 
@@ -289,7 +287,7 @@ final class WindowManagerController {
             self?.handleHotkey(chord: chord, action: action)
         }
         engine.start(engineConfig, applications: NSWorkspace.shared.runningApplications.map(Self.application))
-        observeApplications(engine)
+        observeSystemEvents(engine)
         observeEndSignals()
         currentWorkspaceSummary = WorkspaceSummary(coord: .origin, zoomDepth: 0)
         status = .on
@@ -350,16 +348,20 @@ final class WindowManagerController {
         engine = nil
     }
 
-    private func configuration(display: Display, gaps: Gaps, rules: AppRuleTable) -> WindowEngine.Configuration {
+    private func trustCheck() -> @Sendable () -> Bool {
         let withdrawn = overrides.permissionWithdrawn
-        return WindowEngine.Configuration(
+        return { AXIsProcessTrusted() && !withdrawn() }
+    }
+
+    private func configuration(display: Display, gaps: Gaps, rules: AppRuleTable) -> WindowEngine.Configuration {
+        WindowEngine.Configuration(
             display: display,
             gaps: gaps,
             rules: rules,
             ownProcessID: ProcessInfo.processInfo.processIdentifier,
             scope: overrides.scope,
             rescueFileURL: rescueFileURL(),
-            isTrusted: { AXIsProcessTrusted() && !withdrawn() },
+            isTrusted: trustCheck(),
             logSubsystem: LogSubsystem.name
         )
     }
@@ -440,7 +442,7 @@ final class WindowManagerController {
 
     // MARK: - News for the engine
 
-    private func observeApplications(_ engine: WindowEngine) {
+    private func observeSystemEvents(_ engine: WindowEngine) {
         let workspace = NSWorkspace.shared.notificationCenter
         let changes = [
             NSWorkspace.didLaunchApplicationNotification,

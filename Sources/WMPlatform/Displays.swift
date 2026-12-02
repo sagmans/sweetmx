@@ -102,10 +102,9 @@ public struct Display: Equatable, Sendable {
     /// How much of a hidden window stays on the display, in points. macOS moves a window back
     /// when no part of it is on any display.
     static let hiddenInset = 1.0
-    /// Minimum overlap required before a restored window is considered comfortably reachable on a
-    /// connected monitor without clamping.
-    private static let minimumReachableWidth = 100.0
-    private static let minimumReachableHeight = 60.0
+    /// Tolerance along a monitor's top edge when deciding whether a restored title bar is already
+    /// comfortably reachable without clamping.
+    private static let edgeTolerance = 1.0
     private static let minimumTitleBarHeight = 40.0
     private static let screenNumberKey = NSDeviceDescriptionKey("NSScreenNumber")
 
@@ -196,22 +195,21 @@ public struct Display: Equatable, Sendable {
     }
 
     private func isReachableOnConnectedMonitor(_ rect: Rect) -> Bool {
-        let neededWidth = min(rect.width, Self.minimumReachableWidth)
-        let neededHeight = min(rect.height, Self.minimumReachableHeight)
+        let neededWidth = min(rect.width, Size.smallestWindow.width)
+        let neededHeight = min(rect.height, Size.smallestWindow.height)
         let titleBarNeed = min(rect.height, Self.minimumTitleBarHeight)
         return monitors.contains { monitor in
             let area = monitor.tilingArea
-            let overlapW = min(rect.maxX, area.maxX) - max(rect.x, area.x)
-            let overlapH = min(rect.maxY, area.maxY) - max(rect.y, area.y)
-            return overlapW >= neededWidth
-                && overlapH >= neededHeight
-                && rect.y >= area.y - 1
+            let shared = Self.overlap(of: rect, with: area)
+            return shared.width >= neededWidth
+                && shared.height >= neededHeight
+                && rect.y >= area.y - Self.edgeTolerance
                 && rect.y <= area.maxY - titleBarNeed
         }
     }
 
     private func nearestMonitor(to rect: Rect) -> Monitor {
-        guard rect.x.isFinite, rect.y.isFinite, rect.width.isFinite, rect.height.isFinite else {
+        guard rect.isUsable else {
             return monitors[0]
         }
         let cx = rect.x + rect.width / 2
@@ -221,11 +219,14 @@ public struct Display: Equatable, Sendable {
         } ?? monitors[0]
     }
 
+    private static func overlap(of lhs: Rect, with rhs: Rect) -> (width: Double, height: Double) {
+        (min(lhs.maxX, rhs.maxX) - max(lhs.x, rhs.x), min(lhs.maxY, rhs.maxY) - max(lhs.y, rhs.y))
+    }
+
     private static func overlapArea(_ lhs: Rect, _ rhs: Rect) -> Double {
-        let width = min(lhs.maxX, rhs.maxX) - max(lhs.x, rhs.x)
-        let height = min(lhs.maxY, rhs.maxY) - max(lhs.y, rhs.y)
-        guard width > 0, height > 0 else { return 0 }
-        return width * height
+        let shared = overlap(of: lhs, with: rhs)
+        guard shared.width > 0, shared.height > 0 else { return 0 }
+        return shared.width * shared.height
     }
 
     private static func squaredDistance(cx: Double, cy: Double, to rect: Rect) -> Double {

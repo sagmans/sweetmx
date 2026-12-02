@@ -43,9 +43,15 @@ enum StrandedWindows {
     private static let store = Mutex(Store())
 
     /// Updates the display geometry used to clamp restored frames when a monitor disconnects.
+    /// Avoids publishing when no stranded entries exist so an empty store never overwrites disk.
     static func updateDisplay(_ display: Display) {
-        store.withLock { $0.display = display }
-        publish()
+        let hasEntries = store.withLock { store -> Bool in
+            store.display = display
+            return !store.entries.isEmpty
+        }
+        if hasEntries {
+            publish()
+        }
     }
 
     /// Two-pass restore shared by `TilingRun.end()`, `retry()`, and startup crash rescue: reveal
@@ -129,14 +135,22 @@ enum StrandedWindows {
         }
     }
 
+    /// Latest display geometry recorded for clamping stranded retries.
+    static var currentDisplay: Display? {
+        store.withLock { $0.display }
+    }
+
     /// A run found the window and gives it back itself from now on. Returns the frame on record
     /// and whether the window may still sit at the hiding corner.
     static func adopt(_ id: WindowID) -> (original: Rect, needsReveal: Bool)? {
-        let entry = store.withLock { $0.entries.removeValue(forKey: id) }
-        if entry != nil {
+        if let entry = store.withLock({ $0.entries.removeValue(forKey: id) }) {
             publish()
+            return (entry.original, entry.needsReveal)
         }
-        return entry.map { ($0.original, $0.needsReveal) }
+        if let deferredOriginal = CrashRescue.adoptDeferred(id) {
+            return (deferredOriginal, true)
+        }
+        return nil
     }
 
     /// Asks each window once to go back. A window that moved, or that closed, leaves the list.
@@ -184,6 +198,6 @@ enum StrandedWindows {
                 display: store.display
             )
         }
-        CrashRescue.rememberStranded(snapshot.records, clampTo: snapshot.display)
+        CrashRescue.remember(snapshot.records, slot: .stranded, clampTo: snapshot.display)
     }
 }
