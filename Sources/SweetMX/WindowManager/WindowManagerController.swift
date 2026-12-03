@@ -88,8 +88,6 @@ final class WindowManagerController {
     var onWorkspaceIndicatorChange: ((WorkspaceIndicator?) -> Void)?
     /// Called whenever trackpad gesture conflict or unavailability state changes.
     var onGestureNoticeChange: ((GestureNotice) -> Void)?
-    /// Called when persisted window manager settings change so durable app settings stay in sync.
-    var onSettingsChange: (() -> Void)?
     /// Supplies SweetMX's active launcher shortcuts so colliding bindings are rejected with the owner name.
     var reservedShortcuts: () -> [ReservedShortcut] = { ReservedShortcut.defaults }
     /// Called immediately when a bound window manager hotkey fires, before any window movement begins.
@@ -157,9 +155,6 @@ final class WindowManagerController {
         gestureCoordinator = GestureCoordinator(preferences: preferences, logSubsystem: LogSubsystem.name)
         gestureCoordinator.onNoticeChange = { [weak self] notice in
             self?.onGestureNoticeChange?(notice)
-        }
-        gestureCoordinator.onGuidanceShownChange = { [weak self] in
-            self?.onSettingsChange?()
         }
     }
 
@@ -256,21 +251,16 @@ final class WindowManagerController {
 
     /// Coordinates crash rescue and tiling startup at launch.
     ///
-    /// When the user chose tiling and Accessibility plus a display are ready, starts tiling
-    /// directly so `WindowEngine` adopts deferred crash-rescue records and replays
-    /// `wm-session.json` in one pass without flashing hidden windows onto Workspace 1. Otherwise
-    /// runs standalone crash rescue (returning hidden windows when tiling is off, or deferring
-    /// rescue while untrusted) without touching `wm-session.json`.
+    /// When the user chose tiling and Accessibility plus a display are ready, `start(interactive:)`
+    /// starts `WindowEngine` directly so deferred crash-rescue records are adopted during session
+    /// replay without flashing hidden windows onto Workspace 1. Otherwise runs standalone crash
+    /// rescue without touching `wm-session.json`.
     func startOnLaunch() {
-        guard preferences.bool(forKey: Self.preferenceKey) else {
-            rescueCrashedWindowsOnLaunch()
-            return
+        if preferences.bool(forKey: Self.preferenceKey) {
+            start(interactive: false)
         }
-        if isTrusted(prompt: false), Display.current() != nil {
-            enable(interactive: false, remember: false)
-        } else {
+        if engine == nil {
             rescueCrashedWindowsOnLaunch()
-            enable(interactive: false, remember: false)
         }
     }
 
@@ -280,7 +270,6 @@ final class WindowManagerController {
     func enable(interactive: Bool, remember: Bool = true) {
         if remember {
             preferences.set(true, forKey: Self.preferenceKey)
-            onSettingsChange?()
         }
         start(interactive: interactive)
     }
@@ -290,7 +279,6 @@ final class WindowManagerController {
     func disable(remember: Bool = true, whenStopped: @escaping @Sendable () -> Void = {}) {
         if remember {
             preferences.set(false, forKey: Self.preferenceKey)
-            onSettingsChange?()
         }
         stop(whenStopped: whenStopped)
     }
@@ -478,9 +466,7 @@ final class WindowManagerController {
     }
 
     private func dataDirectoryURL() -> URL {
-        let appSupport = fileManager.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
-            ?? fileManager.homeDirectoryForCurrentUser
-        return appSupport.appendingPathComponent(AppDataLocation.folderName, isDirectory: true)
+        AppDataLocation.directoryURL(fileManager: fileManager)
     }
 
     private func configURL() -> URL {

@@ -76,8 +76,6 @@ final class HotkeyManager {
     /// Optional conflict check owned by another subsystem (such as the window manager); returns a
     /// human-readable owner description when `chord` is already claimed.
     var externalConflict: ((KeyChord) -> String?)?
-    /// Notified whenever a launcher shortcut preference is persisted so durable settings stay synced.
-    var onPreferenceChange: (() -> Void)?
     private var eventHandler: EventHandlerRef?
     private var active: [HotkeyMode: Registration] = [:]
     private var nextID: UInt32 = 1
@@ -125,7 +123,6 @@ final class HotkeyManager {
         let result = register(preset, for: mode)
         if result == .chosen {
             preferences.set(preset.rawValue, forKey: Self.preferenceKey(for: mode))
-            onPreferenceChange?()
         }
         return result
     }

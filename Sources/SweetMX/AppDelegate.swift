@@ -44,6 +44,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         static let searchHelp = "Type to search applications or clipboard history."
     }
 
+    /// Linear lifecycle stages guarding graceful-exit flushing against duplicate runs or premature
+    /// teardown when `RelaunchHandoff` aborts before services start.
+    private enum LifecyclePhase {
+        case launching
+        case running
+        case terminating
+    }
+
     private var hotkeyManager: HotkeyManager?
     private var appSettingsStore: AppSettingsStore?
     private var launcher: LauncherController?
@@ -51,9 +59,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var clipboardManager: ClipboardManager?
     private var statusItem: NSStatusItem?
     private var signalSources: [DispatchSourceSignal] = []
-    private var hasStartedServices = false
-    private var isHandlingTerminationSignal = false
-    private var hasFlushedForExit = false
+    private var lifecyclePhase: LifecyclePhase = .launching
     private let loginItemMenu = LoginItemMenu()
     private let windowManager = WindowManagerController()
     private lazy var windowManagerMenu = WindowManagerMenu(controller: windowManager) { [weak self] in
@@ -111,7 +117,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let appSettingsStore = AppSettingsStore()
         appSettingsStore.bootstrap()
         self.appSettingsStore = appSettingsStore
-        hasStartedServices = true
+        lifecyclePhase = .running
         installEndSignalHandlers()
 
         // UI first: show/typing must never wait on indexing/persistence.
@@ -131,9 +137,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         // Load clipboard history asynchronously and start monitoring.
         let clipboardManager = ClipboardManager(capturePreferences: .standard, loadSynchronously: false)
-        clipboardManager.onCapturePausedChange = { [weak appSettingsStore] _ in
-            appSettingsStore?.syncFromDefaultsAndSave()
-        }
         self.clipboardManager = clipboardManager
         launcher.setClipboardManager(clipboardManager)
 
@@ -151,13 +154,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         hotkeyManager.externalConflict = { [weak self] chord in
             self?.windowManager.activeBindingDescription(for: chord)
         }
-        hotkeyManager.onPreferenceChange = { [weak appSettingsStore] in
-            appSettingsStore?.syncFromDefaultsAndSave()
-        }
         self.hotkeyManager = hotkeyManager
-        windowManager.onSettingsChange = { [weak appSettingsStore] in
-            appSettingsStore?.syncFromDefaultsAndSave()
-        }
         windowManager.reservedShortcuts = { [weak hotkeyManager] in
             hotkeyManager?.reservedShortcuts() ?? ReservedShortcut.defaults
         }
@@ -205,12 +202,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     /// Idempotent graceful-exit flush shared by `SIGTERM`/`SIGINT`/`SIGHUP` and normal menu quit.
     private func flushAllStateForExit() {
-        guard hasStartedServices, !hasFlushedForExit else { return }
-        hasFlushedForExit = true
+        guard lifecyclePhase == .running else { return }
+        lifecyclePhase = .terminating
         // Before the stores flush: windows are what the user sees first if quitting is cut short.
         windowManager.stopForExit()
         hotkeyManager?.stop()
-        appSettingsStore?.flush()
+        appSettingsStore?.syncFromDefaultsAndSave()
         clipboardManager?.flushPendingPersistence()
         launcher?.flushPendingPersistence()
     }
@@ -232,8 +229,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func handleTerminationSignal(_ number: Int32) {
-        guard !isHandlingTerminationSignal else { return }
-        isHandlingTerminationSignal = true
+        guard lifecyclePhase == .running else { return }
         logger.notice("Ending on a signal: signal=\(number, privacy: .public)")
         flushAllStateForExit()
         if NSApp.modalWindow != nil {

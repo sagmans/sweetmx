@@ -239,8 +239,6 @@ final nonisolated class ClipboardManager: @unchecked Sendable {
     /// "Copied from".
     private let ownBundleID: String?
     private let capturePreferences: UserDefaults?
-    /// Notified whenever the user toggles clipboard capture pause so durable settings stay synced.
-    @MainActor var onCapturePausedChange: ((Bool) -> Void)?
     @MainActor private(set) var isCapturePaused: Bool
     private var lastChangeCount: Int = 0
     @MainActor private(set) var readAccess: ClipboardReadAccess
@@ -388,7 +386,6 @@ final nonisolated class ClipboardManager: @unchecked Sendable {
     func toggleCapturePaused() {
         isCapturePaused.toggle()
         capturePreferences?.set(isCapturePaused, forKey: Self.capturePausedKey)
-        onCapturePausedChange?(isCapturePaused)
         if isCapturePaused {
             stopMonitoring()
         } else {
