@@ -11,7 +11,6 @@ enum SessionCheck {
     private enum Limit {
         static let maximumSteps = 1_000_000
         static let maxModelActionsPerSample = 28
-        static let replayCheckInterval = 200
     }
 
     private static let defaultDisplays = [
@@ -53,44 +52,26 @@ enum SessionCheck {
         state: WMState,
         generator: inout SeededGenerator
     ) -> String? {
-        var managed: [WindowID] = []
-        for coord in state.grid.cells.keys.sorted() {
-            guard let cell = state.grid.cells[coord] else { continue }
-            for display in cell.displays.keys.sorted() {
-                managed.append(contentsOf: cell.tree(for: display).windows)
-            }
-        }
-        managed.append(contentsOf: state.fullScreenWindows)
+        let managed = state.orderedWindows
         var metadata: [SessionWindowMetadata] = []
         var liveSameBoot: [SessionLiveWindow] = []
         var liveReboot: [SessionLiveWindow] = []
-        var bundleCounts: [String: Int] = [:]
 
         for (index, id) in managed.enumerated() {
             let pid = Int32(100 + (Int(id.rawValue) % 5))
             let bundle = bundlePool[Int(id.rawValue) % bundlePool.count]
-            let ordinal: Int
-            if let bundle {
-                let key = bundle.lowercased()
-                ordinal = bundleCounts[key, default: 0]
-                bundleCounts[key] = ordinal + 1
-            } else {
-                ordinal = 0
-            }
             let isFS = state.isFullScreen(id)
             let display = state.displayID(of: id)
             metadata.append(SessionWindowMetadata(
                 windowID: id,
                 processID: pid,
                 bundleIdentifier: bundle,
-                ordinal: ordinal,
                 originalFrame: Rect(x: 100, y: 100, width: 600, height: 400)
             ))
             liveSameBoot.append(SessionLiveWindow(
                 id: id,
                 processID: pid,
                 bundleIdentifier: bundle,
-                ordinal: ordinal,
                 display: display,
                 ruleWorkspace: nil,
                 isFullScreen: isFS
@@ -99,7 +80,6 @@ enum SessionCheck {
                 id: WindowID(UInt32(50000 + index + 1)),
                 processID: Int32(9000 + (index % 4)),
                 bundleIdentifier: bundle,
-                ordinal: ordinal,
                 display: display,
                 ruleWorkspace: nil,
                 isFullScreen: isFS
@@ -109,8 +89,7 @@ enum SessionCheck {
         let captured = WMSessionSnapshot.capture(
             from: state,
             windows: metadata,
-            bootSessionID: "boot-fuzz-1",
-            cleanShutdown: false
+            bootSessionID: "boot-fuzz-1"
         )
         guard let encoded = captured.encode(), let decoded = WMSessionSnapshot.decode(from: encoded) else {
             return "captured session snapshot failed encode/decode validation"
@@ -231,7 +210,6 @@ enum SessionCheck {
                 id: WindowID(record.windowID),
                 processID: record.processID,
                 bundleIdentifier: record.bundleIdentifier,
-                ordinal: index,
                 display: displays[index % displays.count].id,
                 ruleWorkspace: nil,
                 isFullScreen: generator.index(below: 8) == 0
@@ -314,13 +292,12 @@ enum SessionCheck {
         minimumSizes: [WMSessionSnapshot.MinimumSizeRecord] = []
     ) -> WMSessionSnapshot {
         let workspaces: [WMSessionSnapshot.WorkspaceCellRecord] = root.map { node in
-            [.init(coord: .init(.origin), displays: [.init(displayID: 1, root: node, viewRoot: viewRoot, focus: focus)])]
+            [.init(coord: .origin, displays: [.init(displayID: 1, root: node, viewRoot: viewRoot, focus: focus)])]
         } ?? []
         return WMSessionSnapshot(
             version: version,
             bootSessionID: bootSessionID,
-            cleanShutdown: true,
-            currentCoord: .init(.origin),
+            currentCoord: .origin,
             focusedDisplay: focusedDisplay,
             workspaces: workspaces,
             windows: windows,
@@ -368,7 +345,7 @@ enum SessionCheck {
             let emptySplit = WMSessionSnapshot.NodeRecord(id: 0, axis: .horizontal, children: [])
             return snapshotFixture(root: emptySplit, viewRoot: 0, focus: 0)
         case 9:
-            let slot = WMSessionSnapshot.FullScreenSlotRecord(windowID: 1, workspace: .init(.origin), displayID: 1, location: .soleRoot)
+            let slot = WMSessionSnapshot.FullScreenSlotRecord(windowID: 1, workspace: .origin, displayID: 1, location: .soleRoot)
             return snapshotFixture(root: leaf1, windows: [meta1], fullScreenSlots: [slot])
         case 10:
             let badBundle = invalidBundleIDs[generator.index(below: invalidBundleIDs.count)]
@@ -377,7 +354,7 @@ enum SessionCheck {
         case 11:
             return snapshotFixture(root: leaf1)
         case 12:
-            let badMeta = WMSessionSnapshot.WindowRecord(windowID: 1, processID: 0, bundleIdentifier: "com.example.a", ordinal: 0, originalFrame: .init(Rect(x: .nan, y: 0, width: 10, height: 10)))
+            let badMeta = WMSessionSnapshot.WindowRecord(windowID: 1, processID: 0, bundleIdentifier: "com.example.a", ordinal: 0, originalFrame: Rect(x: .nan, y: 0, width: 10, height: 10))
             return snapshotFixture(root: leaf1, windows: [badMeta])
         case 13:
             let deepLeafID = UInt64(WMSessionSnapshot.Limit.maxTreeDepth + 5)
@@ -387,7 +364,7 @@ enum SessionCheck {
             }
             return snapshotFixture(root: node, viewRoot: 0, focus: deepLeafID, windows: [meta1])
         case 14:
-            let badMin = WMSessionSnapshot.MinimumSizeRecord(windowID: 1, size: .init(Size(width: 10, height: 10)))
+            let badMin = WMSessionSnapshot.MinimumSizeRecord(windowID: 1, size: Size(width: 10, height: 10))
             return snapshotFixture(root: leaf1, windows: [meta1], minimumSizes: [badMin])
         default:
             let dupOrd = WMSessionSnapshot.WindowRecord(windowID: 2, processID: 100, bundleIdentifier: "COM.EXAMPLE.A", ordinal: 0, originalFrame: nil)
@@ -404,13 +381,13 @@ enum SessionCheck {
         case 2:
             return Data(repeating: UInt8(ascii: " "), count: WMSessionSnapshot.Limit.maxBytes + 1)
         case 3:
-            return Data("{\"version\":1,\"cleanShutdown\":true,\"currentCoord\":{\"x\":0,\"y\":0},\"focusedDisplay\":1,\"workspaces\":[{\"coord\":{\"x\":0,\"y\":0},\"displays\":[]}],\"windows\":[],\"evacuatedDisplays\":[],\"fullScreenSlots\":[],\"minimumSizes\":[]}".utf8)
+            return Data("{\"version\":1,\"currentCoord\":{\"x\":0,\"y\":0},\"focusedDisplay\":1,\"workspaces\":[{\"coord\":{\"x\":0,\"y\":0},\"displays\":[]}],\"windows\":[],\"evacuatedDisplays\":[],\"fullScreenSlots\":[],\"minimumSizes\":[]}".utf8)
         case 4:
             // Deeply nested JSON object beyond maxTreeDepth.
             let depth = 160
-            let open = String(repeating: "{\"id\":1,\"axis\":\"horizontal\",\"children\":[{\"weight\":1,\"node\":", count: depth)
-            let close = String(repeating: "}]}", count: depth)
-            let payload = "{\"version\":1,\"cleanShutdown\":true,\"currentCoord\":{\"x\":0,\"y\":0},\"focusedDisplay\":1,\"workspaces\":[{\"coord\":{\"x\":0,\"y\":0},\"displays\":[{\"displayID\":1,\"viewRoot\":1,\"focus\":1,\"root\":\(open){\"id\":999,\"windowID\":1}\(close)}]}],\"windows\":[{\"windowID\":1,\"processID\":10,\"ordinal\":0}],\"evacuatedDisplays\":[],\"fullScreenSlots\":[],\"minimumSizes\":[]}"
+            let open = String(repeating: "{\"id\":1,\"content\":{\"split\":{\"axis\":\"horizontal\",\"children\":[{\"weight\":1,\"node\":", count: depth)
+            let close = String(repeating: "}]}}}", count: depth)
+            let payload = "{\"version\":1,\"currentCoord\":{\"x\":0,\"y\":0},\"focusedDisplay\":1,\"workspaces\":[{\"coord\":{\"x\":0,\"y\":0},\"displays\":[{\"displayID\":1,\"viewRoot\":1,\"focus\":1,\"root\":\(open){\"id\":999,\"content\":{\"window\":{\"_0\":1}}}\(close)}]}],\"windows\":[{\"windowID\":1,\"processID\":10,\"ordinal\":0}],\"evacuatedDisplays\":[],\"fullScreenSlots\":[],\"minimumSizes\":[]}"
             return Data(payload.utf8)
         default:
             var bytes: [UInt8] = []

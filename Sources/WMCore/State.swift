@@ -73,7 +73,7 @@ public enum Direction: Sendable, CaseIterable {
 
 /// How a split lines up its children: `horizontal` puts them side by side from left to right,
 /// `vertical` stacks them from top to bottom.
-public enum Axis: Sendable, CaseIterable {
+public enum Axis: String, Codable, Sendable, CaseIterable {
     case horizontal
     case vertical
 
@@ -88,7 +88,7 @@ public enum Axis: Sendable, CaseIterable {
 }
 
 /// A cell of the workspace grid. The grid is a sparse map, so it has no edge.
-public struct Coord: Hashable, Comparable, Sendable {
+public struct Coord: Hashable, Comparable, Codable, Sendable {
     public let x: Int
     public let y: Int
 
@@ -121,7 +121,7 @@ public struct Coord: Hashable, Comparable, Sendable {
 
 /// A rectangle in screen points with the origin at the top left and `y` growing downward, as the
 /// Accessibility API reports window frames. Its own type so `WMCore` needs no graphics framework.
-public struct Rect: Equatable, Sendable {
+public struct Rect: Equatable, Codable, Sendable {
     public let x: Double
     public let y: Double
     public let width: Double
@@ -166,7 +166,7 @@ public struct Rect: Equatable, Sendable {
 
 /// A width and a height in points. Its own type, like `Rect`, so `WMCore` needs no graphics
 /// framework.
-public struct Size: Equatable, Sendable {
+public struct Size: Equatable, Codable, Sendable {
     public let width: Double
     public let height: Double
 
@@ -424,6 +424,25 @@ public struct WMState: Equatable, Sendable {
     /// Managed windows currently in macOS native full screen, sorted by window ID.
     public var fullScreenWindows: [WindowID] {
         fullScreenSlots.keys.sorted()
+    }
+
+    /// Deterministic ordering of every window held in the model (workspace trees first in
+    /// `(coord, display, layout)` order, then native full-screen slots in window ID order).
+    public var orderedWindows: [WindowID] {
+        var ordered: [WindowID] = []
+        var seen: Set<WindowID> = []
+        for coord in grid.cells.keys.sorted() {
+            guard let cell = grid.cells[coord] else { continue }
+            for displayID in cell.displays.keys.sorted() {
+                for windowID in cell.tree(for: displayID).windows where seen.insert(windowID).inserted {
+                    ordered.append(windowID)
+                }
+            }
+        }
+        for windowID in fullScreenWindows where seen.insert(windowID).inserted {
+            ordered.append(windowID)
+        }
+        return ordered
     }
 
     /// True when `window` currently has a saved native full-screen slot in the model.

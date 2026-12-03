@@ -32,6 +32,16 @@ public enum PrivateFileStore {
         case unsafe
     }
 
+    /// Result of reading and decoding a validated private JSON value without following symlinks.
+    public enum DecodedOutcome<Value: Sendable>: Sendable {
+        case missing
+        case valid(Value)
+        /// Owned private file whose payload failed decoding or validation.
+        case corrupt
+        /// Parent directory or file failed ownership, symlink, hardlink, permission, or size checks.
+        case unsafe
+    }
+
     /// Result of atomically writing a private file.
     public enum WriteOutcome: Equatable, Sendable {
         case written
@@ -72,6 +82,24 @@ public enum PrivateFileStore {
               let data = readBounded(handle, fd: fd, maxBytes: maxBytes)
         else { return .unsafe }
         return .loaded(data)
+    }
+
+    /// Reads and decodes a private user-owned file within `maxBytes`, classifying missing,
+    /// unsafe, corrupt, and valid payloads identically across all private stores.
+    public static func readDecoded<Value: Sendable>(
+        from url: URL,
+        maxBytes: Int,
+        decode: (Data) -> Value?
+    ) -> DecodedOutcome<Value> {
+        switch read(from: url, maxBytes: maxBytes) {
+        case .missing:
+            return .missing
+        case .unsafe:
+            return .unsafe
+        case let .loaded(data):
+            guard let value = decode(data) else { return .corrupt }
+            return .valid(value)
+        }
     }
 
     /// Atomically writes `data` to `url` with `0700` directory and `0600` file permissions.

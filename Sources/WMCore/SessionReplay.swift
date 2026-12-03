@@ -28,7 +28,7 @@ public extension WMState {
         let isSameBoot = isSameBootSession(snapshotBootID: snapshot.bootSessionID, currentBootID: currentBootSessionID)
         let matching = matchWindows(snapshot: snapshot, liveWindows: cleanLive, isSameBoot: isSameBoot)
 
-        let rebuilder = SessionRebuilder(
+        var rebuilder = SessionRebuilder(
             snapshot: snapshot,
             matching: matching,
             liveWindows: cleanLive
@@ -78,7 +78,8 @@ private struct WindowMatching {
 
 /// Matches saved windows to live windows in two deterministic passes:
 /// 1. Same-boot exact `(windowID, processID)` (plus case-insensitive bundle guard when both present).
-/// 2. Non-PII `(bundleIdentifier, ordinal)` fallback for cross-reboot or unambiguously restarted apps.
+/// 2. Non-PII `(bundleIdentifier, ordinal)` fallback for cross-reboot or unambiguously restarted
+///    apps, using `liveWindows` discovery order as the live ordinal.
 private func matchWindows(
     snapshot: WMSessionSnapshot,
     liveWindows: [SessionLiveWindow],
@@ -143,8 +144,7 @@ private func matchWindows(
         }
 
         let orderedSaved = eligibleSaved.sorted { ($0.ordinal, $0.windowID) < ($1.ordinal, $1.windowID) }
-        let orderedLive = eligibleLive.sorted { ($0.ordinal, $0.id) < ($1.ordinal, $1.id) }
-        for (saved, live) in zip(orderedSaved, orderedLive) {
+        for (saved, live) in zip(orderedSaved, eligibleLive) {
             matching.liveBySavedID[saved.id] = live
             matching.recordByLiveID[live.id] = saved
         }
@@ -160,7 +160,7 @@ private func bundlesCompatible(_ lhs: String?, _ rhs: String?) -> Bool {
 
 /// Reconstructs `WMState` trees, topology evacuations, full-screen transitions, minimum sizes, and
 /// unmatched window placements while re-indexing `NodeID`s densely from 0 to prevent collisions.
-private final class SessionRebuilder {
+private struct SessionRebuilder {
     private let snapshot: WMSessionSnapshot
     private let matching: WindowMatching
     private let liveWindows: [SessionLiveWindow]
@@ -176,8 +176,8 @@ private final class SessionRebuilder {
         self.liveWindows = liveWindows
     }
 
-    func rebuild(into state: inout WMState) {
-        let targetCoord = snapshot.currentCoord.coord
+    mutating func rebuild(into state: inout WMState) {
+        let targetCoord = snapshot.currentCoord
         state.currentCoord = targetCoord
         state.grid = Grid(cells: [targetCoord: WorkspaceCell()])
         state.evacuatedDisplays = [:]
@@ -200,13 +200,13 @@ private final class SessionRebuilder {
         restoreMinimumSizes(into: &state)
         placeUnmatchedLiveWindows(into: &state)
         if !savedFocusedWasConnected || savedFocusedHadWindows {
-            focusOccupiedDisplayIfNeeded(in: &state)
+            state.focusOccupiedDisplayIfNeeded()
         }
     }
 
-    private func rebuildWorkspaces(into state: inout WMState) {
+    private mutating func rebuildWorkspaces(into state: inout WMState) {
         for cellRecord in snapshot.workspaces.sorted(by: { $0.coord < $1.coord }) {
-            let coord = cellRecord.coord.coord
+            let coord = cellRecord.coord
             var connectedTrees: [(display: DisplayID, workspace: Workspace)] = []
             var disconnectedTrees: [(display: DisplayID, workspace: Workspace)] = []
 
@@ -268,7 +268,7 @@ private final class SessionRebuilder {
             if state.topology.contains(rememberedDisplay) {
                 state.evacuatedDisplays[live.id] = nil
                 if currentDisplay != rememberedDisplay {
-                    relocate(live.id, from: (coord, currentDisplay), to: (coord, rememberedDisplay), in: &state)
+                    state.relocateWindow(live.id, from: (coord, currentDisplay), to: (coord, rememberedDisplay))
                 }
             } else {
                 state.evacuatedDisplays[live.id] = rememberedDisplay
@@ -286,7 +286,7 @@ private final class SessionRebuilder {
             .filter { $0.isFullScreen && state.location(of: $0.id) != nil }
             .sorted { $0.id < $1.id }
         for live in enteredFullScreen {
-            state = reduce(state, .event(.enteredFullScreen(live.id))).state
+            state.enterFullScreen(live.id)
         }
 
         // Cases 2 & 3: saved native full-screen slots.
@@ -294,7 +294,7 @@ private final class SessionRebuilder {
             let savedID = WindowID(slotRecord.windowID)
             guard let live = matching.liveBySavedID[savedID] else { continue }
             let remappedLocation = remapFullScreenLocation(slotRecord.location, ids: &state.nodeIDs)
-            let targetWorkspace = slotRecord.workspace.coord
+            let targetWorkspace = slotRecord.workspace
             let savedDisplay = DisplayID(slotRecord.displayID)
 
             if live.isFullScreen {
@@ -318,11 +318,8 @@ private final class SessionRebuilder {
 
     private func restoreMinimumSizes(into state: inout WMState) {
         for entry in snapshot.minimumSizes.sorted(by: { $0.windowID < $1.windowID }) {
-            guard let live = matching.liveBySavedID[WindowID(entry.windowID)],
-                  state.location(of: live.id) != nil || state.fullScreenSlots[live.id] != nil
-            else { continue }
-            let limit = entry.size.size.raised(to: .smallestWindow)
-            state.minimumSizes[live.id] = limit == .smallestWindow ? nil : limit
+            guard let live = matching.liveBySavedID[WindowID(entry.windowID)] else { continue }
+            state.recordMinimumSize(entry.size, for: live.id)
         }
     }
 
@@ -337,42 +334,14 @@ private final class SessionRebuilder {
                     location: .soleRoot
                 )
             } else {
-                state = reduce(state, .event(.created(live.id, workspace: targetWorkspace, display: targetDisplay))).state
+                state.insertNewWindow(live.id, in: targetWorkspace, on: targetDisplay)
             }
-        }
-    }
-
-    private func focusOccupiedDisplayIfNeeded(in state: inout WMState) {
-        guard state.currentWorkspace.root == nil else { return }
-        let cell = state.grid.cell(at: state.currentCoord)
-        if cell.displays[state.primaryDisplay] != nil {
-            state.topology.focus(state.primaryDisplay)
-            return
-        }
-        if let candidate = state.topology.spatiallyOrdered.first(where: { cell.displays[$0.id] != nil }) {
-            state.topology.focus(candidate.id)
-        }
-    }
-
-    private func relocate(
-        _ window: WindowID,
-        from source: (coord: Coord, display: DisplayID),
-        to target: (coord: Coord, display: DisplayID),
-        in state: inout WMState
-    ) {
-        var moved: Node?
-        state.grid.edit(source.coord, on: source.display, keepEmptyCell: source.coord == state.currentCoord) { workspace in
-            moved = workspace.remove(window)
-        }
-        guard let moved else { return }
-        state.grid.edit(target.coord, on: target.display, keepEmptyCell: target.coord == state.currentCoord) { workspace in
-            workspace.insert(moved, ids: &state.nodeIDs)
         }
     }
 
     // MARK: - Tree Pruning & Reference Repair
 
-    private func pruneWorkspace(
+    private mutating func pruneWorkspace(
         _ record: WMSessionSnapshot.DisplayWorkspaceRecord,
         ids: inout NodeIDSource
     ) -> Workspace? {
@@ -404,7 +373,7 @@ private final class SessionRebuilder {
         into map: inout [UInt64: [UInt64]]
     ) {
         map[node.id] = stack
-        guard let children = node.children else { return }
+        guard case let .split(_, children) = node.content else { return }
         stack.append(node.id)
         for child in children {
             collectAncestors(child.node, stack: &stack, into: &map)
@@ -412,45 +381,43 @@ private final class SessionRebuilder {
         stack.removeLast()
     }
 
-    private func pruneNode(
+    private mutating func pruneNode(
         _ record: WMSessionSnapshot.NodeRecord,
         ids: inout NodeIDSource
     ) -> Node? {
-        if let savedWindowID = record.windowID {
+        switch record.content {
+        case let .window(savedWindowID):
             guard let live = matching.liveBySavedID[WindowID(savedWindowID)] else {
                 return nil
             }
             let newID = ids.make()
             oldToNewNodeID[record.id] = newID
             return Node.window(live.id, id: newID)
-        }
 
-        guard let axisRecord = record.axis, let childRecords = record.children else {
-            return nil
-        }
-
-        var surviving: [Split.Child] = []
-        surviving.reserveCapacity(childRecords.count)
-        for child in childRecords {
-            if let prunedChild = pruneNode(child.node, ids: &ids) {
-                surviving.append(Split.Child(node: prunedChild, weight: child.weight))
+        case let .split(axis, childRecords):
+            var surviving: [Split.Child] = []
+            surviving.reserveCapacity(childRecords.count)
+            for child in childRecords {
+                if let prunedChild = pruneNode(child.node, ids: &ids) {
+                    surviving.append(Split.Child(node: prunedChild, weight: child.weight))
+                }
             }
-        }
-        guard !surviving.isEmpty else { return nil }
+            guard !surviving.isEmpty else { return nil }
 
-        // A multi-child split reduced to a single survivor collapses just like `Workspace.detach`.
-        // An explicit single-child split (`split horizontal`/`vertical`) stays intact when its child survives.
-        if childRecords.count > 1, surviving.count == 1 {
-            hoistedNodeID[record.id] = surviving[0].node.id
-            return surviving[0].node
-        }
+            // A multi-child split reduced to a single survivor collapses just like `Workspace.detach`.
+            // An explicit single-child split (`split horizontal`/`vertical`) stays intact when its child survives.
+            if childRecords.count > 1, surviving.count == 1 {
+                hoistedNodeID[record.id] = surviving[0].node.id
+                return surviving[0].node
+            }
 
-        var split = Split(axis: axisRecord.axis, nodes: [])
-        split.children = surviving
-        split.settleWeights()
-        let newID = ids.make()
-        oldToNewNodeID[record.id] = newID
-        return Node(id: newID, content: .split(split))
+            var split = Split(axis: axis, nodes: [])
+            split.children = surviving
+            split.settleWeights()
+            let newID = ids.make()
+            oldToNewNodeID[record.id] = newID
+            return Node(id: newID, content: .split(split))
+        }
     }
 
     private func resolveViewRoot(
@@ -500,21 +467,16 @@ private final class SessionRebuilder {
         _ location: WMSessionSnapshot.FullScreenLocationRecord,
         ids: inout NodeIDSource
     ) -> FullScreenSlot.Location {
-        switch location.kind {
+        switch location {
         case .soleRoot:
             return .soleRoot
-        case .split:
-            guard let rawParent = location.parentNode,
-                  let axis = location.axis?.axis,
-                  let insertAfter = location.insertAfterAnchor,
-                  let weight = location.weight
-            else { return .soleRoot }
+        case let .split(rawParent, axis, rawAnchorNode, rawAnchorWindow, insertAfter, weight):
             // A fresh unused NodeID when the saved parent collapsed guarantees `parentNode` stays
             // strictly below `nodeIDs.next` while letting `Workspace.insert(_:at:ids:)` fall back
             // cleanly to `anchorNode`/`anchorWindow` wrapping.
             let parentNode = oldToNewNodeID[rawParent] ?? ids.make()
-            let anchorNode = location.anchorNode.flatMap { oldToNewNodeID[$0] ?? hoistedNodeID[$0] }
-            let anchorWindow = location.anchorWindow.flatMap { matching.liveBySavedID[WindowID($0)]?.id }
+            let anchorNode = rawAnchorNode.flatMap { oldToNewNodeID[$0] ?? hoistedNodeID[$0] }
+            let anchorWindow = rawAnchorWindow.flatMap { matching.liveBySavedID[WindowID($0)]?.id }
             return .split(
                 parentNode: parentNode,
                 axis: axis,

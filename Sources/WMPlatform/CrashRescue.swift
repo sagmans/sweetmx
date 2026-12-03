@@ -62,11 +62,16 @@ enum CrashRescue {
     private static let entries = Mutex<(hidden: [Entry], stranded: [Entry])>(([], []))
     private static let disk = Mutex(DiskState())
 
-    /// Seeds disk state immediately after `LaunchRescue` has loaded `fileURL` (`.missing` or
-    /// non-empty `.valid`), preserving initial `deferred` records without touching disk yet.
-    static func seedScanned(fileURL: URL, deferred: [RescueSnapshot.WindowRecord]) {
+    /// Seeds disk state immediately after `LaunchRescue` has loaded `fileURL`, preserving the
+    /// live `deferred` records in memory while recording `diskRecords` as what currently sits on
+    /// disk so later disk syncs accurately prune any dead entries.
+    static func seedScanned(
+        fileURL: URL,
+        deferred: [RescueSnapshot.WindowRecord],
+        diskRecords: [RescueSnapshot.WindowRecord] = []
+    ) {
         disk.withLock { state in
-            state.target = .active(url: fileURL, scanned: true, lastPersisted: deferred)
+            state.target = .active(url: fileURL, scanned: true, lastPersisted: diskRecords)
             state.deferred = deferred
         }
     }
@@ -147,23 +152,24 @@ enum CrashRescue {
         }
     }
 
-    /// Transfers a deferred record's pre-tiling frame to an active tiling run that discovered the
-    /// window directly, removing it from `deferred` and optionally syncing disk immediately.
-    /// Batch startup replay passes `sync: false` and publishes the complete hidden set once via
-    /// `remember(_:slot:clampTo:)` so `wm-rescue.json` never has an unlinked gap mid-replay.
-    static func adoptDeferred(_ id: WindowID, sync: Bool = true) -> Rect? {
-        if !sync {
-            return disk.withLock { state in
-                guard let index = state.deferred.firstIndex(where: { $0.id == id }) else { return nil }
-                return state.deferred.remove(at: index).rect
-            }
+    /// Transfers a deferred record's pre-tiling frame to an active tiling run in memory without
+    /// writing disk mid-batch; the caller commits the complete `hidden + stranded + deferred` set
+    /// in one atomic disk sync via `remember(_:slot:clampTo:)`.
+    static func adoptDeferred(_ id: WindowID) -> Rect? {
+        disk.withLock { state in
+            guard let index = state.deferred.firstIndex(where: { $0.id == id }) else { return nil }
+            return state.deferred.remove(at: index).rect
         }
-        var adopted: Rect?
-        syncDisk { state in
-            guard let index = state.deferred.firstIndex(where: { $0.id == id }) else { return }
-            adopted = state.deferred.remove(at: index).rect
-        }
-        return adopted
+    }
+
+    /// Updates `stranded` records in memory (for both the signal handler and merged disk state)
+    /// without syncing disk mid-batch; the caller's trailing `remember(_:slot:.hidden, ...)`
+    /// commits the unified snapshot atomically.
+    static func rememberStrandedInMemory(_ windows: [WindowRecord], clampTo display: Display) {
+        let signalEntries = makeSignalEntries(windows, clampTo: display)
+        entries.withLock { $0.stranded = signalEntries }
+        let snapshots = snapshotRecords(windows)
+        disk.withLock { $0.stranded = snapshots }
     }
 
     /// Records the hidden or stranded windows for both the crash signal handler and the on-disk

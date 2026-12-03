@@ -206,11 +206,15 @@ enum ScenarioParser {
         return raw
     }
 
-    /// Parses `<wid>:<pid>:<bundle|->[,d=<display>][,r=<workspace>][,fs]` tokens and assigns
-    /// deterministic 0-based per-app ordinals in discovery order.
+    private enum LiveWindowModifier {
+        static let fullScreen = "fs"
+        static let displayPrefix = "d="
+        static let ruleWorkspacePrefix = "r="
+    }
+
+    /// Parses `<wid>:<pid>:<bundle|->[,d=<display>][,r=<workspace>][,fs]` tokens in discovery order.
     private static func parseLiveWindows(_ words: inout Words) throws(TextSyntaxError) -> [SessionLiveWindow] {
         var result: [SessionLiveWindow] = []
-        var bundleOrdinals: [String: Int] = [:]
         while !words.rest.isEmpty {
             guard result.count < Limit.windows else {
                 throw TextSyntaxError(message: "a session-replay lists at most \(Limit.windows) windows")
@@ -230,14 +234,15 @@ enum ScenarioParser {
             var isFullScreen = false
 
             for modifier in commaParts.dropFirst() {
-                if modifier == "fs" {
+                if modifier == LiveWindowModifier.fullScreen {
                     isFullScreen = true
-                } else if modifier.hasPrefix("d="),
-                          let rawDisplay = UInt32(modifier.dropFirst(2)), rawDisplay > 0
+                } else if modifier.hasPrefix(LiveWindowModifier.displayPrefix),
+                          let rawDisplay = UInt32(modifier.dropFirst(LiveWindowModifier.displayPrefix.count)),
+                          rawDisplay > 0
                 {
                     display = DisplayID(rawDisplay)
-                } else if modifier.hasPrefix("r=") {
-                    let name = String(modifier.dropFirst(2))
+                } else if modifier.hasPrefix(LiveWindowModifier.ruleWorkspacePrefix) {
+                    let name = String(modifier.dropFirst(LiveWindowModifier.ruleWorkspacePrefix.count))
                     guard let coord = WorkspaceMap.defaults.coord(for: name) else {
                         throw TextSyntaxError(message: "unknown workspace '\(name)' in '\(token)'")
                     }
@@ -247,19 +252,10 @@ enum ScenarioParser {
                 }
             }
 
-            let ordinal: Int
-            if let bundle {
-                let key = bundle.lowercased()
-                ordinal = bundleOrdinals[key, default: 0]
-                bundleOrdinals[key] = ordinal + 1
-            } else {
-                ordinal = 0
-            }
             result.append(SessionLiveWindow(
                 id: WindowID(rawWID),
                 processID: rawPID,
                 bundleIdentifier: bundle,
-                ordinal: ordinal,
                 display: display,
                 ruleWorkspace: ruleWorkspace,
                 isFullScreen: isFullScreen

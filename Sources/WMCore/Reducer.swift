@@ -106,7 +106,7 @@ extension WMState {
     /// Canonical window relocation primitive built on `edit(_:on:_:)` so every cross-workspace and
     /// cross-display transfer preserves node IDs and enforces both grid pruning invariants.
     @discardableResult
-    private mutating func relocateWindow(
+    mutating func relocateWindow(
         _ window: WindowID,
         from source: (coord: Coord, display: DisplayID),
         to target: (coord: Coord, display: DisplayID),
@@ -145,7 +145,7 @@ extension WMState {
         edit(coord, on: display) { workspace, _ in workspace.followFocus(to: window) }
     }
 
-    private mutating func enterFullScreen(_ window: WindowID) {
+    mutating func enterFullScreen(_ window: WindowID) {
         guard fullScreenSlots[window] == nil,
               let (coord, display) = location(of: window),
               let slotLocation = grid.workspace(at: coord, on: display).fullScreenLocation(for: window)
@@ -169,7 +169,7 @@ extension WMState {
         }
     }
 
-    private mutating func recordMinimumSize(_ size: Size, for window: WindowID) {
+    mutating func recordMinimumSize(_ size: Size, for window: WindowID) {
         // Only for a window the model holds, so the map cannot grow from reports about
         // strangers. The newest report replaces the older one: an app can change its limit.
         guard location(of: window) != nil || fullScreenSlots[window] != nil else { return }
@@ -177,7 +177,7 @@ extension WMState {
         minimumSizes[window] = limit == .smallestWindow ? nil : limit
     }
 
-    private mutating func insertNewWindow(_ window: WindowID, in coord: Coord, on display: DisplayID?) {
+    mutating func insertNewWindow(_ window: WindowID, in coord: Coord, on display: DisplayID?) {
         // A window the model already holds (tiled, hidden, or in native full screen) is reported
         // twice by a fault of the platform layer; a second node for it would break every rule after.
         guard location(of: window) == nil, fullScreenSlots[window] == nil else { return }
@@ -227,7 +227,7 @@ extension WMState {
     /// When `focusedDisplay` has no windows on `currentCoord`, focuses an occupied connected
     /// display (preferring `primaryDisplay`, then spatial order) so keyboard focus lands on a
     /// real window. Keeps `focusedDisplay` unchanged when every display is empty.
-    private mutating func focusOccupiedDisplayIfNeeded() {
+    mutating func focusOccupiedDisplayIfNeeded() {
         guard currentWorkspace.root == nil else { return }
         let cell = grid.cell(at: currentCoord)
         if cell.displays[topology.primary] != nil {

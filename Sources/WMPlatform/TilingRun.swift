@@ -136,6 +136,10 @@ final class TilingRun: @unchecked Sendable {
     var focusTracker = FocusTracker()
     var lastPublishedSummary: WorkspaceSummary?
     var phase: Phase = .active
+    /// True while a non-empty persisted session was loaded at startup before any managed window
+    /// opened (e.g., right after login), protecting `wm-session.json` from being overwritten with
+    /// an empty layout until a window opens or the user issues an explicit command.
+    var preservingEmptyStartupSession = false
     var nextWakeGeneration: UInt64 = 0
     var spaceChangeGeneration: UInt64 = 0
 
@@ -194,8 +198,8 @@ final class TilingRun: @unchecked Sendable {
     /// a message that fails on the way, or news that arrives, can then start nothing.
     ///
     /// Flushes `wm-session.json` before restoring windows (preserving every pre-tiling frame in
-    /// case restore is interrupted), then updates the saved session after restore with
-    /// `cleanShutdown: stranded.isEmpty` while retaining pre-tiling frames for any stranded window.
+    /// case restore is interrupted), then updates the saved session after restore while retaining
+    /// pre-tiling frames for any stranded or native full-screen window.
     /// Hidden windows go first via `StrandedWindows.restore`: they are the ones a user cannot get
     /// back by hand. Native full-screen windows stay in their own Space and are left untouched.
     /// Returns every window that was not given back, hidden or in view, so its first frame is kept
@@ -204,7 +208,7 @@ final class TilingRun: @unchecked Sendable {
         if let pending = phase.pendingDisplay {
             configuration.display = pending
         }
-        flushSession(cleanShutdown: false)
+        flushSession()
         phase = .stopped
         clearPendingNotifications()
         for watched in applications.values {
@@ -221,8 +225,9 @@ final class TilingRun: @unchecked Sendable {
             )
         }
         let stranded = StrandedWindows.restore(entries, clampTo: configuration.display)
-        let strandedIDs = Set(stranded.map(\.window.id))
-        flushSession(cleanShutdown: stranded.isEmpty, retainedOriginalIDs: strandedIDs)
+        let fullScreenIDs = Set(tracked.filter { $0.value.placement == .fullScreen }.keys)
+        let retainedIDs = Set(stranded.map(\.window.id)).union(fullScreenIDs)
+        flushSession(retainedOriginalIDs: retainedIDs)
         return stranded
     }
 
@@ -242,6 +247,7 @@ final class TilingRun: @unchecked Sendable {
     /// the keyboard goes, and the model follows it; raising a window then would take the keyboard
     /// away from whatever the user is typing in.
     func step(_ inputs: [Input], raise: Bool) {
+        let didReceiveInputs = !inputs.isEmpty
         var inputs = inputs
         var round = 0
         while !inputs.isEmpty, round < Timing.layoutRounds {
@@ -267,60 +273,39 @@ final class TilingRun: @unchecked Sendable {
         }
         publishCrashRescue()
         publishWorkspaceSummary()
-        scheduleSessionSave()
+        if didReceiveInputs {
+            if !tracked.isEmpty {
+                preservingEmptyStartupSession = false
+            }
+            scheduleSessionSave()
+        }
     }
 
     func scheduleSessionSave(immediate: Bool = false) {
-        guard !phase.isStopped, let sessionWriter else { return }
-        sessionWriter.schedule(makeSessionSnapshot(cleanShutdown: false), immediate: immediate)
+        guard !phase.isStopped, !preservingEmptyStartupSession, let sessionWriter else { return }
+        sessionWriter.schedule(makeSessionSnapshot(), immediate: immediate)
     }
 
-    func flushSession(cleanShutdown: Bool, retainedOriginalIDs: Set<WindowID>? = nil) {
-        guard let sessionWriter else { return }
-        sessionWriter.flush(makeSessionSnapshot(cleanShutdown: cleanShutdown, retainedOriginalIDs: retainedOriginalIDs))
+    func flushSession(retainedOriginalIDs: Set<WindowID>? = nil) {
+        guard !preservingEmptyStartupSession, let sessionWriter else { return }
+        sessionWriter.flush(makeSessionSnapshot(retainedOriginalIDs: retainedOriginalIDs))
     }
 
-    private func makeSessionSnapshot(
-        cleanShutdown: Bool,
-        retainedOriginalIDs: Set<WindowID>? = nil
-    ) -> WMSessionSnapshot {
-        var orderedIDs: [WindowID] = []
-        for coord in state.grid.cells.keys.sorted() {
-            guard let cell = state.grid.cells[coord] else { continue }
-            for display in cell.displays.keys.sorted() {
-                orderedIDs.append(contentsOf: cell.tree(for: display).windows)
-            }
-        }
-        orderedIDs.append(contentsOf: state.fullScreenWindows)
-
-        var bundleOrdinals: [String: Int] = [:]
-        var metadata: [SessionWindowMetadata] = []
-        metadata.reserveCapacity(orderedIDs.count)
-        for id in orderedIDs {
-            guard let known = tracked[id] else { continue }
-            let bundle = applications[known.processID]?.bundleIdentifier
-            let ordinal: Int
-            if let bundle, SessionValidation.isValidBundleIdentifier(bundle) {
-                let key = bundle.lowercased()
-                ordinal = bundleOrdinals[key, default: 0]
-                bundleOrdinals[key] = ordinal + 1
-            } else {
-                ordinal = 0
-            }
+    private func makeSessionSnapshot(retainedOriginalIDs: Set<WindowID>? = nil) -> WMSessionSnapshot {
+        let metadata: [SessionWindowMetadata] = state.orderedWindows.compactMap { id in
+            guard let known = tracked[id] else { return nil }
             let keepOriginal = retainedOriginalIDs.map { $0.contains(id) } ?? true
-            metadata.append(SessionWindowMetadata(
+            return SessionWindowMetadata(
                 windowID: id,
                 processID: known.processID,
-                bundleIdentifier: bundle,
-                ordinal: ordinal,
+                bundleIdentifier: applications[known.processID]?.bundleIdentifier,
                 originalFrame: keepOriginal ? known.original : nil
-            ))
+            )
         }
         return WMSessionSnapshot.capture(
             from: state,
             windows: metadata,
-            bootSessionID: PrivateFileStore.currentBootSessionID,
-            cleanShutdown: cleanShutdown
+            bootSessionID: PrivateFileStore.currentBootSessionID
         )
     }
 

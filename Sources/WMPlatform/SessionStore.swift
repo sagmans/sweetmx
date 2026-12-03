@@ -18,30 +18,14 @@ public enum SessionStore {
         public static let tempPrefix = ".wm-session-"
     }
 
-    public enum LoadOutcome: Equatable, Sendable {
-        case missing
-        case valid(WMSessionSnapshot)
-        /// Owned private file whose JSON payload failed schema, bounds, or invariant validation.
-        case corrupt
-        /// Parent directory or file failed ownership, symlink, hardlink, permission, or size checks.
-        case unsafe
-    }
+    public typealias LoadOutcome = PrivateFileStore.DecodedOutcome<WMSessionSnapshot>
 
     /// Loads and strictly validates a persisted session snapshot without following symlinks.
     ///
     /// Pre-reboot snapshots remain `.valid` so `WMState.replaying` can reconcile them via non-PII
     /// `(bundleIdentifier, ordinal)` fallback without trusting stale window or process IDs.
     public static func load(from url: URL) -> LoadOutcome {
-        let data: Data
-        switch PrivateFileStore.read(from: url, maxBytes: Limit.maxBytes) {
-        case .missing: return .missing
-        case .unsafe: return .unsafe
-        case let .loaded(loaded): data = loaded
-        }
-        guard let snapshot = WMSessionSnapshot.decode(from: data) else {
-            return .corrupt
-        }
-        return .valid(snapshot)
+        PrivateFileStore.readDecoded(from: url, maxBytes: Limit.maxBytes, decode: WMSessionSnapshot.decode(from:))
     }
 
     /// Atomically persists a validated session snapshot with `0700`/`0600` permissions.
@@ -73,6 +57,9 @@ final class SessionWriter: @unchecked Sendable {
     private struct State {
         var refusedUnsafe = false
         var lastWritten: WMSessionSnapshot?
+        /// Snapshot currently being serialized/written on `ioQueue` so concurrent schedules cannot
+        /// deduplicate against stale `lastWritten` and drop a revert while a write is in flight.
+        var inFlightSnapshot: WMSessionSnapshot?
         var pendingSnapshot: WMSessionSnapshot?
         var pendingWork: DispatchWorkItem?
     }
@@ -95,7 +82,8 @@ final class SessionWriter: @unchecked Sendable {
     func schedule(_ snapshot: WMSessionSnapshot, immediate: Bool = false) {
         let workItem: DispatchWorkItem? = state.withLock { current in
             guard !current.refusedUnsafe else { return nil }
-            if !immediate, current.pendingSnapshot == snapshot || (current.pendingSnapshot == nil && current.lastWritten == snapshot) {
+            let effective = current.pendingSnapshot ?? current.inFlightSnapshot ?? current.lastWritten
+            if !immediate, effective == snapshot {
                 return nil
             }
             current.pendingSnapshot = snapshot
@@ -120,19 +108,24 @@ final class SessionWriter: @unchecked Sendable {
 
     /// Cancels any coalesced delay and synchronously writes `snapshot` to disk on `ioQueue`.
     /// Called on `willSleep`, `stop`, and `stopForExit`.
+    ///
+    /// Both `refusedUnsafe` and `lastWritten != snapshot` are checked *inside* `ioQueue.sync` after
+    /// any in-flight background write settles, preventing stale overwrites or unsafe-latch bypasses.
     func flush(_ snapshot: WMSessionSnapshot) {
-        let shouldWrite: Bool = state.withLock { current in
-            guard !current.refusedUnsafe else { return false }
+        state.withLock { current in
             current.pendingWork?.cancel()
             current.pendingWork = nil
             current.pendingSnapshot = nil
-            return current.lastWritten != snapshot
-        }
-        guard shouldWrite else {
-            ioQueue.sync {}
-            return
         }
         ioQueue.sync {
+            let shouldWrite: Bool = state.withLock { current in
+                guard !current.refusedUnsafe, current.lastWritten != snapshot else {
+                    return false
+                }
+                current.inFlightSnapshot = snapshot
+                return true
+            }
+            guard shouldWrite else { return }
             self.writeNow(snapshot)
         }
     }
@@ -146,6 +139,7 @@ final class SessionWriter: @unchecked Sendable {
             }
             current.pendingSnapshot = nil
             guard current.lastWritten != pending else { return nil }
+            current.inFlightSnapshot = pending
             return pending
         }
         guard let snapshot else { return }
@@ -153,11 +147,16 @@ final class SessionWriter: @unchecked Sendable {
     }
 
     private func writeNow(_ snapshot: WMSessionSnapshot) {
-        switch SessionStore.save(snapshot, to: fileURL) {
+        let outcome = SessionStore.save(snapshot, to: fileURL)
+        switch outcome {
         case .written:
-            state.withLock { $0.lastWritten = snapshot }
+            state.withLock {
+                $0.inFlightSnapshot = nil
+                $0.lastWritten = snapshot
+            }
         case .unsafe:
             state.withLock {
+                $0.inFlightSnapshot = nil
                 $0.refusedUnsafe = true
                 $0.pendingWork?.cancel()
                 $0.pendingWork = nil
@@ -165,6 +164,7 @@ final class SessionWriter: @unchecked Sendable {
             }
             logger.error("Refused unsafe window session snapshot path: operation=session-save")
         case .failed:
+            state.withLock { $0.inFlightSnapshot = nil }
             logger.error("Failed to save window session snapshot: operation=session-save")
         }
     }

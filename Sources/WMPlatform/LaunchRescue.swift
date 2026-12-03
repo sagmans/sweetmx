@@ -39,6 +39,11 @@ enum LaunchRescue {
         }
     }
 
+    private enum Operation: String {
+        case tilingPrepare = "tiling-prepare"
+        case startupRescue = "startup-rescue"
+    }
+
     private enum Retry {
         static let delay: DispatchTimeInterval = .seconds(5)
         static let limit = 120
@@ -52,46 +57,45 @@ enum LaunchRescue {
     /// frames during session replay without flashing hidden windows onto Workspace 1.
     static func prepareForTiling(context: Context) {
         guard !CrashRescue.hasScanned(fileURL: context.rescueFileURL) else { return }
-        _ = seedFromDisk(context: context, operation: "tiling-prepare", pruneDeadRecords: true)
+        _ = seedFromDisk(context: context, operation: .tilingPrepare)
     }
 
     /// Reads `context.rescueFileURL` once before `CrashRescue` enables live mirroring, seeds
     /// `CrashRescue`, and runs the unified deferred-rescue pipeline.
     static func restoreOnLaunch(context: Context, display: Display?) {
-        guard seedFromDisk(context: context, operation: "startup-rescue", pruneDeadRecords: false) else {
+        guard seedFromDisk(context: context, operation: .startupRescue) else {
             return
         }
         rescueDeferred(context: context, display: display, isInitial: true)
     }
 
-    /// Loads `context.rescueFileURL`, classifies unsafe/corrupt/pre-reboot outcomes once, and seeds
-    /// `CrashRescue`. Returns true when live deferred records were seeded and need rescue.
-    private static func seedFromDisk(context: Context, operation: String, pruneDeadRecords: Bool) -> Bool {
+    /// Loads `context.rescueFileURL`, classifies unsafe/corrupt/pre-reboot outcomes once, filters
+    /// dead WindowServer records, and seeds `CrashRescue`. Returns true when live deferred records
+    /// were seeded and need rescue.
+    private static func seedFromDisk(context: Context, operation: Operation) -> Bool {
         switch CrashRescueStore.load(from: context.rescueFileURL) {
         case .missing:
             CrashRescue.seedScanned(fileURL: context.rescueFileURL, deferred: [])
             return false
         case .unsafe:
-            context.logger.error("Refused unsafe window rescue snapshot: operation=\(operation, privacy: .public)")
+            context.logger.error("Refused unsafe window rescue snapshot: operation=\(operation.rawValue, privacy: .public)")
             CrashRescue.markUnsafe(fileURL: context.rescueFileURL)
             return false
         case .corrupt:
-            context.logger.error("Discarding corrupt window rescue snapshot: operation=\(operation, privacy: .public)")
+            context.logger.error("Discarding corrupt window rescue snapshot: operation=\(operation.rawValue, privacy: .public)")
             CrashRescue.discardOwnedSnapshot(fileURL: context.rescueFileURL)
             return false
         case .preReboot:
-            context.logger.info("Discarding pre-reboot window rescue snapshot: operation=\(operation, privacy: .public)")
+            context.logger.info("Discarding pre-reboot window rescue snapshot: operation=\(operation.rawValue, privacy: .public)")
             CrashRescue.discardOwnedSnapshot(fileURL: context.rescueFileURL)
             return false
         case let .valid(records):
-            let kept = pruneDeadRecords
-                ? records.filter { WindowServer.ownerPID(of: $0.id) == $0.processID }
-                : records
+            let kept = records.filter { WindowServer.ownerPID(of: $0.id) == $0.processID }
             guard !kept.isEmpty else {
                 CrashRescue.discardOwnedSnapshot(fileURL: context.rescueFileURL)
                 return false
             }
-            CrashRescue.seedScanned(fileURL: context.rescueFileURL, deferred: kept)
+            CrashRescue.seedScanned(fileURL: context.rescueFileURL, deferred: kept, diskRecords: records)
             return true
         }
     }

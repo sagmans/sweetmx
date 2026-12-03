@@ -14,6 +14,7 @@ enum ASCIIScalar {
     static let space: Unicode.Scalar = " "
     static let hyphen: Unicode.Scalar = "-"
     static let underscore: Unicode.Scalar = "_"
+    static let period: Unicode.Scalar = "."
 
     static let digitZero: UInt32 = 0x30
     static let digitNine: UInt32 = 0x39
@@ -37,6 +38,13 @@ enum ASCIIScalar {
         scalar.value >= digitZero && scalar.value <= digitNine
     }
 
+    /// ASCII alphanumeric `[A-Za-z0-9]`.
+    static func isAlphanumeric(_ scalar: Unicode.Scalar) -> Bool {
+        isDigit(scalar)
+            || (scalar.value >= upperA && scalar.value <= upperZ)
+            || (scalar.value >= lowerA && scalar.value <= lowerZ)
+    }
+
     /// Hexadecimal ASCII digit `0`–`9`, `A`–`F`, `a`–`f`.
     static func isHexDigit(_ scalar: Unicode.Scalar) -> Bool {
         isDigit(scalar)
@@ -46,11 +54,7 @@ enum ASCIIScalar {
 
     /// Identifier character `[A-Za-z0-9_-]` shared by TOML bare keys and workspace names.
     static func isIdentifier(_ scalar: Unicode.Scalar) -> Bool {
-        isDigit(scalar)
-            || (scalar.value >= upperA && scalar.value <= upperZ)
-            || (scalar.value >= lowerA && scalar.value <= lowerZ)
-            || scalar == hyphen
-            || scalar == underscore
+        isAlphanumeric(scalar) || scalar == hyphen || scalar == underscore
     }
 
     /// True for C0 controls (other than horizontal tab) and DEL.

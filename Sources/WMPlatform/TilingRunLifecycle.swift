@@ -182,7 +182,7 @@ extension TilingRun {
         phase = .sleeping(pendingDisplay: phase.pendingDisplay)
         clearPendingNotifications()
         CrashRescue.flushToDisk()
-        flushSession(cleanShutdown: false)
+        flushSession()
         logger.info("Window tiling paused for sleep: operation=sleep windows=\(self.tracked.count, privacy: .public)")
     }
 
@@ -301,6 +301,7 @@ extension TilingRun {
 
     func perform(_ command: Command) {
         guard phase.isActive else { return }
+        preservingEmptyStartupSession = false
         step([.command(command)], raise: true)
     }
 

@@ -96,8 +96,7 @@ struct Simulation {
             let captured = WMSessionSnapshot.capture(
                 from: state,
                 windows: metadata,
-                bootSessionID: bootSessionID,
-                cleanShutdown: true
+                bootSessionID: bootSessionID
             )
             guard let encoded = captured.encode(), let decoded = WMSessionSnapshot.decode(from: encoded) else {
                 throw SimulatorFailure(message: "session-save produced an invalid snapshot", status: EX_SOFTWARE)
@@ -129,7 +128,8 @@ struct Simulation {
             let effects = Presentation(of: empty).effects(to: Presentation(of: result.state))
             state = result.state
             appMetadata = Dictionary(
-                uniqueKeysWithValues: liveWindows.map { ($0.id, (processID: $0.processID, bundleIdentifier: $0.bundleIdentifier)) }
+                liveWindows.map { ($0.id, (processID: $0.processID, bundleIdentifier: $0.bundleIdentifier)) },
+                uniquingKeysWith: { first, _ in first }
             )
             let matchedIDs = result.matchedWindows.keys.sorted().map { String($0.rawValue) }
             let matchedText = matchedIDs.isEmpty ? "-" : matchedIDs.joined(separator: " ")
@@ -143,30 +143,12 @@ struct Simulation {
     }
 
     private func buildCaptureMetadata() -> [SessionWindowMetadata] {
-        var managed: [WindowID] = []
-        for coord in state.grid.cells.keys.sorted() {
-            guard let cell = state.grid.cells[coord] else { continue }
-            for display in cell.displays.keys.sorted() {
-                managed.append(contentsOf: cell.tree(for: display).windows)
-            }
-        }
-        managed.append(contentsOf: state.fullScreenWindows)
-        var ordinals: [String: Int] = [:]
-        return managed.map { id in
+        state.orderedWindows.map { id in
             let info = appMetadata[id] ?? (processID: Int32(id.rawValue), bundleIdentifier: nil)
-            let ordinal: Int
-            if let bundle = info.bundleIdentifier {
-                let key = bundle.lowercased()
-                ordinal = ordinals[key, default: 0]
-                ordinals[key] = ordinal + 1
-            } else {
-                ordinal = 0
-            }
             return SessionWindowMetadata(
                 windowID: id,
                 processID: info.processID,
                 bundleIdentifier: info.bundleIdentifier,
-                ordinal: ordinal,
                 originalFrame: nil
             )
         }
