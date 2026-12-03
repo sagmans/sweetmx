@@ -144,6 +144,8 @@ enum ScratchpadTokens {
         static let bulletHangingIndent: CGFloat = 16
         static let orderedHangingIndent: CGFloat = 22
         static let indentPerSpace: CGFloat = 6.5
+        /// Caps visual hanging-indent caching and wrapping so deeply indented pasted text stays readable.
+        static let maxHangingIndentSpaces = 16
         static let blockquoteIndent: CGFloat = 14
         static let blockquoteBarWidth: CGFloat = 2.5
         static let blockquoteBarLeadingOffset: CGFloat = 3

@@ -79,11 +79,7 @@ final class ScratchpadController: NSObject, NSWindowDelegate, InProcessPasteTarg
         activePanel.dropsKeyEvents = false
 
         // Commit any debounced drag/resize before repositioning so a quick summon within 250 ms never snaps back.
-        if frameSaveTask != nil {
-            frameSaveTask?.cancel()
-            frameSaveTask = nil
-            saveCurrentFrameIfVisible()
-        }
+        flushPendingFrameSave()
 
         guard positionPanel(activePanel) else {
             logger.error("Scratchpad show failed: no screen available")
@@ -116,18 +112,16 @@ final class ScratchpadController: NSObject, NSWindowDelegate, InProcessPasteTarg
         }
     }
 
-    /// Synchronously persists pending frame geometry and `scratchpad.md` edits before sleep or exit.
+    /// Synchronously persists any pending user frame move/resize and `scratchpad.md` edits before hide, sleep, or exit.
     func flushPendingPersistence() {
-        frameSaveTask?.cancel()
-        frameSaveTask = nil
-        saveCurrentFrameIfVisible()
+        flushPendingFrameSave()
         model.flushSynchronously()
     }
 
     // MARK: - InProcessPasteTarget
 
     func insertPastedText(_ text: String) -> Bool {
-        guard model.isEditable, let textView else { return false }
+        guard model.isPresented, model.isEditable, let textView else { return false }
         return textView.insertPastedText(text)
     }
 
@@ -203,6 +197,13 @@ final class ScratchpadController: NSObject, NSWindowDelegate, InProcessPasteTarg
             frameSaveTask = nil
             saveCurrentFrameIfVisible()
         }
+    }
+
+    private func flushPendingFrameSave() {
+        guard let task = frameSaveTask else { return }
+        task.cancel()
+        frameSaveTask = nil
+        saveCurrentFrameIfVisible()
     }
 
     private func saveCurrentFrameIfVisible() {

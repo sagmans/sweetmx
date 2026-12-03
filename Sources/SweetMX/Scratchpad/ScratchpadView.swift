@@ -2,7 +2,7 @@
 //
 // Composes a minimal drag header (`Scratchpad`, task counter badge, close button), conditional
 // recovery or size-limit banner, live Markdown editor with calm placeholder, and minimal footer
-// sharing `KeyCapHint` and Liquid Glass styling with SweetMX's launcher.
+// sharing `KeyCapHint`, `panelPresentation`, and Liquid Glass styling with SweetMX's launcher.
 
 import AppKit
 import SwiftUI
@@ -24,15 +24,26 @@ struct ScratchpadView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            headerBar
+            ScratchpadHeaderBar(taskSummary: model.taskSummary, onDismiss: model.onDismiss)
             Divider()
             if let banner = model.banner {
-                bannerBar(banner)
+                ScratchpadBannerBar(banner: banner, onRetry: model.retry, onStartFresh: model.startFresh)
                 Divider()
             }
-            editorSurface
+            ZStack(alignment: .topLeading) {
+                ScratchpadEditorView(model: model, onAttachTextView: onAttachTextView)
+                if model.isEmpty, model.isEditable {
+                    Text(ScratchpadTokens.Copy.placeholder)
+                        .font(ScratchpadTokens.Typography.placeholder)
+                        .foregroundStyle(.tertiary)
+                        .padding(.leading, ScratchpadTokens.Layout.placeholderLeadingOffset)
+                        .padding(.top, ScratchpadTokens.Layout.placeholderTopOffset)
+                        .allowsHitTesting(false)
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
             Divider()
-            footerBar
+            ScratchpadFooterBar(canClearDone: model.canClearDone, onClearDone: model.clearDoneTasks)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .launcherGlass(
@@ -50,10 +61,14 @@ struct ScratchpadView: View {
         .clipShape(RoundedRectangle(cornerRadius: ScratchpadTokens.Layout.cornerRadius))
         .panelPresentation(isPresented: model.isPresented)
     }
+}
 
-    // MARK: - Subviews
+/// Top drag header carrying the title, task completion counter badge, and close button.
+private struct ScratchpadHeaderBar: View {
+    let taskSummary: MarkdownSyntax.TaskSummary
+    let onDismiss: () -> Void
 
-    private var headerBar: some View {
+    var body: some View {
         ZStack {
             WindowDragHandle()
             HStack(spacing: ScratchpadTokens.Layout.headerSpacing) {
@@ -62,10 +77,10 @@ struct ScratchpadView: View {
                     .foregroundStyle(.primary)
                     .allowsHitTesting(false)
 
-                if model.taskSummary.total > 0 {
+                if taskSummary.total > 0 {
                     Text(ScratchpadTokens.Copy.taskCounter(
-                        completed: model.taskSummary.completed,
-                        total: model.taskSummary.total
+                        completed: taskSummary.completed,
+                        total: taskSummary.total
                     ))
                     .font(ScratchpadTokens.Typography.taskBadge)
                     .foregroundStyle(ScratchpadTokens.Palette.accentInk)
@@ -76,8 +91,8 @@ struct ScratchpadView: View {
                         in: Capsule()
                     )
                     .accessibilityLabel(ScratchpadTokens.Copy.taskCounterSpoken(
-                        completed: model.taskSummary.completed,
-                        total: model.taskSummary.total
+                        completed: taskSummary.completed,
+                        total: taskSummary.total
                     ))
                     .allowsHitTesting(false)
                 }
@@ -85,7 +100,7 @@ struct ScratchpadView: View {
                 Spacer(minLength: 0)
 
                 Button {
-                    model.onDismiss()
+                    onDismiss()
                 } label: {
                     Image(systemName: ScratchpadTokens.Symbol.close)
                         .font(ScratchpadTokens.Typography.closeIcon)
@@ -103,12 +118,19 @@ struct ScratchpadView: View {
         }
         .frame(height: ScratchpadTokens.Layout.headerHeight)
     }
+}
 
-    private func bannerBar(_ banner: ScratchpadModel.Banner) -> some View {
+/// Conditional recovery or size-limit banner shown above the editor when writes pause or lock.
+private struct ScratchpadBannerBar: View {
+    let banner: ScratchpadModel.Banner
+    let onRetry: () -> Void
+    let onStartFresh: () -> Void
+
+    var body: some View {
         let tint: Color = banner.severity == .warning ? DesignTokens.Palette.warning : DesignTokens.Palette.error
         let symbol = banner.severity == .warning ? ScratchpadTokens.Symbol.warning : ScratchpadTokens.Symbol.error
 
-        return HStack(spacing: ScratchpadTokens.Layout.bannerSpacing) {
+        HStack(spacing: ScratchpadTokens.Layout.bannerSpacing) {
             Image(systemName: symbol)
                 .foregroundStyle(tint)
             Text(banner.message)
@@ -117,42 +139,29 @@ struct ScratchpadView: View {
                 .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 0)
             if banner.canRetry {
-                Button(ScratchpadTokens.Copy.retry) {
-                    model.retry()
-                }
-                .controlSize(.small)
-                .launcherButtonStyle()
+                Button(ScratchpadTokens.Copy.retry, action: onRetry)
+                    .controlSize(.small)
+                    .launcherButtonStyle()
             }
             if banner.canStartFresh {
-                Button(ScratchpadTokens.Copy.startFresh, role: .destructive) {
-                    model.startFresh()
-                }
-                .controlSize(.small)
-                .tint(DesignTokens.Palette.destructiveAction)
-                .launcherButtonStyle(prominent: true)
+                Button(ScratchpadTokens.Copy.startFresh, role: .destructive, action: onStartFresh)
+                    .controlSize(.small)
+                    .tint(DesignTokens.Palette.destructiveAction)
+                    .launcherButtonStyle(prominent: true)
             }
         }
         .padding(.horizontal, ScratchpadTokens.Layout.bannerHorizontalPadding)
         .padding(.vertical, ScratchpadTokens.Layout.bannerVerticalPadding)
         .background(tint.opacity(ScratchpadTokens.Palette.bannerFillOpacity))
     }
+}
 
-    private var editorSurface: some View {
-        ZStack(alignment: .topLeading) {
-            ScratchpadEditorView(model: model, onAttachTextView: onAttachTextView)
-            if model.isEmpty, model.isEditable {
-                Text(ScratchpadTokens.Copy.placeholder)
-                    .font(ScratchpadTokens.Typography.placeholder)
-                    .foregroundStyle(.tertiary)
-                    .padding(.leading, ScratchpadTokens.Layout.placeholderLeadingOffset)
-                    .padding(.top, ScratchpadTokens.Layout.placeholderTopOffset)
-                    .allowsHitTesting(false)
-            }
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-    }
+/// Minimal footer strip advertising core keyboard hints and the conditional `Clear Done` action.
+private struct ScratchpadFooterBar: View {
+    let canClearDone: Bool
+    let onClearDone: () -> Void
 
-    private var footerBar: some View {
+    var body: some View {
         HStack(spacing: ScratchpadTokens.Layout.footerHintSpacing) {
             KeyCapHint(
                 keys: [.text(ScratchpadTokens.Copy.taskKeyCap, spokenAs: ScratchpadTokens.Copy.taskKeySpoken)],
@@ -167,14 +176,12 @@ struct ScratchpadView: View {
                 action: DesignTokens.Copy.actionClose
             )
             Spacer(minLength: 0)
-            if model.canClearDone {
-                Button(ScratchpadTokens.Copy.clearDone) {
-                    model.clearDoneTasks()
-                }
-                .buttonStyle(.plain)
-                .font(ScratchpadTokens.Typography.clearDone)
-                .foregroundStyle(ScratchpadTokens.Palette.accentInk)
-                .accessibilityIdentifier(ScratchpadTokens.Identifier.clearDone)
+            if canClearDone {
+                Button(ScratchpadTokens.Copy.clearDone, action: onClearDone)
+                    .buttonStyle(.plain)
+                    .font(ScratchpadTokens.Typography.clearDone)
+                    .foregroundStyle(ScratchpadTokens.Palette.accentInk)
+                    .accessibilityIdentifier(ScratchpadTokens.Identifier.clearDone)
             }
         }
         .font(DesignTokens.Typography.footer)

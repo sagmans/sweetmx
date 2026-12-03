@@ -18,7 +18,7 @@ final class ScratchpadModel {
     }
 
     /// Non-blocking inline recovery or limit banner derived from `loadState`.
-    struct Banner: Equatable, Sendable {
+    struct Banner: Sendable {
         let severity: BannerSeverity
         let message: String
         let canRetry: Bool

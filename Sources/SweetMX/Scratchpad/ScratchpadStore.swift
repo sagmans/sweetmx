@@ -4,7 +4,7 @@
 // through `WMPlatform.PrivateFileStore` (`0700` dir, `0600` file, `O_NOFOLLOW`, `st_nlink == 1`,
 // `fsync`, `renameat`). Coalesces rapid edits on a dedicated serial queue off the typing hot path,
 // tracks monotonic content and load generations so in-flight writes can neither drop newer edits
-// nor clobber freshly recovered state, and pauses writes fail-closed above 512 KiB.
+// nor clobber freshly recovered state, retains zero idle payload copies, and pauses writes above 512 KiB.
 
 import Foundation
 import OSLog
@@ -26,7 +26,7 @@ final class ScratchpadStore {
     enum LoadState: Equatable, Sendable {
         case loading
         case active
-        case overLimit(byteCount: Int)
+        case overLimit
         case corrupt
         case refusedUnsafe
 
@@ -39,8 +39,8 @@ final class ScratchpadStore {
         }
     }
 
-    private struct WriteTicket: Sendable {
-        let data: Data
+    /// Lightweight generation metadata for an in-flight write, kept separate from its transient `Data` payload.
+    private struct WriteToken: Sendable {
         let contentRevision: UInt64
         let writeGeneration: UInt64
         let loadGeneration: UInt64
@@ -59,20 +59,25 @@ final class ScratchpadStore {
 
     private(set) var loadState: LoadState = .loading
     private(set) var latestText = ""
-    private var hasUnsavedChanges = false
     private var autosaveTask: Task<Void, Never>?
     /// Monotonic epoch bumped whenever disk state is loaded, retried, or reset so stale callbacks drop.
     private var loadGeneration: UInt64 = 0
     /// Monotonic revision bumped on every text mutation so an earlier write cannot clear newer edits.
     private var contentRevision: UInt64 = 0
-    /// Latest async ticket currently executing on `ioQueue`, if any.
-    private var lastDispatchedTicket: WriteTicket?
+    /// Latest `contentRevision` confirmed persisted on disk; `hasUnsavedChanges` derives directly from this.
+    private var persistedRevision: UInt64 = 0
+    /// Metadata for the latest async write executing on `ioQueue`, cleared once its outcome lands.
+    private var inFlightWrite: WriteToken?
     private var writeGeneration: UInt64 = 0
     private var lastAppliedWriteGeneration: UInt64 = 0
     private var inFlightWriteCount = 0
 
     /// Called whenever disk state or loaded text changes outside direct user keystrokes.
     var onStateChange: ((_ text: String, _ state: LoadState, _ replacedText: Bool) -> Void)?
+
+    private var hasUnsavedChanges: Bool {
+        contentRevision != persistedRevision
+    }
 
     init(fileURL: URL? = nil, fileManager: FileManager = .default) {
         self.fileURL = fileURL ?? AppDataLocation.directoryURL(fileManager: fileManager).appendingPathComponent(Self.fileName)
@@ -87,7 +92,7 @@ final class ScratchpadStore {
     /// Loads `scratchpad.md` off the main actor so panel startup never blocks UI presentation.
     func loadAsync() {
         loadGeneration &+= 1
-        lastDispatchedTicket = nil
+        inFlightWrite = nil
         let generation = loadGeneration
         let targetURL = fileURL
         let maxBytes = Self.maxBytes
@@ -116,7 +121,7 @@ final class ScratchpadStore {
         autosaveTask?.cancel()
         autosaveTask = nil
         loadGeneration &+= 1
-        lastDispatchedTicket = nil
+        inFlightWrite = nil
         let targetURL = fileURL
         let maxBytes = Self.maxBytes
         let outcome = ioQueue.sync {
@@ -137,7 +142,7 @@ final class ScratchpadStore {
         autosaveTask?.cancel()
         autosaveTask = nil
         loadGeneration &+= 1
-        lastDispatchedTicket = nil
+        inFlightWrite = nil
         let targetURL = fileURL
         let outcome = ioQueue.sync {
             PrivateFileStore.write(Data(), to: targetURL, tempPrefix: Self.tempPrefix, maxBytes: Self.maxBytes)
@@ -145,8 +150,8 @@ final class ScratchpadStore {
         switch outcome {
         case .written:
             contentRevision &+= 1
+            persistedRevision = contentRevision
             latestText = ""
-            hasUnsavedChanges = false
             loadState = .active
             logger.info("Reset corrupt scratchpad after explicit confirmation: operation=scratchpad-start-fresh")
             onStateChange?(latestText, loadState, true)
@@ -172,10 +177,8 @@ final class ScratchpadStore {
         if byteCount > Self.maxBytes {
             autosaveTask?.cancel()
             autosaveTask = nil
-            hasUnsavedChanges = true
-            let nextState = LoadState.overLimit(byteCount: byteCount)
-            if loadState != nextState {
-                loadState = nextState
+            if loadState != .overLimit {
+                loadState = .overLimit
                 logger.notice("Paused scratchpad saves over size limit: operation=scratchpad-edit bytes=\(byteCount, privacy: .public)")
                 onStateChange?(latestText, loadState, false)
             }
@@ -184,7 +187,6 @@ final class ScratchpadStore {
 
         let previousState = loadState
         loadState = .active
-        hasUnsavedChanges = true
         scheduleAutosave()
         if previousState != .active {
             onStateChange?(latestText, loadState, false)
@@ -199,29 +201,29 @@ final class ScratchpadStore {
         autosaveTask = nil
 
         if loadState == .active, hasUnsavedChanges {
-            if let inFlight = lastDispatchedTicket,
-               inFlight.contentRevision == contentRevision,
-               inFlight.loadGeneration == loadGeneration,
+            if let token = inFlightWrite,
+               token.contentRevision == contentRevision,
+               token.loadGeneration == loadGeneration,
                inFlightWriteCount > 0
             {
                 let box = completedWrite
                 let completed = ioQueue.sync { box.latest }
-                if let completed, completed.writeGeneration == inFlight.writeGeneration {
-                    handleWriteOutcome(completed.outcome, ticket: inFlight, operation: "scratchpad-flush")
+                if let completed, completed.writeGeneration == token.writeGeneration {
+                    handleWriteOutcome(completed.outcome, token: token, operation: "scratchpad-flush")
                     if completed.outcome != .failed {
                         return
                     }
                 }
             }
-            guard let ticket = prepareWriteTicket() else { return }
+            guard let prepared = prepareWrite() else { return }
             let targetURL = fileURL
             let box = completedWrite
             let outcome = ioQueue.sync {
-                let result = PrivateFileStore.write(ticket.data, to: targetURL, tempPrefix: Self.tempPrefix, maxBytes: Self.maxBytes)
-                box.latest = (ticket.writeGeneration, result)
+                let result = PrivateFileStore.write(prepared.data, to: targetURL, tempPrefix: Self.tempPrefix, maxBytes: Self.maxBytes)
+                box.latest = (prepared.token.writeGeneration, result)
                 return result
             }
-            handleWriteOutcome(outcome, ticket: ticket, operation: "scratchpad-flush")
+            handleWriteOutcome(outcome, token: prepared.token, operation: "scratchpad-flush")
             return
         }
 
@@ -242,54 +244,59 @@ final class ScratchpadStore {
         }
     }
 
-    private func prepareWriteTicket() -> WriteTicket? {
+    private func prepareWrite() -> (token: WriteToken, data: Data)? {
         guard loadState == .active, hasUnsavedChanges else { return nil }
         let data = Data(latestText.utf8)
         guard data.count <= Self.maxBytes else {
-            loadState = .overLimit(byteCount: data.count)
-            onStateChange?(latestText, loadState, false)
+            if loadState != .overLimit {
+                loadState = .overLimit
+                logger.notice("Paused scratchpad saves over size limit: operation=scratchpad-write bytes=\(data.count, privacy: .public)")
+                onStateChange?(latestText, loadState, false)
+            }
             return nil
         }
         writeGeneration &+= 1
-        let ticket = WriteTicket(
-            data: data,
+        let token = WriteToken(
             contentRevision: contentRevision,
             writeGeneration: writeGeneration,
             loadGeneration: loadGeneration
         )
-        lastDispatchedTicket = ticket
-        return ticket
+        inFlightWrite = token
+        return (token: token, data: data)
     }
 
     private func dispatchPendingWrite() {
-        guard let ticket = prepareWriteTicket() else { return }
+        guard let prepared = prepareWrite() else { return }
         let targetURL = fileURL
         let box = completedWrite
         inFlightWriteCount += 1
 
         ioQueue.async { [weak self] in
-            let outcome = PrivateFileStore.write(ticket.data, to: targetURL, tempPrefix: Self.tempPrefix, maxBytes: Self.maxBytes)
-            box.latest = (ticket.writeGeneration, outcome)
+            let outcome = PrivateFileStore.write(prepared.data, to: targetURL, tempPrefix: Self.tempPrefix, maxBytes: Self.maxBytes)
+            box.latest = (prepared.token.writeGeneration, outcome)
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
                     guard let self else { return }
                     self.inFlightWriteCount = max(0, self.inFlightWriteCount - 1)
-                    self.handleWriteOutcome(outcome, ticket: ticket, operation: "scratchpad-autosave")
+                    self.handleWriteOutcome(outcome, token: prepared.token, operation: "scratchpad-autosave")
                 }
             }
         }
     }
 
-    private func handleWriteOutcome(_ outcome: PrivateFileStore.WriteOutcome, ticket: WriteTicket, operation: String) {
-        guard ticket.loadGeneration == loadGeneration,
-              ticket.writeGeneration > lastAppliedWriteGeneration
+    private func handleWriteOutcome(_ outcome: PrivateFileStore.WriteOutcome, token: WriteToken, operation: String) {
+        if inFlightWrite?.writeGeneration == token.writeGeneration {
+            inFlightWrite = nil
+        }
+        guard token.loadGeneration == loadGeneration,
+              token.writeGeneration > lastAppliedWriteGeneration
         else { return }
-        lastAppliedWriteGeneration = ticket.writeGeneration
+        lastAppliedWriteGeneration = token.writeGeneration
 
         switch outcome {
         case .written:
-            if ticket.contentRevision == contentRevision {
-                hasUnsavedChanges = false
+            if token.contentRevision > persistedRevision {
+                persistedRevision = token.contentRevision
             }
         case .unsafe:
             autosaveTask?.cancel()
@@ -298,17 +305,14 @@ final class ScratchpadStore {
             logger.error("Refused unsafe scratchpad path: operation=\(operation, privacy: .public)")
             onStateChange?(latestText, loadState, false)
         case .failed:
-            if lastDispatchedTicket?.writeGeneration == ticket.writeGeneration {
-                lastDispatchedTicket = nil
-            }
             logger.error("Failed to persist scratchpad: operation=\(operation, privacy: .public)")
         }
     }
 
     private func applyDecodedOutcome(_ outcome: PrivateFileStore.DecodedOutcome<String>) {
         contentRevision &+= 1
-        lastDispatchedTicket = nil
-        hasUnsavedChanges = false
+        persistedRevision = contentRevision
+        inFlightWrite = nil
 
         switch outcome {
         case .missing:

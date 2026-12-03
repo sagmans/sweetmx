@@ -10,7 +10,7 @@ import Foundation
 /// Pure live-Markdown syntax analyzer and text-transform engine for Quick Scratchpad.
 nonisolated enum MarkdownSyntax {
     /// Parsed UTF-16 ranges and completion status for one Markdown task line (`- [ ] ` / `- [x] `).
-    struct TaskLine: Equatable, Sendable {
+    struct TaskLine: Sendable {
         let indentRange: NSRange
         let markerRange: NSRange
         let checkboxRange: NSRange
@@ -19,7 +19,7 @@ nonisolated enum MarkdownSyntax {
     }
 
     /// Classification of a single document line, carrying UTF-16 ranges for its syntax markers.
-    enum LineKind: Equatable, Sendable {
+    enum LineKind: Sendable {
         case paragraph
         case heading(level: Int, markerRange: NSRange)
         case task(TaskLine)
@@ -40,7 +40,7 @@ nonisolated enum MarkdownSyntax {
     }
 
     /// One inline formatted span inside a parsed line, separating display content from syntax delimiters.
-    struct InlineSpan: Equatable, Sendable {
+    struct InlineSpan: Sendable {
         let kind: InlineKind
         let fullRange: NSRange
         let contentRange: NSRange
@@ -48,7 +48,7 @@ nonisolated enum MarkdownSyntax {
     }
 
     /// Parsed metadata for one document line in UTF-16 coordinates.
-    struct LineInfo: Equatable, Sendable {
+    struct LineInfo: Sendable {
         /// Line range excluding its trailing line ending (`\n` or `\r\n`).
         let range: NSRange
         /// Line range including its trailing line ending, if present.
@@ -61,11 +61,20 @@ nonisolated enum MarkdownSyntax {
     ///
     /// Replacing only the modified range (rather than the entire buffer) keeps `NSUndoManager`
     /// snapshots small and avoids unnecessary TextKit layout invalidation on large notes.
-    struct TextEdit: Equatable, Sendable {
+    struct TextEdit: Sendable {
         let range: NSRange
         let replacement: String
         /// Resulting selection in post-edit UTF-16 coordinates, or `nil` to preserve the caller's selection.
         let selection: NSRange?
+        /// Whether applying this edit should scroll the resulting selection into view.
+        let scrollsToSelection: Bool
+
+        init(range: NSRange, replacement: String, selection: NSRange?, scrollsToSelection: Bool = true) {
+            self.range = range
+            self.replacement = replacement
+            self.selection = selection
+            self.scrollsToSelection = scrollsToSelection
+        }
     }
 
     /// Aggregate task counts for the header badge and `Clear Done` visibility.
@@ -77,7 +86,7 @@ nonisolated enum MarkdownSyntax {
     }
 
     /// Raw UTF-16 bounds of one line before block classification; shared with `MarkdownEditing`.
-    struct RawLine: Equatable, Sendable {
+    struct RawLine: Sendable {
         let range: NSRange
         let fullRange: NSRange
     }
@@ -144,15 +153,6 @@ nonisolated enum MarkdownSyntax {
         static let singleMarkerLength = 1
         static let doubleMarkerLength = 2
         static let allowedSchemes: Set<String> = ["http", "https"]
-        static let trailingURLPunctuation: Set<UInt16> = [
-            CodeUnit.dot, CodeUnit.comma, CodeUnit.semicolon,
-            CodeUnit.colon, CodeUnit.exclamation, CodeUnit.question,
-        ]
-        static let bareURLStopUnits: Set<UInt16> = [
-            CodeUnit.space, CodeUnit.tab, CodeUnit.newline, CodeUnit.carriageReturn,
-            CodeUnit.lessThan, CodeUnit.greaterThan, CodeUnit.doubleQuote,
-            CodeUnit.singleQuote, CodeUnit.closeBracket,
-        ]
         static let httpPrefix: [UInt16] = [
             CodeUnit.lowerH, CodeUnit.lowerT, CodeUnit.lowerT, CodeUnit.lowerP,
             CodeUnit.colon, CodeUnit.slash, CodeUnit.slash,
@@ -165,12 +165,8 @@ nonisolated enum MarkdownSyntax {
 
     // MARK: - Public Parsing API
 
-    /// Parses `text` into line-level block kinds and optional inline spans with exact UTF-16 `NSRange`s.
-    static func parse(_ text: String, includeInline: Bool = true) -> [LineInfo] {
-        parse(units: Array(text.utf16), includeInline: includeInline)
-    }
-
-    /// Parses pre-copied UTF-16 code units so callers that also inspect lines or counts copy once.
+    /// Parses pre-copied UTF-16 code units into line-level block kinds and optional inline spans
+    /// with exact UTF-16 `NSRange`s so callers that also inspect counts copy only once.
     static func parse(units: [UInt16], includeInline: Bool = true) -> [LineInfo] {
         let rawLines = splitLines(units)
         var result: [LineInfo] = []
@@ -450,10 +446,11 @@ nonisolated enum MarkdownSyntax {
         static let strikethrough = DelimiterRule(unit: CodeUnit.tilde, kind: .strikethrough, width: Token.doubleMarkerLength, wordBoundary: false, exhaustedBit: 1 << 4)
     }
 
-    /// Per-line exhaustion flags preventing repeated scans to end-of-line on unclosed syntax markers.
+    /// Per-line exhaustion flags and lazy paren table keeping all inline scanners strictly O(N).
     private struct InlineScanState {
         var exhaustedDelimiters: UInt8 = 0
-        var noCloseParenRemaining = false
+        var matchingCloseParen: [Int: Int]?
+        var bareURLRejectedUntil = 0
     }
 
     private static func scanInlineSpans(_ units: [UInt16], in range: NSRange) -> [InlineSpan] {
@@ -486,7 +483,7 @@ nonisolated enum MarkdownSyntax {
         case CodeUnit.backtick:
             scanInlineCode(units, index: index, end: window.end)
         case CodeUnit.openBracket:
-            scanMarkdownLink(units, index: index, end: window.end, state: &state)
+            scanMarkdownLink(units, index: index, window: window, state: &state)
         case CodeUnit.asterisk:
             scanDelimited(units, index: index, window: window, rule: .boldAsterisk, state: &state)
                 ?? scanDelimited(units, index: index, window: window, rule: .italicAsterisk, state: &state)
@@ -496,7 +493,7 @@ nonisolated enum MarkdownSyntax {
         case CodeUnit.tilde:
             scanDelimited(units, index: index, window: window, rule: .strikethrough, state: &state)
         case CodeUnit.lowerH, CodeUnit.upperH:
-            scanBareURL(units, index: index, window: window)
+            scanBareURL(units, index: index, window: window, state: &state)
         default:
             nil
         }
@@ -522,10 +519,10 @@ nonisolated enum MarkdownSyntax {
     private static func scanMarkdownLink(
         _ units: [UInt16],
         index: Int,
-        end: Int,
+        window: ScanWindow,
         state: inout InlineScanState
     ) -> InlineSpan? {
-        guard !state.noCloseParenRemaining else { return nil }
+        let end = window.end
         var labelEnd = index + Token.singleMarkerLength
         while labelEnd < end, units[labelEnd] != CodeUnit.closeBracket {
             if units[labelEnd] == CodeUnit.openBracket {
@@ -538,10 +535,11 @@ nonisolated enum MarkdownSyntax {
               units[labelEnd + Token.singleMarkerLength] == CodeUnit.openParen
         else { return nil }
 
-        let urlStart = labelEnd + Token.doubleMarkerLength
-        guard let urlEnd = scanBalancedURL(units, from: urlStart, limit: end, state: &state), urlEnd > urlStart else {
-            return nil
-        }
+        let openParenIndex = labelEnd + Token.singleMarkerLength
+        let urlStart = openParenIndex + Token.singleMarkerLength
+        guard let urlEnd = scanBalancedURL(units, openParenIndex: openParenIndex, window: window, state: &state),
+              urlEnd > urlStart
+        else { return nil }
         let rawURL = String(decoding: units[urlStart ..< urlEnd], as: UTF16.self)
         let safeURL = safeHTTPURL(from: rawURL)
         let fullRange = NSRange(location: index, length: (urlEnd + Token.singleMarkerLength) - index)
@@ -554,35 +552,29 @@ nonisolated enum MarkdownSyntax {
         return InlineSpan(kind: .link(url: safeURL), fullRange: fullRange, contentRange: contentRange, syntaxRanges: syntaxRanges)
     }
 
+    /// Resolves the matching `)` for a Markdown link URL in O(1) using one lazy per-line stack pass.
     private static func scanBalancedURL(
         _ units: [UInt16],
-        from start: Int,
-        limit: Int,
+        openParenIndex: Int,
+        window: ScanWindow,
         state: inout InlineScanState
     ) -> Int? {
-        var cursor = start
-        var depth = 0
-        var sawCloseParen = false
-        while cursor < limit {
-            let unit = units[cursor]
-            if isHorizontalSpace(unit) {
-                return nil
-            }
-            if unit == CodeUnit.openParen {
-                depth += 1
-            } else if unit == CodeUnit.closeParen {
-                sawCloseParen = true
-                if depth == 0 {
-                    return cursor
+        if state.matchingCloseParen == nil {
+            var pairs: [Int: Int] = [:]
+            var stack: [Int] = []
+            for offset in window.start ..< window.end {
+                let unit = units[offset]
+                if isHorizontalSpace(unit) {
+                    stack.removeAll(keepingCapacity: true)
+                } else if unit == CodeUnit.openParen {
+                    stack.append(offset)
+                } else if unit == CodeUnit.closeParen, let open = stack.popLast() {
+                    pairs[open] = offset
                 }
-                depth -= 1
             }
-            cursor += 1
+            state.matchingCloseParen = pairs
         }
-        if !sawCloseParen {
-            state.noCloseParenRemaining = true
-        }
-        return nil
+        return state.matchingCloseParen?[openParenIndex]
     }
 
     private static func scanDelimited(
@@ -648,29 +640,23 @@ nonisolated enum MarkdownSyntax {
         return true
     }
 
-    private static func scanBareURL(_ units: [UInt16], index: Int, window: ScanWindow) -> InlineSpan? {
-        let start = window.start
-        let end = window.end
-        if index > start {
-            let previous = units[index - 1]
-            guard isHorizontalSpace(previous) || previous == CodeUnit.openParen || previous == CodeUnit.lessThan else {
-                return nil
-            }
-        }
-        let prefixLen: Int
-        if matchesCaseInsensitiveASCII(units, at: index, limit: end, pattern: Token.httpsPrefix) {
-            prefixLen = Token.httpsPrefix.count
-        } else if matchesCaseInsensitiveASCII(units, at: index, limit: end, pattern: Token.httpPrefix) {
-            prefixLen = Token.httpPrefix.count
-        } else {
-            return nil
-        }
+    private static func scanBareURL(
+        _ units: [UInt16],
+        index: Int,
+        window: ScanWindow,
+        state: inout InlineScanState
+    ) -> InlineSpan? {
+        guard index >= state.bareURLRejectedUntil,
+              let prefixLen = bareURLPrefixLength(units, index: index, window: window),
+              let authorityEnd = validatedBareURLAuthorityEnd(units, index: index, prefixLen: prefixLen, limit: window.end)
+        else { return nil }
 
-        var cursor = index + prefixLen
+        let end = window.end
+        var cursor = authorityEnd
         var openParens = 0
         while cursor < end {
             let unit = units[cursor]
-            if Token.bareURLStopUnits.contains(unit) {
+            if isBareURLStopUnit(unit) {
                 break
             }
             if unit == CodeUnit.openParen {
@@ -683,14 +669,76 @@ nonisolated enum MarkdownSyntax {
             }
             cursor += 1
         }
-        while cursor > index + prefixLen, Token.trailingURLPunctuation.contains(units[cursor - 1]) {
+        let rawEnd = cursor
+        while cursor > index + prefixLen, isTrailingURLPunctuation(units[cursor - 1]) {
             cursor -= 1
         }
         guard cursor > index + prefixLen else { return nil }
         let raw = String(decoding: units[index ..< cursor], as: UTF16.self)
-        guard let url = safeHTTPURL(from: raw) else { return nil }
+        guard let url = safeHTTPURL(from: raw) else {
+            state.bareURLRejectedUntil = max(state.bareURLRejectedUntil, rawEnd)
+            return nil
+        }
         let range = NSRange(location: index, length: cursor - index)
         return InlineSpan(kind: .link(url: url), fullRange: range, contentRange: range, syntaxRanges: [])
+    }
+
+    private static func bareURLPrefixLength(_ units: [UInt16], index: Int, window: ScanWindow) -> Int? {
+        if index > window.start {
+            let previous = units[index - 1]
+            guard isHorizontalSpace(previous) || previous == CodeUnit.openParen || previous == CodeUnit.lessThan else {
+                return nil
+            }
+        }
+        if matchesCaseInsensitiveASCII(units, at: index, limit: window.end, pattern: Token.httpsPrefix) {
+            return Token.httpsPrefix.count
+        }
+        if matchesCaseInsensitiveASCII(units, at: index, limit: window.end, pattern: Token.httpPrefix) {
+            return Token.httpPrefix.count
+        }
+        return nil
+    }
+
+    /// Validates the URL authority before scanning path/parens so chained invalid prefixes like `http://:(` fail in O(1).
+    private static func validatedBareURLAuthorityEnd(_ units: [UInt16], index: Int, prefixLen: Int, limit: Int) -> Int? {
+        var authorityEnd = index + prefixLen
+        while authorityEnd < limit, !isAuthorityStopUnit(units[authorityEnd]) {
+            authorityEnd += 1
+        }
+        guard authorityEnd > index + prefixLen else { return nil }
+        let rawAuthority = String(decoding: units[index ..< authorityEnd], as: UTF16.self)
+        return safeHTTPURL(from: rawAuthority) == nil ? nil : authorityEnd
+    }
+
+    private static func isTrailingURLPunctuation(_ unit: UInt16) -> Bool {
+        switch unit {
+        case CodeUnit.dot, CodeUnit.comma, CodeUnit.semicolon,
+             CodeUnit.colon, CodeUnit.exclamation, CodeUnit.question:
+            true
+        default:
+            false
+        }
+    }
+
+    private static func isBareURLStopUnit(_ unit: UInt16) -> Bool {
+        switch unit {
+        case CodeUnit.space, CodeUnit.tab, CodeUnit.newline, CodeUnit.carriageReturn,
+             CodeUnit.lessThan, CodeUnit.greaterThan, CodeUnit.doubleQuote,
+             CodeUnit.singleQuote, CodeUnit.closeBracket:
+            true
+        default:
+            false
+        }
+    }
+
+    private static func isAuthorityStopUnit(_ unit: UInt16) -> Bool {
+        switch unit {
+        case CodeUnit.slash, CodeUnit.question, CodeUnit.hash,
+             CodeUnit.openParen, CodeUnit.closeParen:
+            true
+        default:
+            isBareURLStopUnit(unit)
+        }
     }
 
     // MARK: - Shared UTF-16 Utilities

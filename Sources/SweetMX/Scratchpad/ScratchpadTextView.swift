@@ -9,7 +9,7 @@ import AppKit
 import SwiftUI
 
 /// Formatting and task shortcuts claimed by Quick Scratchpad's editor.
-enum ScratchpadShortcut: Equatable {
+enum ScratchpadShortcut {
     case bold
     case italic
     case inlineCode
@@ -68,6 +68,12 @@ final class ScratchpadTextView: ClipboardSourceTextView {
         [.string]
     }
 
+    /// Accepts only plain UTF-8 text on paste, drag-and-drop, and Services so untrusted HTML,
+    /// RTF/RTFD, fonts, colors, or rulers can never enter the editor or mutate storage attributes.
+    override var readablePasteboardTypes: [NSPasteboard.PasteboardType] {
+        [.string]
+    }
+
     /// Writes the selected raw Markdown directly as plain UTF-8 text because AppKit's default
     /// `NSTextView.writeSelection(to:types:)` rejects modern `.string` (`public.utf8-plain-text`)
     /// when legacy `NSStringPboardType` is excluded from `writablePasteboardTypes`.
@@ -93,6 +99,11 @@ final class ScratchpadTextView: ClipboardSourceTextView {
 
     /// Forces plain-text paste so HTML/RTF styling from external apps never corrupts Markdown.
     override func paste(_ sender: Any?) {
+        pasteAsPlainText(sender)
+    }
+
+    /// Blocks rich-text paste menu/service entry points from importing HTML or RTF attributes.
+    override func pasteAsRichText(_ sender: Any?) {
         pasteAsPlainText(sender)
     }
 
@@ -237,13 +248,11 @@ final class ScratchpadTextView: ClipboardSourceTextView {
         textStorage?.replaceCharacters(in: safeRange, with: edit.replacement)
         didChangeText()
 
-        let finalSelection: NSRange = if let requested = edit.selection {
-            requested.clamped(toUTF16Length: (string as NSString).length)
-        } else {
-            safePreservedSelection(preservedSelection)
-        }
+        let finalSelection = safePreservedSelection(edit.selection ?? preservedSelection)
         setSelectedRange(finalSelection)
-        scrollRangeToVisible(finalSelection)
+        if edit.scrollsToSelection {
+            scrollRangeToVisible(finalSelection)
+        }
         if let undoActionName {
             undoManager?.setActionName(undoActionName)
         }
@@ -264,13 +273,18 @@ final class ScratchpadTextView: ClipboardSourceTextView {
             safePreservedSelection(NSRange(location: previousSelection.location, length: 0))
         }
         setSelectedRange(nextSelection)
+        _ = styler.restyleAfterTextChange(in: self, fullRestyle: true)
         if moveCaretToEnd {
             scrollRangeToVisible(nextSelection)
         }
-        _ = styler.restyleAfterTextChange(in: self)
     }
 
-    /// Parses and restyles once after text mutations, returning the updated task summary for the model.
+    /// Records the edited character range before `textDidChange` so restyling skips unchanged lines.
+    func recordEditedCharacters(range: NSRange, changeInLength delta: Int) {
+        styler.recordEditedCharacters(range: range, changeInLength: delta)
+    }
+
+    /// Parses and restyles changed lines after text mutations, returning the updated task summary for the model.
     func restyleAfterTextChange() -> MarkdownSyntax.TaskSummary {
         styler.restyleAfterTextChange(in: self)
     }
@@ -300,12 +314,16 @@ final class ScratchpadTextView: ClipboardSourceTextView {
     /// Extracts selected raw UTF-8 Markdown across one or more non-empty selection ranges.
     private func selectedPlainText() -> String? {
         let nsText = string as NSString
-        let pieces = selectedRanges
-            .map(\.rangeValue)
-            .filter { $0.length > 0 }
-            .map { nsText.substring(with: $0.clamped(toUTF16Length: nsText.length)) }
-        guard !pieces.isEmpty else { return nil }
-        return pieces.joined(separator: MarkdownSyntax.Token.newlineString)
+        var output = ""
+        for value in selectedRanges {
+            let range = value.rangeValue.clamped(toUTF16Length: nsText.length)
+            guard range.length > 0 else { continue }
+            if !output.isEmpty {
+                output.append(MarkdownSyntax.Token.newlineString)
+            }
+            output.append(nsText.substring(with: range))
+        }
+        return output.isEmpty ? nil : output
     }
 
     /// Clamps a carried-over selection onto the current buffer and snaps its boundaries off any
@@ -360,6 +378,7 @@ struct ScratchpadEditorView: NSViewRepresentable {
 
     private func configure(_ textView: ScratchpadTextView, coordinator: Coordinator) {
         textView.delegate = coordinator
+        textView.textStorage?.delegate = coordinator
         textView.isEditable = model.isEditable
         textView.isSelectable = true
         textView.isRichText = true
@@ -387,7 +406,7 @@ struct ScratchpadEditorView: NSViewRepresentable {
 
     /// Synchronizes external model changes, live restyling, and undoable `Clear Done` callbacks.
     @MainActor
-    final class Coordinator: NSObject, NSTextViewDelegate {
+    final class Coordinator: NSObject, NSTextViewDelegate, NSTextStorageDelegate {
         private let model: ScratchpadModel
         weak var textView: ScratchpadTextView?
         private var lastAppliedRevision = -1
@@ -403,12 +422,31 @@ struct ScratchpadEditorView: NSViewRepresentable {
             model.onApplyClearDone = { [weak view] updatedText in
                 guard let view else { return }
                 let fullRange = NSRange(location: 0, length: (view.string as NSString).length)
+                let collapsedCaret = NSRange(location: view.selectedRange().location, length: 0)
                 view.applyTextEdit(
-                    MarkdownSyntax.TextEdit(range: fullRange, replacement: updatedText, selection: nil),
+                    MarkdownSyntax.TextEdit(
+                        range: fullRange,
+                        replacement: updatedText,
+                        selection: collapsedCaret,
+                        scrollsToSelection: false
+                    ),
                     undoActionName: ScratchpadTokens.Copy.undoClearDone
                 )
             }
             sync(model: model)
+        }
+
+        nonisolated func textStorage(
+            _: NSTextStorage,
+            didProcessEditing editedMask: NSTextStorageEditActions,
+            range editedRange: NSRange,
+            changeInLength delta: Int
+        ) {
+            guard editedMask.contains(.editedCharacters) else { return }
+            MainActor.assumeIsolated {
+                guard !isSyncingFromModel else { return }
+                textView?.recordEditedCharacters(range: editedRange, changeInLength: delta)
+            }
         }
 
         func sync(model: ScratchpadModel) {

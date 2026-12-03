@@ -1,13 +1,14 @@
-// Live Markdown attribute styling, custom Retina drawing, and cached TextKit geometry for Quick Scratchpad.
+// Live Markdown attribute styling, custom Retina drawing, and viewport-scoped TextKit geometry.
 //
 // Encapsulates all styling and geometry state inside `ScratchpadStyler` (held privately by
-// `ScratchpadTextView`) so parsing runs once per edit, caret moves never re-parse or wipe the
-// full buffer, cached style palettes avoid per-keystroke allocations, and 2 Hz cursor blinks
-// redraw from cached rects without triggering TextKit layout or TextKit 2 downgrades.
+// `ScratchpadTextView`). Normal edits diff against the previous parse so unchanged prefix and
+// shifted suffix lines keep their `NSTextStorage` attributes untouched, caret moves never
+// re-parse, cached palettes avoid per-keystroke allocations, and checkbox/code/blockquote rects
+// are computed only for the visible viewport without laying out offscreen pages.
 
 import AppKit
 
-/// Private styling, active-line reveal, and cached drawing collaborator for `ScratchpadTextView`.
+/// Private styling, active-line reveal, and viewport-scoped drawing collaborator for `ScratchpadTextView`.
 final class ScratchpadStyler {
     /// Cached geometry for one rendered task checkbox in view coordinates.
     struct CheckboxTarget {
@@ -15,6 +16,11 @@ final class ScratchpadStyler {
         let boxRect: NSRect
         let hitRect: NSRect
         let checked: Bool
+    }
+
+    private struct PendingEdit {
+        let range: NSRange
+        let delta: Int
     }
 
     private var parsedLines: [MarkdownSyntax.LineInfo] = []
@@ -26,27 +32,48 @@ final class ScratchpadStyler {
     private var hasBlockquotes = false
     private var lastActiveLines: ClosedRange<Int>?
     private var isApplyingStyles = false
+    private var pendingEdit: PendingEdit?
+    private var needsFullRestyle = true
     private var geometryDirty = true
     private var lastLayoutWidth: CGFloat = 0
+    private var lastViewportRect: NSRect = .null
 
     var baseTypingAttributes: [NSAttributedString.Key: Any] {
         ScratchpadStylePalette.shared.bodyAttributes
     }
 
-    /// Marks cached checkbox, code-block, and blockquote rects dirty after layout-width changes.
+    /// Records the edited character range from `NSTextStorageDelegate` so `restyleAfterTextChange`
+    /// only re-attributes lines touched by the edit (plus any fence/active-line transitions).
+    func recordEditedCharacters(range: NSRange, changeInLength delta: Int) {
+        if pendingEdit != nil {
+            needsFullRestyle = true
+            return
+        }
+        pendingEdit = PendingEdit(range: range, delta: delta)
+    }
+
+    /// Marks cached viewport drawing geometry dirty after container-width changes.
     func invalidateGeometry() {
         geometryDirty = true
     }
 
-    /// Parses the document once, applies live Markdown styles without polluting Undo, and returns
-    /// the freshly computed `TaskSummary` so `ScratchpadModel` never parses a second time.
-    func restyleAfterTextChange(in textView: ScratchpadTextView) -> MarkdownSyntax.TaskSummary {
+    /// Parses the document once, updates only changed lines in `NSTextStorage` (or the full buffer
+    /// on external reloads) without polluting Undo, and returns the updated `TaskSummary`.
+    func restyleAfterTextChange(in textView: ScratchpadTextView, fullRestyle: Bool = false) -> MarkdownSyntax.TaskSummary {
         guard !isApplyingStyles, !textView.hasMarkedText(), let storage = textView.textStorage else {
             return lastTaskSummary
         }
 
         isApplyingStyles = true
         defer { isApplyingStyles = false }
+
+        let edit = pendingEdit
+        let forceFull = fullRestyle || needsFullRestyle || parsedLines.isEmpty || edit == nil
+        pendingEdit = nil
+        needsFullRestyle = false
+
+        let previousLines = parsedLines
+        let previousActiveLines = lastActiveLines
 
         let units = Array(textView.string.utf16)
         let lines = MarkdownSyntax.parse(units: units)
@@ -56,7 +83,7 @@ final class ScratchpadStyler {
         parsedLines = lines
         lastTaskSummary = summary
         lastActiveLines = activeLines
-        hasCodeBlocks = lines.contains { $0.kind == .codeFence || $0.kind == .codeBlockLine }
+        hasCodeBlocks = lines.contains { Self.isCodeLine($0.kind) }
         hasBlockquotes = lines.contains {
             if case .blockquote = $0.kind {
                 return true
@@ -65,13 +92,26 @@ final class ScratchpadStyler {
         }
 
         let styles = ScratchpadStylePalette.shared
-        let fullRange = NSRange(location: 0, length: storage.length)
         textView.undoManager?.disableUndoRegistration()
         storage.beginEditing()
-        if fullRange.length > 0 {
-            storage.setAttributes(styles.bodyAttributes, range: fullRange)
-            for (index, line) in lines.enumerated() {
-                applyLineStyle(line, isActive: activeLines.contains(index), to: storage, styles: styles)
+        if storage.length > 0 {
+            if forceFull {
+                storage.setAttributes(styles.bodyAttributes, range: NSRange(location: 0, length: storage.length))
+                for (index, line) in lines.enumerated() {
+                    applyLineStyle(line, isActive: activeLines.contains(index), to: storage, styles: styles)
+                }
+            } else if let edit {
+                restyleIncrementalDiff(
+                    IncrementalDiffContext(
+                        previousLines: previousLines,
+                        newLines: lines,
+                        previousActive: previousActiveLines,
+                        newActive: activeLines,
+                        edit: edit
+                    ),
+                    in: storage,
+                    styles: styles
+                )
             }
         }
         storage.endEditing()
@@ -91,7 +131,7 @@ final class ScratchpadStyler {
         guard !isApplyingStyles, !textView.hasMarkedText(), let storage = textView.textStorage else { return }
         let expectedLength = parsedLines.last.map { NSMaxRange($0.fullRange) } ?? 0
         guard !parsedLines.isEmpty, expectedLength == storage.length else {
-            _ = restyleAfterTextChange(in: textView)
+            _ = restyleAfterTextChange(in: textView, fullRestyle: true)
             return
         }
 
@@ -106,25 +146,15 @@ final class ScratchpadStyler {
         let previousLines = lastActiveLines
         lastActiveLines = activeLines
 
-        var indicesToRestyle = Set<Int>()
-        if let previousLines {
-            for index in previousLines where parsedLines.indices.contains(index) {
-                indicesToRestyle.insert(index)
-            }
-        }
-        for index in activeLines where parsedLines.indices.contains(index) {
-            indicesToRestyle.insert(index)
-        }
-
         textView.undoManager?.disableUndoRegistration()
         storage.beginEditing()
-        for index in indicesToRestyle.sorted() {
-            let line = parsedLines[index]
-            let resetRange = line.fullRange.clamped(toUTF16Length: storage.length)
-            if resetRange.length > 0 {
-                storage.setAttributes(styles.bodyAttributes, range: resetRange)
+        if let previousLines {
+            for index in previousLines where !activeLines.contains(index) {
+                restyleLine(at: index, isActive: false, in: storage, styles: styles)
             }
-            applyLineStyle(line, isActive: activeLines.contains(index), to: storage, styles: styles)
+        }
+        for index in activeLines where !(previousLines?.contains(index) ?? false) {
+            restyleLine(at: index, isActive: true, in: storage, styles: styles)
         }
         storage.endEditing()
         textView.undoManager?.enableUndoRegistration()
@@ -133,13 +163,14 @@ final class ScratchpadStyler {
         textView.needsDisplay = true
     }
 
-    /// Returns the checkbox target whose hit rect contains `point`, rebuilding cached geometry only if dirty.
+    /// Returns the checkbox target whose hit rect contains `point`, rebuilding visible geometry only if dirty.
     func checkboxTarget(in textView: ScratchpadTextView, at point: NSPoint) -> CheckboxTarget? {
+        guard lastTaskSummary.total > 0 else { return nil }
         ensureGeometry(in: textView)
         return checkboxTargets.first { $0.hitRect.contains(point) }
     }
 
-    /// Draws cached code block cards and blockquote accent bars intersecting `dirtyRect`.
+    /// Draws cached visible code block cards and blockquote accent bars intersecting `dirtyRect`.
     func drawBackground(in textView: ScratchpadTextView, dirtyRect: NSRect) {
         guard hasCodeBlocks || hasBlockquotes else { return }
         ensureGeometry(in: textView)
@@ -165,8 +196,9 @@ final class ScratchpadStyler {
         }
     }
 
-    /// Draws cached vector checkboxes intersecting `dirtyRect` with zero layout work on cursor blinks.
+    /// Draws cached visible vector checkboxes intersecting `dirtyRect` with zero work on cursor blinks.
     func drawOverlay(in textView: ScratchpadTextView, dirtyRect: NSRect) {
+        guard lastTaskSummary.total > 0 else { return }
         ensureGeometry(in: textView)
         guard !checkboxTargets.isEmpty else { return }
 
@@ -190,13 +222,88 @@ final class ScratchpadStyler {
         }
     }
 
-    // MARK: - Line & Inline Styling Helpers
+    // MARK: - Incremental Diff & Line Styling
 
     private struct InlineStyleContext {
         let isActive: Bool
         let lineKind: MarkdownSyntax.LineKind
         let isCompletedTask: Bool
         let styles: ScratchpadStylePalette
+    }
+
+    private struct IncrementalDiffContext {
+        let previousLines: [MarkdownSyntax.LineInfo]
+        let newLines: [MarkdownSyntax.LineInfo]
+        let previousActive: ClosedRange<Int>?
+        let newActive: ClosedRange<Int>
+        let edit: PendingEdit
+    }
+
+    private func restyleIncrementalDiff(
+        _ diff: IncrementalDiffContext,
+        in storage: NSTextStorage,
+        styles: ScratchpadStylePalette
+    ) {
+        let editStart = diff.edit.range.location
+        let editEnd = NSMaxRange(diff.edit.range)
+        let previousLines = diff.previousLines
+        let newLines = diff.newLines
+
+        var prefixCount = 0
+        let maxCommon = min(previousLines.count, newLines.count)
+        while prefixCount < maxCommon,
+              NSMaxRange(newLines[prefixCount].fullRange) <= editStart,
+              Self.shiftedLineEqual(previousLines[prefixCount], newLines[prefixCount], delta: 0)
+        {
+            prefixCount += 1
+        }
+
+        var suffixCount = 0
+        let remaining = min(previousLines.count - prefixCount, newLines.count - prefixCount)
+        while suffixCount < remaining {
+            let oldIdx = previousLines.count - 1 - suffixCount
+            let newIdx = newLines.count - 1 - suffixCount
+            guard newLines[newIdx].range.location >= editEnd,
+                  Self.shiftedLineEqual(previousLines[oldIdx], newLines[newIdx], delta: diff.edit.delta)
+            else { break }
+            suffixCount += 1
+        }
+
+        let dirtyRange = prefixCount ..< (newLines.count - suffixCount)
+        for index in dirtyRange {
+            restyleLine(at: index, isActive: diff.newActive.contains(index), in: storage, styles: styles)
+        }
+
+        let lineCountDelta = newLines.count - previousLines.count
+        if let previousActive = diff.previousActive {
+            for oldIdx in previousActive {
+                let mapped = oldIdx < prefixCount ? oldIdx : (oldIdx >= previousLines.count - suffixCount ? oldIdx + lineCountDelta : -1)
+                if mapped >= 0, !dirtyRange.contains(mapped), !diff.newActive.contains(mapped) {
+                    restyleLine(at: mapped, isActive: false, in: storage, styles: styles)
+                }
+            }
+        }
+        for newIdx in diff.newActive where !dirtyRange.contains(newIdx) {
+            let oldIdx = newIdx < prefixCount ? newIdx : newIdx - lineCountDelta
+            if !(diff.previousActive?.contains(oldIdx) ?? false) {
+                restyleLine(at: newIdx, isActive: true, in: storage, styles: styles)
+            }
+        }
+    }
+
+    private func restyleLine(
+        at index: Int,
+        isActive: Bool,
+        in storage: NSTextStorage,
+        styles: ScratchpadStylePalette
+    ) {
+        guard parsedLines.indices.contains(index) else { return }
+        let line = parsedLines[index]
+        let resetRange = line.fullRange.clamped(toUTF16Length: storage.length)
+        if resetRange.length > 0 {
+            storage.setAttributes(styles.bodyAttributes, range: resetRange)
+        }
+        applyLineStyle(line, isActive: isActive, to: storage, styles: styles)
     }
 
     private func applyLineStyle(
@@ -310,6 +417,58 @@ final class ScratchpadStyler {
         return false
     }
 
+    private static func isCodeLine(_ kind: MarkdownSyntax.LineKind) -> Bool {
+        switch kind {
+        case .codeFence, .codeBlockLine: true
+        default: false
+        }
+    }
+
+    private static func shiftedRangeEqual(_ old: NSRange, _ new: NSRange, delta: Int) -> Bool {
+        old.location + delta == new.location && old.length == new.length
+    }
+
+    private static func shiftedLineEqual(_ old: MarkdownSyntax.LineInfo, _ new: MarkdownSyntax.LineInfo, delta: Int) -> Bool {
+        guard shiftedRangeEqual(old.range, new.range, delta: delta),
+              shiftedRangeEqual(old.fullRange, new.fullRange, delta: delta),
+              shiftedKindEqual(old.kind, new.kind, delta: delta),
+              old.inlineSpans.count == new.inlineSpans.count
+        else { return false }
+        for index in 0 ..< old.inlineSpans.count {
+            let oldSpan = old.inlineSpans[index]
+            let newSpan = new.inlineSpans[index]
+            guard oldSpan.kind == newSpan.kind,
+                  shiftedRangeEqual(oldSpan.fullRange, newSpan.fullRange, delta: delta),
+                  shiftedRangeEqual(oldSpan.contentRange, newSpan.contentRange, delta: delta),
+                  oldSpan.syntaxRanges.count == newSpan.syntaxRanges.count
+            else { return false }
+        }
+        return true
+    }
+
+    private static func shiftedKindEqual(_ old: MarkdownSyntax.LineKind, _ new: MarkdownSyntax.LineKind, delta: Int) -> Bool {
+        switch (old, new) {
+        case (.paragraph, .paragraph), (.codeFence, .codeFence), (.codeBlockLine, .codeBlockLine):
+            true
+        case let (.heading(lhsLevel, lhsMarker), .heading(rhsLevel, rhsMarker)):
+            lhsLevel == rhsLevel && shiftedRangeEqual(lhsMarker, rhsMarker, delta: delta)
+        case let (.task(lhs), .task(rhs)):
+            lhs.checked == rhs.checked
+                && shiftedRangeEqual(lhs.indentRange, rhs.indentRange, delta: delta)
+                && shiftedRangeEqual(lhs.markerRange, rhs.markerRange, delta: delta)
+        case let (.bullet(lhsIndent, lhsMarker), .bullet(rhsIndent, rhsMarker)):
+            shiftedRangeEqual(lhsIndent, rhsIndent, delta: delta) && shiftedRangeEqual(lhsMarker, rhsMarker, delta: delta)
+        case let (.ordered(lhsIndent, lhsMarker, lhsNum), .ordered(rhsIndent, rhsMarker, rhsNum)):
+            lhsNum == rhsNum
+                && shiftedRangeEqual(lhsIndent, rhsIndent, delta: delta)
+                && shiftedRangeEqual(lhsMarker, rhsMarker, delta: delta)
+        case let (.blockquote(lhsMarker), .blockquote(rhsMarker)):
+            shiftedRangeEqual(lhsMarker, rhsMarker, delta: delta)
+        default:
+            false
+        }
+    }
+
     /// Resets `typingAttributes` to visible ink with matching paragraph metrics so typing next to
     /// hidden syntax markers never produces clear text or mismatched line height.
     private func updateTypingAttributes(
@@ -333,26 +492,65 @@ final class ScratchpadStyler {
         }
     }
 
-    // MARK: - Cached Geometry & TextKit Queries
+    // MARK: - Viewport-Scoped Geometry & TextKit Queries
 
     private func ensureGeometry(in textView: ScratchpadTextView) {
-        guard geometryDirty || textView.bounds.width != lastLayoutWidth else { return }
+        let viewport = textView.visibleRect
+        guard geometryDirty || textView.bounds.width != lastLayoutWidth || viewport != lastViewportRect else {
+            return
+        }
         geometryDirty = false
         lastLayoutWidth = textView.bounds.width
+        lastViewportRect = viewport
 
-        rebuildCheckboxTargets(in: textView)
-        rebuildCodeBlockRects(in: textView)
-        rebuildBlockquoteBarRects(in: textView)
+        guard let lineRange = visibleLineRange(in: textView, viewport: viewport) else {
+            checkboxTargets = []
+            codeBlockRects = []
+            blockquoteBarRects = []
+            return
+        }
+        rebuildCheckboxTargets(in: textView, lineRange: lineRange)
+        rebuildCodeBlockRects(in: textView, lineRange: lineRange)
+        rebuildBlockquoteBarRects(in: textView, lineRange: lineRange)
     }
 
-    private func rebuildCheckboxTargets(in textView: ScratchpadTextView) {
+    /// Resolves the line slice intersecting `viewport` so offscreen pages are never forced through layout.
+    private func visibleLineRange(in textView: ScratchpadTextView, viewport: NSRect) -> ClosedRange<Int>? {
+        guard !parsedLines.isEmpty else { return nil }
+        let fullRange = 0 ... (parsedLines.count - 1)
+        if let textLayoutManager = textView.textLayoutManager {
+            guard let storage = textView.textContentStorage,
+                  let viewportRange = textLayoutManager.textViewportLayoutController.viewportRange
+            else { return fullRange }
+            let docStart = storage.documentRange.location
+            let start = storage.offset(from: docStart, to: viewportRange.location)
+            let length = max(0, storage.offset(from: viewportRange.location, to: viewportRange.endLocation))
+            return MarkdownSyntax.lineRange(in: parsedLines, forUTF16Selection: NSRange(location: start, length: length))
+        }
+        guard !viewport.isEmpty,
+              let layoutManager = textView.layoutManager,
+              let textContainer = textView.textContainer
+        else { return fullRange }
+        let origin = textView.textContainerOrigin
+        let containerRect = viewport.offsetBy(dx: -origin.x, dy: -origin.y)
+        let glyphRange = layoutManager.glyphRange(forBoundingRect: containerRect, in: textContainer)
+        guard glyphRange.length > 0 else { return fullRange }
+        let charRange = layoutManager.characterRange(forGlyphRange: glyphRange, actualGlyphRange: nil)
+        return MarkdownSyntax.lineRange(in: parsedLines, forUTF16Selection: charRange)
+    }
+
+    private func rebuildCheckboxTargets(in textView: ScratchpadTextView, lineRange: ClosedRange<Int>) {
+        guard lastTaskSummary.total > 0 else {
+            checkboxTargets = []
+            return
+        }
         var targets: [CheckboxTarget] = []
         let side = ScratchpadTokens.Editor.checkboxSide
         let pad = ScratchpadTokens.Editor.checkboxHitPadding
         let half = ScratchpadTokens.Editor.halfFactor
 
-        for (index, line) in parsedLines.enumerated() {
-            guard case let .task(task) = line.kind,
+        for index in lineRange {
+            guard case let .task(task) = parsedLines[index].kind,
                   let markerRect = boundingRect(in: textView, forUTF16Range: task.markerRange)
             else { continue }
             let boxX = floor(markerRect.minX + ScratchpadTokens.Editor.checkboxOffsetX)
@@ -364,15 +562,25 @@ final class ScratchpadStyler {
         checkboxTargets = targets
     }
 
-    private func rebuildCodeBlockRects(in textView: ScratchpadTextView) {
+    private func rebuildCodeBlockRects(in textView: ScratchpadTextView, lineRange: ClosedRange<Int>) {
         guard hasCodeBlocks else {
             codeBlockRects = []
             return
         }
+        // Expand across any fenced code block straddling the viewport edge so its card border stays whole.
+        var scanStart = lineRange.lowerBound
+        while scanStart > 0, Self.isCodeLine(parsedLines[scanStart - 1].kind) {
+            scanStart -= 1
+        }
+        var scanEnd = lineRange.upperBound
+        while scanEnd + 1 < parsedLines.count, Self.isCodeLine(parsedLines[scanEnd + 1].kind) {
+            scanEnd += 1
+        }
+
         var rects: [NSRect] = []
         var blockStart: Int?
-        for (index, line) in parsedLines.enumerated() {
-            let isCode = line.kind == .codeFence || line.kind == .codeBlockLine
+        for index in scanStart ... scanEnd {
+            let isCode = Self.isCodeLine(parsedLines[index].kind)
             if isCode, blockStart == nil {
                 blockStart = index
             } else if !isCode, let start = blockStart {
@@ -382,7 +590,7 @@ final class ScratchpadStyler {
                 blockStart = nil
             }
         }
-        if let start = blockStart, let rect = makeCodeBlockCardRect(in: textView, startIndex: start, endIndex: parsedLines.count - 1) {
+        if let start = blockStart, let rect = makeCodeBlockCardRect(in: textView, startIndex: start, endIndex: scanEnd) {
             rects.append(rect)
         }
         codeBlockRects = rects
@@ -406,7 +614,7 @@ final class ScratchpadStyler {
         )
     }
 
-    private func rebuildBlockquoteBarRects(in textView: ScratchpadTextView) {
+    private func rebuildBlockquoteBarRects(in textView: ScratchpadTextView, lineRange: ClosedRange<Int>) {
         guard hasBlockquotes else {
             blockquoteBarRects = []
             return
@@ -417,7 +625,8 @@ final class ScratchpadStyler {
         let pair = ScratchpadTokens.Editor.pairFactor
         var rects: [NSRect] = []
 
-        for line in parsedLines {
+        for index in lineRange {
+            let line = parsedLines[index]
             guard case .blockquote = line.kind,
                   let lineRect = lineFragmentSpanRect(in: textView, forUTF16Range: line.range)
             else { continue }
@@ -489,11 +698,11 @@ final class ScratchpadStyler {
         return textKit1Rect(in: textView, forUTF16Range: range, useLineFragments: true)
     }
 
-    /// Geometry lookup used strictly when `NSTextView.scrollableTextView()` runs on TextKit 1 (`NSLayoutManager`).
+    /// Range-scoped TextKit 1 lookup used strictly when `NSTextView.scrollableTextView()` runs on `NSLayoutManager`.
     private func textKit1Rect(in textView: ScratchpadTextView, forUTF16Range range: NSRange, useLineFragments: Bool) -> NSRect? {
         guard let layoutManager = textView.layoutManager, let textContainer = textView.textContainer else { return nil }
         let safeRange = range.clamped(toUTF16Length: (textView.string as NSString).length)
-        layoutManager.ensureLayout(for: textContainer)
+        layoutManager.ensureLayout(forCharacterRange: safeRange)
         let glyphRange = layoutManager.glyphRange(forCharacterRange: safeRange, actualCharacterRange: nil)
         guard glyphRange.length > 0 else { return nil }
 
@@ -651,25 +860,32 @@ private final class ScratchpadStylePalette {
             (ScratchpadTokens.Editor.heading2FontSize, ScratchpadTokens.Editor.heading2SpacingBefore),
             (ScratchpadTokens.Editor.heading3FontSize, ScratchpadTokens.Editor.heading3SpacingBefore),
         ]
-        let builtHeadingFonts = headingSpecs.map { NSFont.systemFont(ofSize: $0.size, weight: .semibold) }
-        headingFonts = builtHeadingFonts
-        headingBoldFonts = builtHeadingFonts.map { fontManager.convert($0, toHaveTrait: .boldFontMask) }
-        headingItalicFonts = builtHeadingFonts.map { fontManager.convert($0, toHaveTrait: .italicFontMask) }
-        let builtHeadingParagraphs = headingSpecs.map { spec -> NSParagraphStyle in
+        var builtFonts: [NSFont] = []
+        var builtBold: [NSFont] = []
+        var builtItalic: [NSFont] = []
+        var builtParagraphs: [NSParagraphStyle] = []
+        var builtAttrs: [[NSAttributedString.Key: Any]] = []
+        for spec in headingSpecs {
+            let font = NSFont.systemFont(ofSize: spec.size, weight: .semibold)
             let style = NSMutableParagraphStyle()
             style.lineSpacing = ScratchpadTokens.Editor.lineSpacing
             style.paragraphSpacing = ScratchpadTokens.Editor.paragraphSpacing
             style.paragraphSpacingBefore = spec.spacingBefore
-            return style
-        }
-        headingParagraphs = builtHeadingParagraphs
-        headingAttributesByLevel = zip(builtHeadingFonts, builtHeadingParagraphs).map { font, paragraph in
-            [
+            builtFonts.append(font)
+            builtBold.append(fontManager.convert(font, toHaveTrait: .boldFontMask))
+            builtItalic.append(fontManager.convert(font, toHaveTrait: .italicFontMask))
+            builtParagraphs.append(style)
+            builtAttrs.append([
                 .font: font,
                 .foregroundColor: NSColor.labelColor,
-                .paragraphStyle: paragraph,
-            ]
+                .paragraphStyle: style,
+            ])
         }
+        headingFonts = builtFonts
+        headingBoldFonts = builtBold
+        headingItalicFonts = builtItalic
+        headingParagraphs = builtParagraphs
+        headingAttributesByLevel = builtAttrs
     }
 
     func headingAttributes(level: Int) -> [NSAttributedString.Key: Any] {
@@ -697,7 +913,8 @@ private final class ScratchpadStylePalette {
     }
 
     func hangingIndent(kind: ListKind, indentLength: Int) -> NSParagraphStyle {
-        let key = HangingIndentKey(kind: kind, indentLength: indentLength)
+        let clampedIndent = min(max(0, indentLength), ScratchpadTokens.Editor.maxHangingIndentSpaces)
+        let key = HangingIndentKey(kind: kind, indentLength: clampedIndent)
         if let cached = hangingIndentCache[key] {
             return cached
         }
@@ -705,7 +922,7 @@ private final class ScratchpadStylePalette {
         style.lineSpacing = ScratchpadTokens.Editor.lineSpacing
         style.paragraphSpacing = ScratchpadTokens.Editor.paragraphSpacing
         style.minimumLineHeight = ScratchpadTokens.Editor.minimumLineHeight
-        style.headIndent = kind.baseIndent + CGFloat(indentLength) * ScratchpadTokens.Editor.indentPerSpace
+        style.headIndent = kind.baseIndent + CGFloat(clampedIndent) * ScratchpadTokens.Editor.indentPerSpace
         hangingIndentCache[key] = style
         return style
     }

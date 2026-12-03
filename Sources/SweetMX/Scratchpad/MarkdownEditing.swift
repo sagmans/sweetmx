@@ -30,7 +30,8 @@ extension MarkdownSyntax {
         return TextEdit(
             range: task.checkboxRange,
             replacement: task.checked ? Token.uncheckedMark : Token.checkedMark,
-            selection: nil
+            selection: nil,
+            scrollsToSelection: false
         )
     }
 
