@@ -58,9 +58,9 @@ final class LauncherController: NSObject, NSWindowDelegate {
         panel.delegate = self
         panel.keyHandler = { [weak self] key in self?.handle(key) ?? false }
         // Weak, because the model outlives a closed controller and must not keep it alive.
-        model.onDismiss = { [weak self] in self?.hide(restoreInProcessFocus: true) }
-        model.onDismissAfterAppLaunch = { [weak self] in self?.hide(restoreInProcessFocus: false) }
-        model.onDismissForClipReplay = { [weak self] in self?.hide(restoreInProcessFocus: false) }
+        model.onDismiss = { [weak self] reason in
+            self?.hide(restoreInProcessFocus: reason == .cancelled)
+        }
         observeSheetFocus()
     }
 
@@ -96,12 +96,9 @@ final class LauncherController: NSObject, NSWindowDelegate {
         cancelPendingResize()
         panel.ignoresMouseEvents = false
         panel.dropsKeyEvents = false
-        if let target = inProcessPasteTargetProvider?(), target.isActivePasteTarget {
-            returnFocusTarget = target
-        } else {
-            returnFocusTarget = nil
-        }
-        model.show(mode: mode)
+        let activeTarget = inProcessPasteTargetProvider?().flatMap { $0.isActivePasteTarget ? $0 : nil }
+        returnFocusTarget = activeTarget
+        model.show(mode: mode, inProcessPasteTarget: activeTarget)
         guard resizeAndPosition() else {
             // Without a screen there is nowhere to draw. Take the normal close path, not just the model's:
             // a panel still fading out from the last session is key, and would stay on screen orphaned.
@@ -170,7 +167,6 @@ final class LauncherController: NSObject, NSWindowDelegate {
     /// Wires an in-process paste target (Quick Scratchpad) for direct clip insertion and Esc focus return.
     func setInProcessPasteTargetProvider(_ provider: @escaping () -> (any InProcessPasteTarget)?) {
         inProcessPasteTargetProvider = provider
-        model.setInProcessPasteTargetProvider(provider)
     }
 
     /// Lets the app delegate save delayed recents on quit without reaching into the model graph.
@@ -289,7 +285,7 @@ final class LauncherController: NSObject, NSWindowDelegate {
     /// panel does not jump if the mouse moved meanwhile. Returns false when no screen exists.
     @discardableResult
     private func resizeAndPosition(on current: NSScreen? = nil) -> Bool {
-        guard let screen = current ?? Self.activeScreen() else { return false }
+        guard let screen = current ?? NSScreen.activeUnderPointer else { return false }
         let size = Self.panelSize(for: model.mode)
         let area = screen.visibleFrame
         // Screen coordinates grow upward, so the anchor is measured down from the top of the area.
@@ -301,11 +297,12 @@ final class LauncherController: NSObject, NSWindowDelegate {
         panel.setFrame(NSRect(origin: NSPoint(x: clampedX, y: clampedY), size: size), display: true)
         return true
     }
+}
 
-    /// The screen under the mouse, because that is where the user is looking; the main screen is the
-    /// fallback for a pointer between displays.
-    private static func activeScreen() -> NSScreen? {
+extension NSScreen {
+    /// The screen under the mouse pointer, falling back to `NSScreen.main` when between displays.
+    static var activeUnderPointer: NSScreen? {
         let mouse = NSEvent.mouseLocation
-        return NSScreen.screens.first { NSMouseInRect(mouse, $0.frame, false) } ?? NSScreen.main
+        return screens.first { NSMouseInRect(mouse, $0.frame, false) } ?? main
     }
 }

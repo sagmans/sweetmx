@@ -8,6 +8,12 @@ nonisolated enum SearchMode: Sendable {
     case clipboard
 }
 
+/// Why the launcher session ended, letting the shell decide whether to restore focus to an in-process panel.
+nonisolated enum LauncherDismissReason: Equatable, Sendable {
+    case cancelled
+    case completed
+}
+
 /// One line of feedback for the footer. The severity lets a view style guidance differently from a failure.
 nonisolated enum LauncherStatus: Equatable, Sendable {
     case info(String)
@@ -51,12 +57,9 @@ final class LauncherModel {
     /// Whether the launcher is on screen, because background refreshes only matter while it is.
     private(set) var isPresented = false
 
-    /// Set by the shell; called after a launch, a paste and `escape()` so the shell can close the window.
-    @ObservationIgnored var onDismiss: () -> Void = {}
-    /// Optional specialized dismissal hook for app launches so focus is not returned to an in-process panel.
-    @ObservationIgnored var onDismissAfterAppLaunch: (() -> Void)?
-    /// Optional specialized dismissal hook for clip replays whose own paste path restores focus directly.
-    @ObservationIgnored var onDismissForClipReplay: (() -> Void)?
+    /// Set by the shell; called after a launch, a paste, or `escape()` so the shell can close the window
+    /// and restore focus to an in-process panel only when the user cancelled out.
+    @ObservationIgnored var onDismiss: (LauncherDismissReason) -> Void = { _ in }
 
     /// The search a query change started. Awaiting it is how a caller knows the rows are final.
     @ObservationIgnored private(set) var inFlightSearch: Task<Void, Never>?
@@ -162,12 +165,12 @@ final class LauncherModel {
     /// Starts a fresh session: previous feedback, query and results never carry over, so each opening
     /// looks the same whatever the user did last time. Call before the window activates, because the
     /// paste target is whichever app has focus at this moment.
-    func show(mode requested: SearchMode? = nil) {
+    func show(mode requested: SearchMode? = nil, inProcessPasteTarget: (any InProcessPasteTarget)? = nil) {
         // First, while the app the user copied from still has focus, so a pending copy is credited to it.
         clips.setPanelVisible(true)
         clips.clearRemovalStatus()
         clearAppStatus()
-        clips.beginReplay()
+        clips.beginReplay(inProcessTarget: inProcessPasteTarget)
         enter(requested ?? .applications)
         isPresented = true
     }
@@ -195,7 +198,7 @@ final class LauncherModel {
             query = ""
             setSelection(nil)
         }
-        onDismiss()
+        onDismiss(.cancelled)
     }
 
     // MARK: - Searching
@@ -372,7 +375,7 @@ final class LauncherModel {
         switch mode {
         case .clipboard:
             guard let clipID = id as? UUID else { return }
-            clips.replay(id: clipID, pasteAutomatically: true) { (onDismissForClipReplay ?? onDismiss)() }
+            clips.replay(id: clipID, pasteAutomatically: true) { onDismiss(.completed) }
         case .applications:
             guard let bundlePath = id as? String else { return }
             Task { [apps] in _ = await apps.launch(bundlePath: bundlePath) }
@@ -390,7 +393,7 @@ final class LauncherModel {
         switch mode {
         case .clipboard:
             guard let clipID = id.base as? UUID,
-                  clips.replay(id: clipID, pasteAutomatically: true, dismiss: { (onDismissForClipReplay ?? onDismiss)() })
+                  clips.replay(id: clipID, pasteAutomatically: true, dismiss: { onDismiss(.completed) })
             else {
                 logStaleActivation()
                 return
@@ -423,7 +426,7 @@ final class LauncherModel {
     /// between opening the menu and choosing an item cannot copy the wrong clip.
     func copyClip(id: UUID) {
         guard mode == .clipboard else { return }
-        clips.replay(id: id, pasteAutomatically: false) { (onDismissForClipReplay ?? onDismiss)() }
+        clips.replay(id: id, pasteAutomatically: false) { onDismiss(.completed) }
     }
 
     /// The selected clip's identity is stable across live history updates while a prompt is open.
@@ -488,11 +491,6 @@ final class LauncherModel {
         clips.setManager(manager)
     }
 
-    /// Wires an in-process paste target (Quick Scratchpad) into clipboard replay.
-    func setInProcessPasteTargetProvider(_ provider: @escaping () -> (any InProcessPasteTarget)?) {
-        clips.setInProcessPasteTargetProvider(provider)
-    }
-
     // MARK: - Fixtures
 
     /// Shows precomputed application results, for snapshot fixtures that bypass the index.
@@ -541,7 +539,7 @@ final class LauncherModel {
         clips.onPublish = { [weak self] previousCount in self?.resultsPublished(in: .clipboard, previousCount: previousCount) }
         clips.onRowsRemoved = { [weak self] in self?.selectAfterClipboardRemoval() }
         clips.onRemovalFailed = { [weak self] in self?.refreshPreservingSelection(in: .clipboard) }
-        apps.onLaunched = { [weak self] in (self?.onDismissAfterAppLaunch ?? self?.onDismiss)?() }
+        apps.onLaunched = { [weak self] in self?.onDismiss(.completed) }
         apps.onRecentsChanged = { [weak self] in
             guard let self, isPresented, mode == .applications,
                   query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }

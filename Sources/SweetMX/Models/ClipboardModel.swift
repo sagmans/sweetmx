@@ -281,14 +281,9 @@ final class ClipboardModel {
 
     // MARK: - Replay
 
-    /// Connects an in-process paste target (Quick Scratchpad) so clips paste directly without `CGEvent`.
-    func setInProcessPasteTargetProvider(_ provider: @escaping () -> (any InProcessPasteTarget)?) {
-        replayer.inProcessTargetProvider = provider
-    }
-
-    /// Records which app had focus, so a paste goes back to it even if the launcher switches modes.
-    func beginReplay() {
-        replayer.begin()
+    /// Records which app (or active in-process panel) had focus, so a paste goes back to it even if the launcher switches modes.
+    func beginReplay(inProcessTarget: (any InProcessPasteTarget)? = nil) {
+        replayer.begin(inProcessTarget: inProcessTarget)
     }
 
     /// Releases the recorded paste target, so a later session cannot paste into a stale app.

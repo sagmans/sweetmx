@@ -26,11 +26,6 @@ final class ScratchpadController: NSObject, NSWindowDelegate, InProcessPasteTarg
     private var sleepObserver: NSObjectProtocol?
     private var isApplyingProgrammaticFrame = false
 
-    /// Whether the scratchpad panel is currently visible (excluding fade-out close animation).
-    var isVisible: Bool {
-        model.isPresented
-    }
-
     /// True when the scratchpad panel currently holds key focus and should receive clipboard replays.
     var isActivePasteTarget: Bool {
         model.isPresented && panel?.isKeyWindow == true
@@ -39,7 +34,7 @@ final class ScratchpadController: NSObject, NSWindowDelegate, InProcessPasteTarg
     init(
         model: ScratchpadModel = ScratchpadModel(),
         preferences: UserDefaults = .standard,
-        screenProvider: @escaping @MainActor () -> NSScreen? = { ScratchpadController.activeScreen() }
+        screenProvider: @escaping @MainActor () -> NSScreen? = { NSScreen.activeUnderPointer }
     ) {
         self.model = model
         self.preferences = preferences
@@ -83,6 +78,13 @@ final class ScratchpadController: NSObject, NSWindowDelegate, InProcessPasteTarg
         activePanel.ignoresMouseEvents = false
         activePanel.dropsKeyEvents = false
 
+        // Commit any debounced drag/resize before repositioning so a quick summon within 250 ms never snaps back.
+        if frameSaveTask != nil {
+            frameSaveTask?.cancel()
+            frameSaveTask = nil
+            saveCurrentFrameIfVisible()
+        }
+
         guard positionPanel(activePanel) else {
             logger.error("Scratchpad show failed: no screen available")
             hide()
@@ -97,10 +99,7 @@ final class ScratchpadController: NSObject, NSWindowDelegate, InProcessPasteTarg
 
     /// Synchronously flushes valid edits and fades the floating panel out cleanly.
     func hide() {
-        frameSaveTask?.cancel()
-        frameSaveTask = nil
-        saveCurrentFrameIfVisible()
-        model.flushSynchronously()
+        flushPendingPersistence()
         model.isPresented = false
 
         guard let activePanel = panel, activePanel.isVisible, closeTask == nil else { return }
@@ -267,14 +266,14 @@ final class ScratchpadController: NSObject, NSWindowDelegate, InProcessPasteTarg
         let height = min(max(Double(frame.height), limits.heightRange.lowerBound), limits.heightRange.upperBound)
         let availX = max(0, visibleArea.width - frame.width)
         let availY = max(0, visibleArea.height - frame.height)
-        let relX = availX > 0 ? min(max(Double((frame.minX - visibleArea.minX) / availX), 0), 1) : ScratchpadTokens.Layout.defaultRelX
-        let relY = availY > 0 ? min(max(Double((visibleArea.maxY - frame.maxY) / availY), 0), 1) : ScratchpadTokens.Layout.defaultRelY
+        let minAnchor = limits.anchorRange.lowerBound
+        let maxAnchor = limits.anchorRange.upperBound
+        let relX = availX > 0
+            ? min(max(Double((frame.minX - visibleArea.minX) / availX), minAnchor), maxAnchor)
+            : ScratchpadTokens.Layout.defaultRelX
+        let relY = availY > 0
+            ? min(max(Double((visibleArea.maxY - frame.maxY) / availY), minAnchor), maxAnchor)
+            : ScratchpadTokens.Layout.defaultRelY
         return ScratchpadFrame(relX: relX, relY: relY, width: width, height: height)
-    }
-
-    /// Screen containing the mouse pointer, falling back to `NSScreen.main`.
-    static func activeScreen() -> NSScreen? {
-        let mouse = NSEvent.mouseLocation
-        return NSScreen.screens.first { NSMouseInRect(mouse, $0.frame, false) } ?? NSScreen.main
     }
 }

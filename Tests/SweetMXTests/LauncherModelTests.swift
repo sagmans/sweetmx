@@ -259,7 +259,7 @@ final class LauncherModelTests: XCTestCase {
     func testCopySelectionDismissesTheLauncher() throws {
         try seedClipboardHistory([ClipboardItem(content: "hello")])
         var dismissCount = 0
-        model.onDismiss = { dismissCount += 1 }
+        model.onDismiss = { _ in dismissCount += 1 }
         model.show(mode: .clipboard)
 
         XCTAssertTrue(model.copySelection())
@@ -289,7 +289,7 @@ final class LauncherModelTests: XCTestCase {
         try seedClipboardHistory([ClipboardItem(content: "hello")])
 
         var dismissCount = 0
-        model.onDismiss = { dismissCount += 1 }
+        model.onDismiss = { _ in dismissCount += 1 }
         model.show(mode: .clipboard)
         XCTAssertEqual(model.selection, 0)
 
@@ -303,7 +303,7 @@ final class LauncherModelTests: XCTestCase {
 
     func testEscapeWithEmptyTextDismisses() {
         var dismissCount = 0
-        model.onDismiss = { dismissCount += 1 }
+        model.onDismiss = { _ in dismissCount += 1 }
         model.show()
         XCTAssertEqual(model.query, "")
 

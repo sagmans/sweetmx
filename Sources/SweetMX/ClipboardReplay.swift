@@ -36,9 +36,6 @@ final class ClipboardReplay {
         category: "clipboardReplay"
     )
 
-    /// Supplies an active in-process text target (such as Quick Scratchpad) when key before opening.
-    var inProcessTargetProvider: (() -> (any InProcessPasteTarget)?)?
-
     private var origin: NSRunningApplication?
     private var activeInProcessTarget: (any InProcessPasteTarget)?
     private var pendingPaste: DispatchWorkItem?
@@ -51,12 +48,12 @@ final class ClipboardReplay {
     }
 
     /// Capture focus before showing SweetMX so switching modes cannot replace the target.
-    func begin() {
+    func begin(inProcessTarget: (any InProcessPasteTarget)? = nil) {
         pendingPaste?.cancel()
         pendingPaste = nil
         feedback?.hide()
-        if let target = inProcessTargetProvider?(), target.isActivePasteTarget {
-            activeInProcessTarget = target
+        if let inProcessTarget {
+            activeInProcessTarget = inProcessTarget
             origin = nil
         } else {
             activeInProcessTarget = nil
