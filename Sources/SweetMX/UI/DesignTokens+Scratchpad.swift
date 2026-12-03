@@ -131,6 +131,9 @@ enum ScratchpadTokens {
         static let hiddenSyntaxFontSize: CGFloat = 0.1
         static let lineSpacing: CGFloat = 4
         static let paragraphSpacing: CGFloat = 4
+        static let minimumLineHeight: CGFloat = 19
+        static let codeLineSpacingScale: CGFloat = 0.75
+        static let codeParagraphSpacing: CGFloat = 1
         static let heading1SpacingBefore: CGFloat = 6
         static let heading2SpacingBefore: CGFloat = 4
         static let heading3SpacingBefore: CGFloat = 2
@@ -149,6 +152,8 @@ enum ScratchpadTokens {
         static let checkboxCornerRadius: CGFloat = 4
         static let checkboxLineWidth: CGFloat = 1.35
         static let checkboxHitPadding: CGFloat = 5
+        static let checkboxOffsetX: CGFloat = 1
+        static let checkboxOpticalShiftY: CGFloat = 0.5
         static let checkmarkStrokeWidth: CGFloat = 1.8
         static let checkmarkStartXFraction: CGFloat = 0.24
         static let checkmarkStartYFraction: CGFloat = 0.52
