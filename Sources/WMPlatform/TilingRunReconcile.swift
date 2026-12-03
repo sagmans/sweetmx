@@ -327,12 +327,37 @@ extension TilingRun {
         processID: pid_t,
         display: DisplayID?
     ) -> Input {
-        let workspace: Coord? = if case let .workspace(_, coord) = appRule(for: processID) {
-            coord
-        } else {
-            nil
+        guard case let .workspace(_, ruleWorkspace) = appRule(for: processID) else {
+            return .event(.created(id, workspace: nil, display: display))
         }
-        return .event(.created(id, workspace: workspace, display: display))
+        let siblings = ruleWorkspace == state.currentCoord
+            ? []
+            : sameAppWindows(for: processID, excluding: id)
+        let targetWorkspace = state.placementWorkspace(
+            ruleWorkspace: ruleWorkspace,
+            sameAppWindows: siblings
+        )
+        return .event(.created(id, workspace: targetWorkspace, display: display))
+    }
+
+    /// Managed sibling windows (tiled, hidden, or native full-screen, excluding floating windows
+    /// and `windowID` itself) matching `processID`'s normalized `AppIdentity`.
+    private func sameAppWindows(for processID: pid_t, excluding windowID: WindowID) -> Set<WindowID> {
+        let target = AppIdentity(
+            bundleIdentifier: applications[processID]?.bundleIdentifier,
+            processID: processID
+        )
+        var siblings: Set<WindowID> = []
+        for (candidateID, known) in tracked where candidateID != windowID && known.placement != .floating {
+            let candidate = AppIdentity(
+                bundleIdentifier: applications[known.processID]?.bundleIdentifier,
+                processID: known.processID
+            )
+            if candidate == target {
+                siblings.insert(candidateID)
+            }
+        }
+        return siblings
     }
 
     /// Physical display owning `frame`, or `nil` when `frame` is unusable or rests at a hiding
