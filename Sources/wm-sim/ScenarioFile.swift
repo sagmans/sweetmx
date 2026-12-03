@@ -63,9 +63,18 @@ enum ScenarioFile {
 /// The model plus the one thing a scenario needs that the model does not hold: the number of the
 /// next window to open, plus optional simulated app metadata and saved session snapshot.
 struct Simulation {
+    private struct AppInfo {
+        let processID: Int32
+        let bundleIdentifier: String?
+
+        var identity: AppIdentity {
+            AppIdentity(bundleIdentifier: bundleIdentifier, processID: processID)
+        }
+    }
+
     private(set) var state: WMState
     private var windowsOpened: UInt32 = 0
-    private var appMetadata: [WindowID: (processID: Int32, bundleIdentifier: String?)] = [:]
+    private var appMetadata: [WindowID: AppInfo] = [:]
     private var savedSession: WMSessionSnapshot?
 
     init(state: WMState) {
@@ -81,15 +90,18 @@ struct Simulation {
             state = WMState(screen: state.screen, gaps: gaps)
             report += StateText.lines(state) + ["effects 0"]
         case let .steps(steps):
-            let effects = apply(steps)
+            let effects = try apply(steps)
             report += StateText.lines(state) + ["effects \(effects.count)"] + effects.map { "  \(StateText.effect($0))" }
         case let .repeated(steps, times):
             // The count only: a long run would print thousands of effect lines that no reader
             // checks. The state after the run is what the scenario is about.
-            let count = (0 ..< times).reduce(0) { total, _ in total + apply(steps).count }
+            var count = 0
+            for _ in 0 ..< times {
+                count += try apply(steps).count
+            }
             report += StateText.lines(state) + ["effects \(count)"]
         case let .setApp(window, processID, bundleIdentifier):
-            appMetadata[window] = (processID: processID, bundleIdentifier: bundleIdentifier)
+            appMetadata[window] = AppInfo(processID: processID, bundleIdentifier: bundleIdentifier)
             report += StateText.lines(state) + ["effects 0"]
         case let .sessionSave(bootSessionID):
             let metadata = buildCaptureMetadata()
@@ -129,7 +141,7 @@ struct Simulation {
             state = result.state
             windowsOpened = max(windowsOpened, liveWindows.map(\.id.rawValue).max() ?? 0)
             appMetadata = Dictionary(
-                liveWindows.map { ($0.id, (processID: $0.processID, bundleIdentifier: $0.bundleIdentifier)) },
+                liveWindows.map { ($0.id, AppInfo(processID: $0.processID, bundleIdentifier: $0.bundleIdentifier)) },
                 uniquingKeysWith: { first, _ in first }
             )
             let matchedIDs = result.matchedWindows.keys.sorted().map { String($0.rawValue) }
@@ -145,7 +157,7 @@ struct Simulation {
 
     private func buildCaptureMetadata() -> [SessionWindowMetadata] {
         state.orderedWindows.map { id in
-            let info = appMetadata[id] ?? (processID: Int32(id.rawValue), bundleIdentifier: nil)
+            let info = appMetadata[id] ?? AppInfo(processID: Int32(exactly: id.rawValue) ?? 1, bundleIdentifier: nil)
             return SessionWindowMetadata(
                 windowID: id,
                 processID: info.processID,
@@ -155,26 +167,30 @@ struct Simulation {
         }
     }
 
-    private mutating func apply(_ steps: [ScenarioStep]) -> [Effect] {
-        steps.flatMap { step -> [Effect] in
+    private mutating func nextWindowID() throws(SimulatorFailure) -> WindowID {
+        let (next, overflow) = windowsOpened.addingReportingOverflow(1)
+        guard !overflow else {
+            throw SimulatorFailure(message: "window identifier counter overflowed", status: EX_DATAERR)
+        }
+        windowsOpened = next
+        return WindowID(next)
+    }
+
+    private mutating func apply(_ steps: [ScenarioStep]) throws(SimulatorFailure) -> [Effect] {
+        var collected: [Effect] = []
+        for step in steps {
             let input: Input
             switch step {
             case let .create(workspace, display):
-                windowsOpened += 1
-                input = .event(.created(WindowID(windowsOpened), workspace: workspace, display: display))
+                let windowID = try nextWindowID()
+                input = .event(.created(windowID, workspace: workspace, display: display))
             case let .createApp(processID, bundleIdentifier, display, ruleWorkspace):
-                windowsOpened += 1
-                let windowID = WindowID(windowsOpened)
-                let siblings = sameAppWindows(
-                    processID: processID,
-                    bundleIdentifier: bundleIdentifier,
-                    excluding: windowID
-                )
-                let targetWorkspace = state.placementWorkspace(
-                    ruleWorkspace: ruleWorkspace,
-                    sameAppWindows: siblings
-                )
-                appMetadata[windowID] = (processID: processID, bundleIdentifier: bundleIdentifier)
+                let windowID = try nextWindowID()
+                let target = AppInfo(processID: processID, bundleIdentifier: bundleIdentifier)
+                let targetWorkspace = state.placementWorkspace(ruleWorkspace: ruleWorkspace) { candidateID in
+                    candidateID != windowID && appMetadata[candidateID]?.identity == target.identity
+                }
+                appMetadata[windowID] = target
                 input = .event(.created(windowID, workspace: targetWorkspace, display: display))
             case let .input(given):
                 if case let .event(.destroyed(destroyedID)) = given {
@@ -184,25 +200,8 @@ struct Simulation {
             }
             let result = reduce(state, input)
             state = result.state
-            return result.effects
+            collected.append(contentsOf: result.effects)
         }
-    }
-
-    private func sameAppWindows(
-        processID: Int32,
-        bundleIdentifier: String?,
-        excluding windowID: WindowID
-    ) -> Set<WindowID> {
-        let target = AppIdentity(bundleIdentifier: bundleIdentifier, processID: processID)
-        var siblings: Set<WindowID> = []
-        for (candidateID, metadata) in appMetadata where candidateID != windowID {
-            guard state.location(of: candidateID) != nil || state.isFullScreen(candidateID) else {
-                continue
-            }
-            if AppIdentity(bundleIdentifier: metadata.bundleIdentifier, processID: metadata.processID) == target {
-                siblings.insert(candidateID)
-            }
-        }
-        return siblings
+        return collected
     }
 }

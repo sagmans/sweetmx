@@ -105,6 +105,17 @@ extension Node {
         leafNodes.compactMap(\.window)
     }
 
+    /// True when any window leaf below this node satisfies `predicate`, short-circuiting without
+    /// allocating an intermediate array.
+    func containsWindow(where predicate: (WindowID) -> Bool) -> Bool {
+        switch content {
+        case let .window(id):
+            predicate(id)
+        case let .split(split):
+            split.children.contains { $0.node.containsWindow(where: predicate) }
+        }
+    }
+
     /// Every window leaf node below this node, preserving node IDs in layout traversal order.
     var leafNodes: [Node] {
         var found: [Node] = []

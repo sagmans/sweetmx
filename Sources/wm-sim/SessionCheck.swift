@@ -13,6 +13,18 @@ enum SessionCheck {
         static let maxModelActionsPerSample = 28
     }
 
+    private enum RuleFuzz {
+        static let sameBootID = "boot-fuzz-1"
+        static let rebootBootID = "boot-fuzz-2"
+        static let freshBundleID = "com.example.freshpinned"
+        static let windowIDOffset: UInt32 = 100
+        static let siblingPIDOffset: Int32 = 77
+        static let freshPID: Int32 = 99999
+        static let fullScreenOdds = 4
+        static let bundlePresenceOdds = 2
+        static let ruleWorkspaceOdds = 4
+    }
+
     private static let defaultDisplays = [
         DisplayScreen(id: DisplayID(1), frame: Rect(x: 0, y: 0, width: 1920, height: 1080)),
         DisplayScreen(id: DisplayID(2), frame: Rect(x: 1920, y: 0, width: 1440, height: 900)),
@@ -47,11 +59,12 @@ enum SessionCheck {
     }
 
     /// Verifies that a live fuzzer state round-trips through `WMSessionSnapshot` (JSON encode ->
-    /// decode -> replay) identically on same-boot and safely across simulated reboot.
+    /// decode -> replay) identically on same-boot and safely across simulated reboot, and returns
+    /// any failure description alongside the exact number of replays executed.
     static func verifyRoundTrip(
         state: WMState,
         generator: inout SeededGenerator
-    ) -> String? {
+    ) -> (problem: String?, replays: Int) {
         let managed = state.orderedWindows
         var metadata: [SessionWindowMetadata] = []
         var liveSameBoot: [SessionLiveWindow] = []
@@ -89,31 +102,31 @@ enum SessionCheck {
         let captured = WMSessionSnapshot.capture(
             from: state,
             windows: metadata,
-            bootSessionID: "boot-fuzz-1"
+            bootSessionID: RuleFuzz.sameBootID
         )
         guard let encoded = captured.encode(), let decoded = WMSessionSnapshot.decode(from: encoded) else {
-            return "captured session snapshot failed encode/decode validation"
+            return ("captured session snapshot failed encode/decode validation", 0)
         }
         guard let sameBoot = WMState.replaying(
             decoded,
             displays: state.orderedDisplays,
             gaps: state.gaps,
-            currentBootSessionID: "boot-fuzz-1",
+            currentBootSessionID: RuleFuzz.sameBootID,
             liveWindows: liveSameBoot
         ) else {
-            return "same-boot replay failed on valid snapshot"
+            return ("same-boot replay failed on valid snapshot", 1)
         }
         if let violation = sameBoot.state.violations().first {
-            return "same-boot replay violated \(violation.rule.rawValue): \(violation.detail)"
+            return ("same-boot replay violated \(violation.rule.rawValue): \(violation.detail)", 1)
         }
         if Presentation(of: sameBoot.state) != Presentation(of: state) {
-            return "same-boot replay presentation differed from original state"
+            return ("same-boot replay presentation differed from original state", 1)
         }
         if sameBoot.state.currentCoord != state.currentCoord || sameBoot.state.focusedDisplay != state.focusedDisplay {
-            return "same-boot replay lost active workspace or focused display"
+            return ("same-boot replay lost active workspace or focused display", 1)
         }
         if sameBoot.state.fullScreenWindows != state.fullScreenWindows {
-            return "same-boot replay lost full-screen windows"
+            return ("same-boot replay lost full-screen windows", 1)
         }
 
         // Cross-reboot replay with scrambled IDs/PIDs and optionally dropped display must still stay sound.
@@ -126,57 +139,66 @@ enum SessionCheck {
             decoded,
             displays: rebootDisplays,
             gaps: state.gaps,
-            currentBootSessionID: "boot-fuzz-2",
+            currentBootSessionID: RuleFuzz.rebootBootID,
             liveWindows: liveReboot
         ) else {
-            return "cross-reboot replay failed on valid snapshot"
+            return ("cross-reboot replay failed on valid snapshot", 2)
         }
         if let violation = rebooted.state.violations().first {
-            return "cross-reboot replay violated \(violation.rule.rawValue): \(violation.detail)"
+            return ("cross-reboot replay violated \(violation.rule.rawValue): \(violation.detail)", 2)
         }
-        return verifyUnmatchedRulePlacement(
+        let unmatched = verifyUnmatchedRulePlacement(
             decoded: decoded,
             state: state,
             liveSameBoot: liveSameBoot,
             generator: &generator
         )
+        return (unmatched.problem, 2 + unmatched.replays)
     }
 
-    /// Verifies `AppIdentity` normalization and Model A placement for unmatched live windows
-    /// during `WMState.replaying`, exercising both active-workspace affinity hits and pin fallbacks.
-    private static func verifyUnmatchedRulePlacement(
-        decoded: WMSessionSnapshot,
-        state: WMState,
-        liveSameBoot: [SessionLiveWindow],
-        generator: inout SeededGenerator
-    ) -> String? {
+    /// One-time preflight proving `AppIdentity` ASCII case-folding, bundleless PID isolation, and
+    /// fail-closed fallback for empty or invalid bundle strings.
+    private static func verifyAppIdentity() -> String? {
         guard AppIdentity(bundleIdentifier: "com.example.App", processID: 1)
             == AppIdentity(bundleIdentifier: "COM.EXAMPLE.APP", processID: 2),
             AppIdentity(bundleIdentifier: nil, processID: 1)
             != AppIdentity(bundleIdentifier: nil, processID: 2),
             AppIdentity(bundleIdentifier: nil, processID: 1)
-            == AppIdentity(bundleIdentifier: "", processID: 1)
+            == AppIdentity(bundleIdentifier: "", processID: 1),
+            AppIdentity(bundleIdentifier: "invalid bundle id", processID: 1)
+            == AppIdentity(bundleIdentifier: nil, processID: 1),
+            AppIdentity(bundleIdentifier: "invalid bundle id", processID: 1)
+            != AppIdentity(bundleIdentifier: "invalid bundle id", processID: 2)
         else {
-            return "AppIdentity violated case-insensitive bundle or nil-bundle PID rules"
+            return "AppIdentity violated ASCII bundle folding or invalid/nil PID fallback rules"
         }
+        return nil
+    }
 
+    /// Verifies workspace-first rule placement for unmatched live windows during
+    /// `WMState.replaying`, exercising both active-workspace affinity hits and pin fallbacks.
+    private static func verifyUnmatchedRulePlacement(
+        decoded: WMSessionSnapshot,
+        state: WMState,
+        liveSameBoot: [SessionLiveWindow],
+        generator: inout SeededGenerator
+    ) -> (problem: String?, replays: Int) {
         let current = state.currentCoord
-        let ruleCoord = Coord(x: current.x == 0 ? 1 : 0, y: current.y)
-        let newID = WindowID((state.orderedWindows.map(\.rawValue).max() ?? 0) + 100)
-        var activeWindows = Set(state.grid.cell(at: current).windows)
-        for window in state.fullScreenWindows where state.fullScreenWorkspace(of: window) == current {
-            activeWindows.insert(window)
-        }
+        let ruleCoord = state.alternateRuleWorkspace
+        let newID = WindowID((state.orderedWindows.map(\.rawValue).max() ?? 0) + RuleFuzz.windowIDOffset)
+        let activeWindows = Set(state.activeWorkspaceWindows)
+        var replays = 0
 
         if let sibling = liveSameBoot.first(where: { activeWindows.contains($0.id) }) {
             let hitWindow = SessionLiveWindow(
                 id: newID,
-                processID: sibling.bundleIdentifier != nil ? sibling.processID + 77 : sibling.processID,
+                processID: sibling.bundleIdentifier != nil ? sibling.processID + RuleFuzz.siblingPIDOffset : sibling.processID,
                 bundleIdentifier: sibling.bundleIdentifier?.uppercased(),
                 display: state.focusedDisplay,
                 ruleWorkspace: ruleCoord,
-                isFullScreen: generator.index(below: 4) == 0
+                isFullScreen: generator.index(below: RuleFuzz.fullScreenOdds) == 0
             )
+            replays += 1
             if let problem = assertUnmatchedPlacement(
                 decoded: decoded,
                 state: state,
@@ -184,19 +206,20 @@ enum SessionCheck {
                 window: hitWindow,
                 expectedWorkspace: current
             ) {
-                return "unmatched rule hit failed: \(problem)"
+                return ("unmatched rule hit failed: \(problem)", replays)
             }
         }
 
-        let missBundle: String? = generator.index(below: 2) == 0 ? "com.example.freshpinned" : nil
+        let missBundle: String? = generator.index(below: RuleFuzz.bundlePresenceOdds) == 0 ? RuleFuzz.freshBundleID : nil
         let missWindow = SessionLiveWindow(
             id: newID,
-            processID: 99999,
+            processID: RuleFuzz.freshPID,
             bundleIdentifier: missBundle,
             display: state.focusedDisplay,
             ruleWorkspace: ruleCoord,
-            isFullScreen: generator.index(below: 4) == 0
+            isFullScreen: generator.index(below: RuleFuzz.fullScreenOdds) == 0
         )
+        replays += 1
         if let problem = assertUnmatchedPlacement(
             decoded: decoded,
             state: state,
@@ -204,9 +227,9 @@ enum SessionCheck {
             window: missWindow,
             expectedWorkspace: ruleCoord
         ) {
-            return "unmatched rule miss failed: \(problem)"
+            return ("unmatched rule miss failed: \(problem)", replays)
         }
-        return nil
+        return (nil, replays)
     }
 
     private static func assertUnmatchedPlacement(
@@ -220,7 +243,7 @@ enum SessionCheck {
             decoded,
             displays: state.orderedDisplays,
             gaps: state.gaps,
-            currentBootSessionID: "boot-fuzz-1",
+            currentBootSessionID: RuleFuzz.sameBootID,
             liveWindows: liveWindows
         ) else {
             return "replay returned nil"
@@ -239,6 +262,9 @@ enum SessionCheck {
 
     /// Runs `steps` seeded valid + adversarial/malformed session snapshot tests.
     static func fuzz(steps: Int, seed: UInt64) throws(SimulatorFailure) -> String {
+        if let problem = verifyAppIdentity() {
+            throw SimulatorFailure(message: "session fuzz preflight failed: \(problem)", status: EX_SOFTWARE)
+        }
         var generator = SeededGenerator(seed: seed)
         var accepted = 0
         var rejected = 0
@@ -283,14 +309,15 @@ enum SessionCheck {
                 rejected += 1
             default:
                 let validState = makeRandomValidState(&generator)
-                if let problem = verifyRoundTrip(state: validState, generator: &generator) {
+                let roundTrip = verifyRoundTrip(state: validState, generator: &generator)
+                if let problem = roundTrip.problem {
                     throw SimulatorFailure(
                         message: "session fuzz failed at step \(step) of \(steps), seed \(seed): \(problem)",
                         status: EX_SOFTWARE
                     )
                 }
                 accepted += 1
-                replays += 2
+                replays += roundTrip.replays
             }
         }
         return "session fuzz ok: steps=\(steps) seed=\(seed) accepted=\(accepted) rejected=\(rejected) replays=\(replays)\n"
@@ -306,7 +333,7 @@ enum SessionCheck {
             if generator.index(below: 4) == 0 {
                 return nil
             }
-            let ruleWorkspace: Coord? = generator.index(below: 4) == 0
+            let ruleWorkspace: Coord? = generator.index(below: RuleFuzz.ruleWorkspaceOdds) == 0
                 ? Coord(x: generator.index(below: 3), y: generator.index(below: 2))
                 : nil
             return SessionLiveWindow(
@@ -528,5 +555,19 @@ enum SessionCheck {
             }
             return Data(bytes)
         }
+    }
+}
+
+extension WMState {
+    /// Deterministic ordered list of every window currently belonging to `currentCoord` across all
+    /// connected displays' trees plus native full-screen slots for `currentCoord`.
+    var activeWorkspaceWindows: [WindowID] {
+        let fullScreen = fullScreenWindows.filter { fullScreenWorkspace(of: $0) == currentCoord }
+        return grid.cell(at: currentCoord).windows + fullScreen
+    }
+
+    /// A workspace coordinate guaranteed distinct from `currentCoord` without overflowing `Int`.
+    var alternateRuleWorkspace: Coord {
+        Coord(x: currentCoord.x == 0 ? 1 : 0, y: currentCoord.y)
     }
 }

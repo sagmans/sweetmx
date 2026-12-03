@@ -10,8 +10,19 @@ import Foundation
 public enum AppRuleAction: Equatable, Sendable {
     /// Leave all windows of the matching app floating and unmanaged by tiling.
     case float
-    /// Place newly discovered windows of the matching app onto the named workspace.
+    /// Prefer keeping newly discovered windows in the active workspace when it already holds a
+    /// managed window of the same app; otherwise route them to the named workspace.
     case workspace(name: String, coord: Coord)
+
+    /// Configured target workspace coordinate for `.workspace` rules, or nil for `.float`.
+    public var workspaceCoord: Coord? {
+        switch self {
+        case .float:
+            nil
+        case let .workspace(_, coord):
+            coord
+        }
+    }
 
     /// Canonical text suffix used by `WMConfig.summaryLines()`.
     var summaryText: String {
@@ -28,6 +39,30 @@ public enum AppRuleAction: Equatable, Sendable {
 public struct AppRule: Equatable, Sendable {
     public let appID: String
     public let action: AppRuleAction
+}
+
+/// Normalized application identity used to recognize sibling windows of the same app without
+/// storing bundle tables or process IDs inside `WMState`.
+///
+/// Valid bundle identifiers (per `SessionValidation.isValidBundleIdentifier`) fold ASCII
+/// case-insensitively to match macOS LaunchServices and `AppRuleTable`, so multi-process instances
+/// of one app share an identity. Absent or malformed bundle identifiers fail closed to `processID`
+/// so unrelated bundleless processes never collide and untrusted strings cannot forge keys.
+public struct AppIdentity: Hashable, Sendable {
+    private enum Key: Hashable, Sendable {
+        case bundle(String)
+        case process(Int32)
+    }
+
+    private let key: Key
+
+    public init(bundleIdentifier: String?, processID: Int32) {
+        if let bundleIdentifier, SessionValidation.isValidBundleIdentifier(bundleIdentifier) {
+            key = .bundle(bundleIdentifier.asciiLowercased)
+        } else {
+            key = .process(processID)
+        }
+    }
 }
 
 /// Validated lookup table of per-app rules keyed case-insensitively by bundle identifier.

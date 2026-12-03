@@ -55,6 +55,9 @@ enum ScenarioParser {
         /// count bounds the stack. It also bounds the time of one step, and so, with the step
         /// limit, the time of a whole file.
         static let windows = 200
+        /// Leaves room for subsequent `create` / `create-app` window IDs and safe `Int32` metadata
+        /// fallback after a `session-replay` line without overflowing.
+        static let maxLiveWindowID = UInt32(Int32.max) - UInt32(windows)
     }
 
     private static let commentPrefix = "#"
@@ -284,7 +287,7 @@ enum ScenarioParser {
             let commaParts = token.split(separator: ",", omittingEmptySubsequences: false).map(String.init)
             let coreParts = commaParts[0].split(separator: ":", omittingEmptySubsequences: false).map(String.init)
             guard coreParts.count == 3,
-                  let rawWID = UInt32(coreParts[0]), rawWID > 0,
+                  let rawWID = UInt32(coreParts[0]), rawWID > 0, rawWID <= Limit.maxLiveWindowID,
                   let rawPID = Int32(coreParts[1]), rawPID > 0
             else {
                 throw TextSyntaxError(message: "invalid live window spec '\(token)'")

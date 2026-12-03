@@ -194,17 +194,12 @@ extension TilingRun {
 
     private func buildLiveWindowInputs(_ discovered: [DiscoveredWindow]) -> [SessionLiveWindow] {
         discovered.map { entry in
-            let ruleWorkspace: Coord? = if case let .workspace(_, coord) = appRule(for: entry.processID) {
-                coord
-            } else {
-                nil
-            }
-            return SessionLiveWindow(
+            SessionLiveWindow(
                 id: entry.window.id,
                 processID: entry.processID,
                 bundleIdentifier: entry.bundleIdentifier,
                 display: entry.frame.flatMap(visibleDisplay(for:)),
-                ruleWorkspace: ruleWorkspace,
+                ruleWorkspace: appRule(for: entry.processID)?.workspaceCoord,
                 isFullScreen: entry.isFullScreen
             )
         }
@@ -217,6 +212,14 @@ extension TilingRun {
         let display: DisplayID?
     }
 
+    /// Accumulates one reconcile pass so pre-creation transitions (`destroyed`, full-screen
+    /// enter/exit) fold into a pure `WMState` snapshot before workspace-pinned creations resolve.
+    private struct ReconcileBatch {
+        var inputs: [Input] = []
+        var unfloated: [(id: WindowID, processID: pid_t, display: DisplayID?)] = []
+        var found: [(window: AccessibleWindow, processID: pid_t, frame: Rect)] = []
+    }
+
     /// Compares what the run holds with the windows the apps have now, and tells the model the
     /// difference. A window leaves only when it is known why: closed, native full screen, floating
     /// by per-app rule, or no longer a window to tile.
@@ -225,33 +228,49 @@ extension TilingRun {
         trigger: FocusTracker.Trigger = .passive
     ) {
         guard phase.isActive else { return }
-        var inputs: [Input] = []
-        var found: [(window: AccessibleWindow, processID: pid_t, frame: Rect)] = []
+        var batch = ReconcileBatch()
         for processID in processes {
-            reconcileProcess(processID, inputs: &inputs, found: &found)
+            reconcileProcess(processID, into: &batch)
         }
-        // Left to right, then top to bottom: tiling keeps the order the windows already had.
-        for (window, processID, frame) in found.sorted(by: { ($0.frame.x, $0.frame.y, $0.window.id) < ($1.frame.x, $1.frame.y, $1.window.id) }) {
-            let first = firstFrame(of: window.id, now: frame)
-            // A window that may be at the corner stays on record as hidden until a move brings it in.
-            tracked[window.id] = Tracked(window: window, processID: processID, original: first.original,
-                                         knownSize: frame.size,
-                                         placement: first.isInPlace ? .tiled(settled: nil) : .hidden)
-            _ = attempt(processID) { () throws(AccessibilityFailure) in try applications[processID]?.observer?.watch(window) }
-            inputs.append(creationInput(for: window.id, processID: processID, display: first.display))
+        if !batch.unfloated.isEmpty || !batch.found.isEmpty {
+            // Fold pre-creation transitions (closes, floats, full-screen enter/exit) so rule
+            // placement evaluates against the post-transition active workspace without stepping
+            // sibling creations from this same batch into `placementState`.
+            let placementState = batch.inputs.reduce(state) { current, input in
+                reduce(current, input).state
+            }
+            for entry in batch.unfloated {
+                batch.inputs.append(creationInput(
+                    for: entry.id,
+                    processID: entry.processID,
+                    display: entry.display,
+                    in: placementState
+                ))
+            }
+            // Left to right, then top to bottom: tiling keeps the order the windows already had.
+            for (window, processID, frame) in batch.found.sorted(by: { ($0.frame.x, $0.frame.y, $0.window.id) < ($1.frame.x, $1.frame.y, $1.window.id) }) {
+                let first = firstFrame(of: window.id, now: frame)
+                // A window that may be at the corner stays on record as hidden until a move brings it in.
+                tracked[window.id] = Tracked(window: window, processID: processID, original: first.original,
+                                             knownSize: frame.size,
+                                             placement: first.isInPlace ? .tiled(settled: nil) : .hidden)
+                _ = attempt(processID) { () throws(AccessibilityFailure) in try applications[processID]?.observer?.watch(window) }
+                batch.inputs.append(creationInput(
+                    for: window.id,
+                    processID: processID,
+                    display: first.display,
+                    in: placementState
+                ))
+            }
         }
-        step(inputs, raise: false)
+        step(batch.inputs, raise: false)
         followSystemFocus(trigger: trigger)
     }
 
-    private func reconcileProcess(
-        _ processID: pid_t,
-        inputs: inout [Input],
-        found: inout [(window: AccessibleWindow, processID: pid_t, frame: Rect)]
-    ) {
+    private func reconcileProcess(_ processID: pid_t, into batch: inout ReconcileBatch) {
         guard let watched = applications[processID] else { return }
         if appRule(for: processID) == .float {
-            reconcileForcedFloat(processID, inputs: &inputs)
+            reconcileForcedFloat(processID, inputs: &batch.inputs)
             return
         }
         guard let listing = attempt(processID, { () throws(AccessibilityFailure) in
@@ -260,10 +279,10 @@ extension TilingRun {
 
         let tileable = Set(listing.tileable.map(\.id))
         for id in windows(of: processID) where !tileable.contains(id) {
-            inputs += reconcileUntiledWindow(id, listing: listing)
+            batch.inputs += reconcileUntiledWindow(id, listing: listing)
         }
         for window in listing.tileable {
-            reconcileTileableWindow(window, processID: processID, inputs: &inputs, found: &found)
+            reconcileTileableWindow(window, processID: processID, into: &batch)
         }
     }
 
@@ -303,61 +322,46 @@ extension TilingRun {
     private func reconcileTileableWindow(
         _ window: AccessibleWindow,
         processID: pid_t,
-        inputs: inout [Input],
-        found: inout [(window: AccessibleWindow, processID: pid_t, frame: Rect)]
+        into batch: inout ReconcileBatch
     ) {
         if let known = tracked[window.id] {
             guard !known.placement.isManagedInTree else { return }
             tracked[window.id]?.knownSize = nil
             tracked[window.id]?.placement = .tiled(settled: nil)
             if known.placement == .fullScreen, state.isFullScreen(window.id) {
-                inputs.append(.event(.exitedFullScreen(window.id)))
+                batch.inputs.append(.event(.exitedFullScreen(window.id)))
             } else {
                 let display = attempt(processID) { () throws(AccessibilityFailure) in try window.frame() }
                     .flatMap(visibleDisplay(for:))
-                inputs.append(creationInput(for: window.id, processID: processID, display: display))
+                batch.unfloated.append((id: window.id, processID: processID, display: display))
             }
         } else if let frame = attempt(processID, { () throws(AccessibilityFailure) in try window.frame() }) {
-            found.append((window, processID, frame))
+            batch.found.append((window, processID, frame))
         }
     }
 
     private func creationInput(
         for id: WindowID,
         processID: pid_t,
-        display: DisplayID?
+        display: DisplayID?,
+        in placementState: WMState
     ) -> Input {
-        guard case let .workspace(_, ruleWorkspace) = appRule(for: processID) else {
+        guard let ruleWorkspace = appRule(for: processID)?.workspaceCoord else {
             return .event(.created(id, workspace: nil, display: display))
         }
-        let siblings = ruleWorkspace == state.currentCoord
-            ? []
-            : sameAppWindows(for: processID, excluding: id)
-        let targetWorkspace = state.placementWorkspace(
-            ruleWorkspace: ruleWorkspace,
-            sameAppWindows: siblings
-        )
+        let targetIdentity = appIdentity(for: processID)
+        let targetWorkspace = placementState.placementWorkspace(ruleWorkspace: ruleWorkspace) { candidateID in
+            guard candidateID != id,
+                  let known = tracked[candidateID],
+                  known.placement != .floating
+            else { return false }
+            return appIdentity(for: known.processID) == targetIdentity
+        }
         return .event(.created(id, workspace: targetWorkspace, display: display))
     }
 
-    /// Managed sibling windows (tiled, hidden, or native full-screen, excluding floating windows
-    /// and `windowID` itself) matching `processID`'s normalized `AppIdentity`.
-    private func sameAppWindows(for processID: pid_t, excluding windowID: WindowID) -> Set<WindowID> {
-        let target = AppIdentity(
-            bundleIdentifier: applications[processID]?.bundleIdentifier,
-            processID: processID
-        )
-        var siblings: Set<WindowID> = []
-        for (candidateID, known) in tracked where candidateID != windowID && known.placement != .floating {
-            let candidate = AppIdentity(
-                bundleIdentifier: applications[known.processID]?.bundleIdentifier,
-                processID: known.processID
-            )
-            if candidate == target {
-                siblings.insert(candidateID)
-            }
-        }
-        return siblings
+    private func appIdentity(for processID: pid_t) -> AppIdentity {
+        AppIdentity(bundleIdentifier: applications[processID]?.bundleIdentifier, processID: processID)
     }
 
     /// Physical display owning `frame`, or `nil` when `frame` is unusable or rests at a hiding

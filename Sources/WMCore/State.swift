@@ -512,34 +512,32 @@ public struct WMState: Equatable, Sendable {
         return best?.id
     }
 
-    /// Resolves where a newly created window opens under workspace-first app rule placement
-    /// (Model A): keeps the window in `currentCoord` when unpinned, already targeting
-    /// `currentCoord`, or when `currentCoord` already holds a managed sibling from
-    /// `sameAppWindows` (across all connected displays, zoomed views, and native full-screen
-    /// slots); otherwise falls back to `ruleWorkspace`.
+    /// Resolves where a newly created window opens under workspace-first app rule placement:
+    /// keeps the window in `currentCoord` when unpinned, already targeting `currentCoord`, or when
+    /// `currentCoord` already holds a managed sibling matching `isSameAppWindow` (across all
+    /// connected displays, zoomed views, and native full-screen slots); otherwise falls back to
+    /// `ruleWorkspace`.
     ///
     /// Mirrors `preferredWindow(among:)` by keeping bundle identifiers, process IDs, and config
-    /// tables out of `WMState` so runtime reconciliation and session replay share one pure decision.
+    /// tables out of `WMState`, and queries `isSameAppWindow` lazily only for windows currently
+    /// occupying `currentCoord` so callers avoid full-desktop scans and set allocations.
     public func placementWorkspace(
         ruleWorkspace: Coord?,
-        sameAppWindows: Set<WindowID>
+        isSameAppWindow: (WindowID) -> Bool
     ) -> Coord {
         guard let ruleWorkspace, ruleWorkspace != currentCoord else {
             return currentCoord
         }
-        guard !sameAppWindows.isEmpty else {
-            return ruleWorkspace
-        }
-        return containsAnyWindow(sameAppWindows, on: currentCoord) ? currentCoord : ruleWorkspace
+        return containsWindow(on: currentCoord, where: isSameAppWindow) ? currentCoord : ruleWorkspace
     }
 
-    private func containsAnyWindow(_ candidates: Set<WindowID>, on coord: Coord) -> Bool {
-        if let cell = grid.cells[coord] {
-            for workspace in cell.displays.values where workspace.windows.contains(where: candidates.contains) {
-                return true
-            }
+    private func containsWindow(on coord: Coord, where predicate: (WindowID) -> Bool) -> Bool {
+        if let cell = grid.cells[coord],
+           cell.displays.values.contains(where: { $0.root?.containsWindow(where: predicate) == true })
+        {
+            return true
         }
-        return fullScreenSlots.contains { $0.value.workspace == coord && candidates.contains($0.key) }
+        return fullScreenSlots.contains { $0.value.workspace == coord && predicate($0.key) }
     }
 
     private static func preferenceTier(
@@ -556,30 +554,6 @@ public struct WMState: Equatable, Sendable {
             return id == focused ? 3 : (visible.contains(id) ? 4 : 5)
         }
         return id == focused ? 6 : 7
-    }
-}
-
-/// Normalized application identity used to recognize sibling windows of the same app without
-/// storing bundle tables or process IDs inside `WMState`.
-///
-/// Non-empty bundle identifiers fold ASCII case-insensitively to match macOS LaunchServices and
-/// `AppRuleTable`, so multi-process instances of one app share an identity. When no bundle
-/// identifier is present, identity falls back to `processID` so unrelated bundleless processes
-/// never match one another.
-public struct AppIdentity: Hashable, Sendable {
-    private enum Key: Hashable, Sendable {
-        case bundle(String)
-        case process(Int32)
-    }
-
-    private let key: Key
-
-    public init(bundleIdentifier: String?, processID: Int32) {
-        if let bundleIdentifier, !bundleIdentifier.isEmpty {
-            key = .bundle(bundleIdentifier.asciiLowercased)
-        } else {
-            key = .process(processID)
-        }
     }
 }
 

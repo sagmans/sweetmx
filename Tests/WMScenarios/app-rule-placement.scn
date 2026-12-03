@@ -1,4 +1,4 @@
-# Workspace-aware app rule placement (Model A):
+# Workspace-aware app rule placement (workspace-first, global pin fallback):
 # - Active workspace holding a managed sibling of the same app keeps new windows
 #   in the active workspace (splitting right by default), across single-display,
 #   dual-display, zoomed views, and native full-screen slots.

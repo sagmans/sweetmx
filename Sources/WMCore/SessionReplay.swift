@@ -25,13 +25,20 @@ public extension WMState {
         }
 
         let cleanLive = deduplicatedLiveWindows(liveWindows)
+        let liveByID = Dictionary(uniqueKeysWithValues: cleanLive.map { ($0.id, $0) })
         let isSameBoot = isSameBootSession(snapshotBootID: snapshot.bootSessionID, currentBootID: currentBootSessionID)
-        let matching = matchWindows(snapshot: snapshot, liveWindows: cleanLive, isSameBoot: isSameBoot)
+        let matching = matchWindows(
+            snapshot: snapshot,
+            liveWindows: cleanLive,
+            liveByID: liveByID,
+            isSameBoot: isSameBoot
+        )
 
         var rebuilder = SessionRebuilder(
             snapshot: snapshot,
             matching: matching,
-            liveWindows: cleanLive
+            liveWindows: cleanLive,
+            liveByID: liveByID
         )
         rebuilder.rebuild(into: &state)
 
@@ -83,10 +90,10 @@ private struct WindowMatching {
 private func matchWindows(
     snapshot: WMSessionSnapshot,
     liveWindows: [SessionLiveWindow],
+    liveByID: [WindowID: SessionLiveWindow],
     isSameBoot: Bool
 ) -> WindowMatching {
     var matching = WindowMatching()
-    let liveByID = Dictionary(uniqueKeysWithValues: liveWindows.map { ($0.id, $0) })
 
     // Pass 1: exact same-boot `(windowID, processID)` match.
     if isSameBoot {
@@ -158,22 +165,35 @@ private func bundlesCompatible(_ lhs: String?, _ rhs: String?) -> Bool {
     return lhs.asciiLowercased == rhs.asciiLowercased
 }
 
+private extension SessionLiveWindow {
+    var appIdentity: AppIdentity {
+        AppIdentity(bundleIdentifier: bundleIdentifier, processID: processID)
+    }
+}
+
 /// Reconstructs `WMState` trees, topology evacuations, full-screen transitions, minimum sizes, and
 /// unmatched window placements while re-indexing `NodeID`s densely from 0 to prevent collisions.
 private struct SessionRebuilder {
     private let snapshot: WMSessionSnapshot
     private let matching: WindowMatching
     private let liveWindows: [SessionLiveWindow]
+    private let liveByID: [WindowID: SessionLiveWindow]
 
     /// Maps surviving saved node IDs to their newly minted `NodeID`s.
     private var oldToNewNodeID: [UInt64: NodeID] = [:]
     /// Maps collapsed multi-child split IDs to the new `NodeID` of their hoisted sole child.
     private var hoistedNodeID: [UInt64: NodeID] = [:]
 
-    init(snapshot: WMSessionSnapshot, matching: WindowMatching, liveWindows: [SessionLiveWindow]) {
+    init(
+        snapshot: WMSessionSnapshot,
+        matching: WindowMatching,
+        liveWindows: [SessionLiveWindow],
+        liveByID: [WindowID: SessionLiveWindow]
+    ) {
         self.snapshot = snapshot
         self.matching = matching
         self.liveWindows = liveWindows
+        self.liveByID = liveByID
     }
 
     mutating func rebuild(into state: inout WMState) {
@@ -327,25 +347,12 @@ private struct SessionRebuilder {
     /// same workspace-first rule resolution (`WMState.placementWorkspace`) as live reconciliation
     /// against already-replayed live windows so startup replay and runtime behavior stay identical.
     private func placeUnmatchedLiveWindows(into state: inout WMState) {
-        let unmatched = liveWindows.filter { matching.recordByLiveID[$0.id] == nil }
-        guard !unmatched.isEmpty else { return }
-
-        let windowsByIdentity = unmatched.contains(where: { $0.ruleWorkspace != nil })
-            ? liveWindowsByAppIdentity()
-            : [:]
-
-        for live in unmatched {
-            let targetWorkspace: Coord
-            if let ruleWorkspace = live.ruleWorkspace {
-                let identity = AppIdentity(bundleIdentifier: live.bundleIdentifier, processID: live.processID)
-                var siblings = windowsByIdentity[identity] ?? []
-                siblings.remove(live.id)
-                targetWorkspace = state.placementWorkspace(
-                    ruleWorkspace: ruleWorkspace,
-                    sameAppWindows: siblings
-                )
-            } else {
-                targetWorkspace = state.currentCoord
+        for live in liveWindows where matching.recordByLiveID[live.id] == nil {
+            let targetWorkspace = state.placementWorkspace(ruleWorkspace: live.ruleWorkspace) { candidateID in
+                guard candidateID != live.id, let candidate = liveByID[candidateID] else {
+                    return false
+                }
+                return candidate.appIdentity == live.appIdentity
             }
             let targetDisplay = live.display.flatMap { state.topology.contains($0) ? $0 : nil } ?? state.focusedDisplay
             if live.isFullScreen {
@@ -358,17 +365,6 @@ private struct SessionRebuilder {
                 state.insertNewWindow(live.id, in: targetWorkspace, on: targetDisplay)
             }
         }
-    }
-
-    /// Groups live window IDs by normalized `AppIdentity` so unmatched windows only ever see
-    /// surviving live siblings and never match closed snapshot windows.
-    private func liveWindowsByAppIdentity() -> [AppIdentity: Set<WindowID>] {
-        var grouped: [AppIdentity: Set<WindowID>] = [:]
-        for window in liveWindows {
-            let identity = AppIdentity(bundleIdentifier: window.bundleIdentifier, processID: window.processID)
-            grouped[identity, default: []].insert(window.id)
-        }
-        return grouped
     }
 
     // MARK: - Tree Pruning & Reference Repair

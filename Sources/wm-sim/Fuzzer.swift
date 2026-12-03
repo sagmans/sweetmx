@@ -196,12 +196,10 @@ struct Fuzzer {
                 + CommandKind.allCases.flatMap { Array(repeating: .command($0), count: $0.weight) }
     }
 
-    /// Seed salt for the dedicated `placementWorkspace` property oracle so checking it leaves the
-    /// primary fuzzer input stream bit-for-bit identical for any given seed.
-    private static let placementOracleSalt: UInt64 = 0x51A7_E9C1_D00D_1523
+    /// Maximum number of candidate windows sampled per step when testing `placementWorkspace`.
+    private static let placementSampleMax = 4
 
     private var random: SeededGenerator
-    private var placementRandom: SeededGenerator
     private var state = WMState(screen: Fuzzer.screens[0])
     private var replay = ScreenReplay()
     private var live: [WindowID] = []
@@ -220,10 +218,7 @@ struct Fuzzer {
         guard blind.isEmpty else {
             throw SimulatorFailure(message: "the state check does not see: \(blind.map(\.rawValue).joined(separator: ", "))", status: EX_SOFTWARE)
         }
-        var fuzzer = Fuzzer(
-            random: SeededGenerator(seed: seed),
-            placementRandom: SeededGenerator(seed: seed ^ placementOracleSalt)
-        )
+        var fuzzer = Fuzzer(random: SeededGenerator(seed: seed))
         var part = -1
         for step in 1 ... steps {
             let wanted = (step - 1) * gapSettings.count / steps
@@ -238,7 +233,7 @@ struct Fuzzer {
                 throw SimulatorFailure(message: "fuzz failed at \(place): \(problem); input \(input)", status: EX_SOFTWARE)
             }
             if step % sessionRoundTripInterval == 0,
-               let problem = SessionCheck.verifyRoundTrip(state: fuzzer.state, generator: &fuzzer.random)
+               let problem = SessionCheck.verifyRoundTrip(state: fuzzer.state, generator: &fuzzer.random).problem
             {
                 let place = "step \(step) of \(steps), seed \(seed), gaps \(fuzzer.state.gaps.inner) \(fuzzer.state.gaps.outer)"
                 throw SimulatorFailure(message: "fuzz session round-trip failed at \(place): \(problem)", status: EX_SOFTWARE)
@@ -274,43 +269,41 @@ struct Fuzzer {
         return verifyPlacementWorkspace()
     }
 
-    /// Verifies Model A invariants on `WMState.placementWorkspace` against an independent oracle
-    /// built from `state.grid.cell(at: currentCoord)` and `fullScreenWorkspace(of:)`.
+    /// Verifies workspace-first rule placement invariants on `WMState.placementWorkspace` against
+    /// a deterministic independent oracle built from `state.activeWorkspaceWindows`.
     private mutating func verifyPlacementWorkspace() -> String? {
         let current = state.currentCoord
-        let ruleWorkspace = Coord(x: current.x == 0 ? 1 : 0, y: current.y)
-        var activeWindows = Set(state.grid.cell(at: current).windows)
-        for window in state.fullScreenWindows where state.fullScreenWorkspace(of: window) == current {
-            activeWindows.insert(window)
-        }
+        let ruleWorkspace = state.alternateRuleWorkspace
+        let activeList = state.activeWorkspaceWindows
+        let activeSet = Set(activeList)
 
         var subset: Set<WindowID> = []
         let pool = live + fullScreen + [stranger]
-        let sampleCount = placementRandom.index(below: 4)
+        let sampleCount = random.index(below: Self.placementSampleMax)
         for _ in 0 ..< sampleCount where !pool.isEmpty {
-            subset.insert(pool[placementRandom.index(below: pool.count)])
+            subset.insert(pool[random.index(below: pool.count)])
         }
 
-        if state.placementWorkspace(ruleWorkspace: nil, sameAppWindows: subset) != current {
+        if state.placementWorkspace(ruleWorkspace: nil, isSameAppWindow: subset.contains) != current {
             return "placementWorkspace moved an unpinned window away from currentCoord"
         }
-        if state.placementWorkspace(ruleWorkspace: current, sameAppWindows: subset) != current {
+        if state.placementWorkspace(ruleWorkspace: current, isSameAppWindow: subset.contains) != current {
             return "placementWorkspace moved a current-workspace pin away from currentCoord"
         }
-        if state.placementWorkspace(ruleWorkspace: ruleWorkspace, sameAppWindows: []) != ruleWorkspace {
-            return "placementWorkspace ignored ruleWorkspace when sameAppWindows was empty"
+        if state.placementWorkspace(ruleWorkspace: ruleWorkspace, isSameAppWindow: { _ in false }) != ruleWorkspace {
+            return "placementWorkspace ignored ruleWorkspace when no sibling matched"
         }
-        let expectedSubset = subset.isDisjoint(with: activeWindows) ? ruleWorkspace : current
-        if state.placementWorkspace(ruleWorkspace: ruleWorkspace, sameAppWindows: subset) != expectedSubset {
+        let expectedSubset = subset.isDisjoint(with: activeSet) ? ruleWorkspace : current
+        if state.placementWorkspace(ruleWorkspace: ruleWorkspace, isSameAppWindow: subset.contains) != expectedSubset {
             return "placementWorkspace disagreed with active-workspace presence oracle"
         }
-        if let activeSample = activeWindows.first,
-           state.placementWorkspace(ruleWorkspace: ruleWorkspace, sameAppWindows: [activeSample]) != current
+        if let activeSample = activeList.first,
+           state.placementWorkspace(ruleWorkspace: ruleWorkspace, isSameAppWindow: { $0 == activeSample }) != current
         {
             return "placementWorkspace failed to keep window on active workspace holding a sibling"
         }
-        if let inactiveSample = live.first(where: { !activeWindows.contains($0) }),
-           state.placementWorkspace(ruleWorkspace: ruleWorkspace, sameAppWindows: [inactiveSample]) != ruleWorkspace
+        if let inactiveSample = live.first(where: { !activeSet.contains($0) }),
+           state.placementWorkspace(ruleWorkspace: ruleWorkspace, isSameAppWindow: { $0 == inactiveSample }) != ruleWorkspace
         {
             return "placementWorkspace wrongly matched a sibling on an inactive workspace"
         }
