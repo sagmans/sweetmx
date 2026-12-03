@@ -1,8 +1,9 @@
 // Observable presentation and document state for Quick Scratchpad.
 //
 // Bridges `ScratchpadStore` and `MarkdownSyntax` to SwiftUI chrome (`ScratchpadView`) and the
-// native AppKit editor (`ScratchpadTextView`), keeping text revisions, task counters, banner
-// states, and undoable external edits synchronized without feedback loops.
+// native AppKit editor (`ScratchpadTextView`), keeping text revisions, emptiness transitions,
+// task counters, banner states, and undoable external edits synchronized without per-keystroke
+// SwiftUI view invalidation.
 
 import Foundation
 import Observation
@@ -16,13 +17,6 @@ final class ScratchpadModel {
         case error
     }
 
-    /// User-facing banner strings kept centralized so state, UI, and verification never drift.
-    enum BannerCopy {
-        static let overLimit = "Over 512 KiB limit — trim to save"
-        static let corrupt = "Scratchpad file contains invalid UTF-8 and is locked read-only."
-        static let refusedUnsafe = "Scratchpad file failed security or 512 KiB size checks and is locked read-only."
-    }
-
     /// Non-blocking inline recovery or limit banner derived from `loadState`.
     struct Banner: Equatable, Sendable {
         let severity: BannerSeverity
@@ -33,10 +27,14 @@ final class ScratchpadModel {
 
     let store: ScratchpadStore
 
-    /// Current Markdown document text mirrored in the editor.
-    private(set) var text = ""
-    /// Incremented only when text is replaced from outside user typing (initial load, retry,
-    /// `Start Fresh`, or fixture setup) so `ScratchpadTextView` never re-applies its own keystrokes.
+    /// Current Markdown document text mirrored in the editor. Ignored by `@Observable` so normal
+    /// typing does not re-evaluate `ScratchpadView.body` on every keystroke; SwiftUI observes
+    /// `isEmpty`, `taskSummary`, `loadState`, and `externalTextRevision` instead.
+    @ObservationIgnored private(set) var text = ""
+    /// Tracks whether `text` is empty so SwiftUI only re-renders the placeholder on empty transitions.
+    private(set) var isEmpty = true
+    /// Incremented only when text is replaced from outside user typing (initial load, retry, or
+    /// `Start Fresh`) so `ScratchpadTextView` never re-applies its own keystrokes.
     private(set) var externalTextRevision = 0
     /// Current fail-closed storage state from `ScratchpadStore`.
     private(set) var loadState: ScratchpadStore.LoadState = .loading
@@ -59,30 +57,12 @@ final class ScratchpadModel {
 
     /// Whether the editor accepts typing, paste, checkbox toggles, and `Clear Done`.
     var isEditable: Bool {
-        switch loadState {
-        case .active, .overLimit: true
-        case .loading, .corrupt, .refusedUnsafe: false
-        }
-    }
-
-    /// Whether the inline recovery banner offers a `Retry` action.
-    var canRetry: Bool {
-        loadState == .corrupt || loadState == .refusedUnsafe
-    }
-
-    /// Whether the inline recovery banner offers an explicit `Start Fresh` reset action.
-    var canStartFresh: Bool {
-        loadState == .corrupt
+        loadState.isEditable
     }
 
     /// Whether the footer shows the `Clear Done` button (hidden when zero clearable tasks exist).
     var canClearDone: Bool {
         isEditable && taskSummary.clearable > 0
-    }
-
-    /// Banner text when the editor is over limit, corrupt, or refused for safety; nil when healthy.
-    var bannerMessage: String? {
-        banner?.message
     }
 
     /// Full banner metadata for rendering severity and available recovery actions.
@@ -91,11 +71,11 @@ final class ScratchpadModel {
         case .loading, .active:
             nil
         case .overLimit:
-            Banner(severity: .warning, message: BannerCopy.overLimit, canRetry: false, canStartFresh: false)
+            Banner(severity: .warning, message: ScratchpadTokens.Copy.overLimitBanner, canRetry: false, canStartFresh: false)
         case .corrupt:
-            Banner(severity: .error, message: BannerCopy.corrupt, canRetry: true, canStartFresh: true)
+            Banner(severity: .error, message: ScratchpadTokens.Copy.corruptBanner, canRetry: true, canStartFresh: true)
         case .refusedUnsafe:
-            Banner(severity: .error, message: BannerCopy.refusedUnsafe, canRetry: true, canStartFresh: false)
+            Banner(severity: .error, message: ScratchpadTokens.Copy.refusedUnsafeBanner, canRetry: true, canStartFresh: false)
         }
     }
 
@@ -121,11 +101,12 @@ final class ScratchpadModel {
         _ = store.startFresh()
     }
 
-    /// Records text edited directly inside `ScratchpadTextView` without bumping `externalTextRevision`.
-    func userDidEditText(_ newText: String) {
+    /// Records text edited directly inside `ScratchpadTextView` using the editor's already-parsed
+    /// task summary, avoiding both redundant Markdown parsing and unnecessary SwiftUI invalidations.
+    func userDidEditText(_ newText: String, taskSummary nextSummary: MarkdownSyntax.TaskSummary) {
         guard isEditable else { return }
         text = newText
-        taskSummary = MarkdownSyntax.taskSummary(in: newText)
+        updateDerivedFlags(text: newText, summary: nextSummary)
         store.updateText(newText)
     }
 
@@ -139,18 +120,10 @@ final class ScratchpadModel {
             onApplyClearDone(result.text)
         } else {
             text = result.text
-            taskSummary = MarkdownSyntax.taskSummary(in: result.text)
+            updateDerivedFlags(text: result.text, summary: MarkdownSyntax.taskSummary(in: result.text))
             externalTextRevision &+= 1
             store.updateText(result.text)
         }
-    }
-
-    /// Replaces document text and state for offline visual snapshots without touching disk.
-    func applyFixture(text newText: String, loadState state: ScratchpadStore.LoadState = .active) {
-        text = newText
-        loadState = state
-        taskSummary = MarkdownSyntax.taskSummary(in: newText)
-        externalTextRevision &+= 1
     }
 
     /// Synchronously persists any dirty valid edit to disk.
@@ -159,11 +132,23 @@ final class ScratchpadModel {
     }
 
     private func handleStoreChange(text updatedText: String, state: ScratchpadStore.LoadState, replacedText: Bool) {
-        loadState = state
+        if loadState != state {
+            loadState = state
+        }
         if replacedText {
             text = updatedText
-            taskSummary = MarkdownSyntax.taskSummary(in: updatedText)
+            updateDerivedFlags(text: updatedText, summary: MarkdownSyntax.taskSummary(in: updatedText))
             externalTextRevision &+= 1
+        }
+    }
+
+    private func updateDerivedFlags(text updatedText: String, summary nextSummary: MarkdownSyntax.TaskSummary) {
+        let nextEmpty = updatedText.isEmpty
+        if nextEmpty != isEmpty {
+            isEmpty = nextEmpty
+        }
+        if nextSummary != taskSummary {
+            taskSummary = nextSummary
         }
     }
 }

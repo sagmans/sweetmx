@@ -1,18 +1,28 @@
-// Pure UTF-16 Markdown parser and editing transforms for Quick Scratchpad.
+// Pure UTF-16 Markdown parser for Quick Scratchpad.
 //
 // Operates strictly on UTF-16 code units so every returned `NSRange` maps 1:1 to `NSTextStorage`
-// without grapheme-cluster drift on emoji, surrogate pairs, or Turkish characters. Kept free of
-// AppKit and SwiftUI so parsing and list/task transforms stay fast, deterministic, and isolated.
+// without grapheme-cluster drift on emoji, surrogate pairs, or Turkish characters. Tracks per-line
+// exhausted delimiter rules so adversarial or unclosed Markdown markers stay strictly linear O(N).
+// Editing transforms live in `MarkdownEditing.swift`.
 
 import Foundation
 
 /// Pure live-Markdown syntax analyzer and text-transform engine for Quick Scratchpad.
 nonisolated enum MarkdownSyntax {
+    /// Parsed UTF-16 ranges and completion status for one Markdown task line (`- [ ] ` / `- [x] `).
+    struct TaskLine: Equatable, Sendable {
+        let indentRange: NSRange
+        let markerRange: NSRange
+        let checkboxRange: NSRange
+        let checked: Bool
+        let bodyRange: NSRange
+    }
+
     /// Classification of a single document line, carrying UTF-16 ranges for its syntax markers.
     enum LineKind: Equatable, Sendable {
         case paragraph
         case heading(level: Int, markerRange: NSRange)
-        case task(indentRange: NSRange, markerRange: NSRange, checkboxRange: NSRange, checked: Bool, bodyRange: NSRange)
+        case task(TaskLine)
         case bullet(indentRange: NSRange, markerRange: NSRange)
         case ordered(indentRange: NSRange, markerRange: NSRange, number: Int)
         case blockquote(markerRange: NSRange)
@@ -47,10 +57,15 @@ nonisolated enum MarkdownSyntax {
         let inlineSpans: [InlineSpan]
     }
 
-    /// Result of a pure editing transform: updated document text and resulting UTF-16 selection.
-    struct EditResult: Equatable, Sendable {
-        let text: String
-        let selection: NSRange
+    /// Minimal contiguous UTF-16 range patch produced by a pure editing transform.
+    ///
+    /// Replacing only the modified range (rather than the entire buffer) keeps `NSUndoManager`
+    /// snapshots small and avoids unnecessary TextKit layout invalidation on large notes.
+    struct TextEdit: Equatable, Sendable {
+        let range: NSRange
+        let replacement: String
+        /// Resulting selection in post-edit UTF-16 coordinates, or `nil` to preserve the caller's selection.
+        let selection: NSRange?
     }
 
     /// Aggregate task counts for the header badge and `Clear Done` visibility.
@@ -59,6 +74,12 @@ nonisolated enum MarkdownSyntax {
         let total: Int
         /// Checked tasks that can be deleted without discarding any unchecked indented subtask.
         let clearable: Int
+    }
+
+    /// Raw UTF-16 bounds of one line before block classification; shared with `MarkdownEditing`.
+    struct RawLine: Equatable, Sendable {
+        let range: NSRange
+        let fullRange: NSRange
     }
 
     enum CodeUnit {
@@ -86,6 +107,7 @@ nonisolated enum MarkdownSyntax {
         static let greaterThan: UInt16 = 0x3E
         static let question: UInt16 = 0x3F
         static let upperA: UInt16 = 0x41
+        static let upperH: UInt16 = 0x48
         static let upperX: UInt16 = 0x58
         static let upperZ: UInt16 = 0x5A
         static let openBracket: UInt16 = 0x5B
@@ -112,14 +134,15 @@ nonisolated enum MarkdownSyntax {
         static let uncheckedPrefix = "- [ ] "
         static let uncheckedMark = " "
         static let checkedMark = "x"
+        static let orderedSeparator = ". "
         static let newlineString = "\n"
         static let taskMarkerLength = 6
         static let taskBracketOpenOffset = 2
         static let taskCheckOffset = 3
         static let taskBracketCloseOffset = 4
         static let taskTrailingSpaceOffset = 5
-        static let doubleMarkerLength = 2
         static let singleMarkerLength = 1
+        static let doubleMarkerLength = 2
         static let allowedSchemes: Set<String> = ["http", "https"]
         static let trailingURLPunctuation: Set<UInt16> = [
             CodeUnit.dot, CodeUnit.comma, CodeUnit.semicolon,
@@ -140,16 +163,15 @@ nonisolated enum MarkdownSyntax {
         ]
     }
 
-    private struct RawLine {
-        let range: NSRange
-        let fullRange: NSRange
-    }
-
     // MARK: - Public Parsing API
 
-    /// Parses `text` into line-level block kinds and inline spans with exact UTF-16 `NSRange`s.
-    static func parse(_ text: String) -> [LineInfo] {
-        let units = Array(text.utf16)
+    /// Parses `text` into line-level block kinds and optional inline spans with exact UTF-16 `NSRange`s.
+    static func parse(_ text: String, includeInline: Bool = true) -> [LineInfo] {
+        parse(units: Array(text.utf16), includeInline: includeInline)
+    }
+
+    /// Parses pre-copied UTF-16 code units so callers that also inspect lines or counts copy once.
+    static func parse(units: [UInt16], includeInline: Bool = true) -> [LineInfo] {
         let rawLines = splitLines(units)
         var result: [LineInfo] = []
         result.reserveCapacity(rawLines.count)
@@ -173,17 +195,21 @@ nonisolated enum MarkdownSyntax {
             }
 
             let kind = classifyLine(units, range: raw.range)
-            let inlineRange = inlineBodyRange(for: kind, lineRange: raw.range)
-            let spans = scanInlineSpans(units, in: inlineRange)
+            let spans: [InlineSpan]
+            if includeInline {
+                let inlineRange = inlineBodyRange(for: kind, lineRange: raw.range)
+                spans = scanInlineSpans(units, in: inlineRange)
+            } else {
+                spans = []
+            }
             result.append(LineInfo(range: raw.range, fullRange: raw.fullRange, kind: kind, inlineSpans: spans))
         }
         return result
     }
 
-    /// Validates that a raw link target uses an explicit `http` or `https` URL with a non-empty host.
-    static func safeHTTPURL(from raw: String) -> URL? {
-        guard let url = URL(string: raw),
-              let scheme = url.scheme?.lowercased(),
+    /// Validates that `url` uses an explicit `http` or `https` scheme with a non-empty host.
+    static func safeHTTPURL(_ url: URL) -> URL? {
+        guard let scheme = url.scheme?.lowercased(),
               Token.allowedSchemes.contains(scheme),
               let host = url.host,
               !host.isEmpty
@@ -191,19 +217,28 @@ nonisolated enum MarkdownSyntax {
         return url
     }
 
-    /// Returns the parsed line index containing a UTF-16 offset, clamped safely to document bounds.
+    /// Parses and validates a raw link target against the strict `http`/`https` host allowlist.
+    static func safeHTTPURL(from raw: String) -> URL? {
+        URL(string: raw).flatMap(safeHTTPURL)
+    }
+
+    /// Returns the parsed line index containing a UTF-16 offset in O(log L), clamped to document bounds.
     static func lineIndex(in lines: [LineInfo], forUTF16Location location: Int) -> Int {
-        guard !lines.isEmpty else { return 0 }
-        let clamped = max(0, location)
-        for (index, line) in lines.enumerated() where clamped <= NSMaxRange(line.range) {
-            return index
-        }
-        return lines.count - 1
+        firstLineIndex(count: lines.count, location: location) { NSMaxRange(lines[$0].range) }
+    }
+
+    /// Returns the inclusive range of parsed line indices touched by a UTF-16 selection.
+    static func lineRange(in lines: [LineInfo], forUTF16Selection selection: NSRange) -> ClosedRange<Int> {
+        let start = lineIndex(in: lines, forUTF16Location: selection.location)
+        guard selection.length > 0 else { return start ... start }
+        let endLocation = max(selection.location, NSMaxRange(selection) - 1)
+        let end = lineIndex(in: lines, forUTF16Location: endLocation)
+        return start ... max(start, end)
     }
 
     // MARK: - Line Splitting & Classification
 
-    private static func splitLines(_ units: [UInt16]) -> [RawLine] {
+    static func splitLines(_ units: [UInt16]) -> [RawLine] {
         var result: [RawLine] = []
         var lineStart = 0
         var index = 0
@@ -225,27 +260,52 @@ nonisolated enum MarkdownSyntax {
         return result
     }
 
-    private static func openingFenceLength(_ units: [UInt16], range: NSRange) -> Int? {
-        let start = range.location
+    static func firstLineIndex(count: Int, location: Int, lineEnd: (Int) -> Int) -> Int {
+        guard count > 0 else { return 0 }
+        let clamped = max(0, location)
+        var low = 0
+        var high = count - 1
+        while low < high {
+            let mid = low + (high - low) / 2
+            if clamped <= lineEnd(mid) {
+                high = mid
+            } else {
+                low = mid + 1
+            }
+        }
+        return low
+    }
+
+    private static func leadingBacktickRun(_ units: [UInt16], range: NSRange) -> (count: Int, afterBackticks: Int) {
         let end = NSMaxRange(range)
-        let firstNonSpace = skipIndentation(units, from: start, limit: end)
+        let firstNonSpace = skipIndentation(units, from: range.location, limit: end)
         var cursor = firstNonSpace
         while cursor < end, units[cursor] == CodeUnit.backtick {
             cursor += 1
         }
-        let backticks = cursor - firstNonSpace
-        return backticks >= Token.minFenceBackticks ? backticks : nil
+        return (count: cursor - firstNonSpace, afterBackticks: cursor)
+    }
+
+    private static func openingFenceLength(_ units: [UInt16], range: NSRange) -> Int? {
+        let run = leadingBacktickRun(units, range: range)
+        guard run.count >= Token.minFenceBackticks else { return nil }
+        // Per CommonMark, a backtick fence's info string cannot contain backticks (keeps ```code``` inline).
+        let end = NSMaxRange(range)
+        var cursor = run.afterBackticks
+        while cursor < end {
+            if units[cursor] == CodeUnit.backtick {
+                return nil
+            }
+            cursor += 1
+        }
+        return run.count
     }
 
     private static func isClosingFence(_ units: [UInt16], range: NSRange, minBackticks: Int) -> Bool {
-        let start = range.location
+        let run = leadingBacktickRun(units, range: range)
+        guard run.count >= minBackticks else { return false }
         let end = NSMaxRange(range)
-        let firstNonSpace = skipIndentation(units, from: start, limit: end)
-        var cursor = firstNonSpace
-        while cursor < end, units[cursor] == CodeUnit.backtick {
-            cursor += 1
-        }
-        guard cursor - firstNonSpace >= minBackticks else { return false }
+        var cursor = run.afterBackticks
         while cursor < end {
             guard isHorizontalSpace(units[cursor]) else { return false }
             cursor += 1
@@ -285,20 +345,21 @@ nonisolated enum MarkdownSyntax {
         }
         let level = cursor - start
         guard level > 0, cursor < end, units[cursor] == CodeUnit.space else { return nil }
-        return .heading(level: level, markerRange: NSRange(location: start, length: level + 1))
+        return .heading(level: level, markerRange: NSRange(location: start, length: level + Token.singleMarkerLength))
     }
 
     private static func parseBlockquote(_ units: [UInt16], start: Int, end: Int) -> LineKind? {
         guard units[start] == CodeUnit.greaterThan else { return nil }
-        let hasSpace = start + 1 < end && units[start + 1] == CodeUnit.space
-        return .blockquote(markerRange: NSRange(location: start, length: hasSpace ? 2 : 1))
+        let hasSpace = start + Token.singleMarkerLength < end && units[start + Token.singleMarkerLength] == CodeUnit.space
+        let length = hasSpace ? Token.doubleMarkerLength : Token.singleMarkerLength
+        return .blockquote(markerRange: NSRange(location: start, length: length))
     }
 
     private static func parseTask(_ units: [UInt16], indentRange: NSRange, start: Int, end: Int) -> LineKind? {
         guard start + Token.taskMarkerLength <= end else { return nil }
         let bullet = units[start]
         guard bullet == CodeUnit.dash || bullet == CodeUnit.asterisk,
-              units[start + 1] == CodeUnit.space,
+              units[start + Token.singleMarkerLength] == CodeUnit.space,
               units[start + Token.taskBracketOpenOffset] == CodeUnit.openBracket,
               units[start + Token.taskBracketCloseOffset] == CodeUnit.closeBracket,
               units[start + Token.taskTrailingSpaceOffset] == CodeUnit.space
@@ -311,25 +372,25 @@ nonisolated enum MarkdownSyntax {
         default: return nil
         }
         let markerRange = NSRange(location: start, length: Token.taskMarkerLength)
-        let checkboxRange = NSRange(location: start + Token.taskCheckOffset, length: 1)
+        let checkboxRange = NSRange(location: start + Token.taskCheckOffset, length: Token.singleMarkerLength)
         let bodyStart = start + Token.taskMarkerLength
         let bodyRange = NSRange(location: bodyStart, length: end - bodyStart)
-        return .task(
+        return .task(TaskLine(
             indentRange: indentRange,
             markerRange: markerRange,
             checkboxRange: checkboxRange,
             checked: checked,
             bodyRange: bodyRange
-        )
+        ))
     }
 
     private static func parseBullet(_ units: [UInt16], indentRange: NSRange, start: Int, end: Int) -> LineKind? {
-        guard start + 2 <= end else { return nil }
+        guard start + Token.doubleMarkerLength <= end else { return nil }
         let unit = units[start]
         guard unit == CodeUnit.dash || unit == CodeUnit.asterisk || unit == CodeUnit.plus,
-              units[start + 1] == CodeUnit.space
+              units[start + Token.singleMarkerLength] == CodeUnit.space
         else { return nil }
-        return .bullet(indentRange: indentRange, markerRange: NSRange(location: start, length: 2))
+        return .bullet(indentRange: indentRange, markerRange: NSRange(location: start, length: Token.doubleMarkerLength))
     }
 
     private static func parseOrdered(_ units: [UInt16], indentRange: NSRange, start: Int, end: Int) -> LineKind? {
@@ -337,15 +398,15 @@ nonisolated enum MarkdownSyntax {
         while cursor < end, isASCIIDigit(units[cursor]) {
             cursor += 1
         }
-        guard cursor > start, cursor + 2 <= end,
+        guard cursor > start, cursor + Token.doubleMarkerLength <= end,
               units[cursor] == CodeUnit.dot,
-              units[cursor + 1] == CodeUnit.space
+              units[cursor + Token.singleMarkerLength] == CodeUnit.space
         else { return nil }
         let digits = String(decoding: units[start ..< cursor], as: UTF16.self)
         let number = Int(digits) ?? 1
         return .ordered(
             indentRange: indentRange,
-            markerRange: NSRange(location: start, length: (cursor + 2) - start),
+            markerRange: NSRange(location: start, length: (cursor + Token.doubleMarkerLength) - start),
             number: number
         )
     }
@@ -358,8 +419,8 @@ nonisolated enum MarkdownSyntax {
         case let .heading(_, markerRange), let .blockquote(markerRange):
             let start = NSMaxRange(markerRange)
             return NSRange(location: start, length: max(0, lineEnd - start))
-        case let .task(_, _, _, _, bodyRange):
-            return bodyRange
+        case let .task(task):
+            return task.bodyRange
         case let .bullet(_, markerRange), let .ordered(_, markerRange, _):
             let start = NSMaxRange(markerRange)
             return NSRange(location: start, length: max(0, lineEnd - start))
@@ -368,7 +429,7 @@ nonisolated enum MarkdownSyntax {
         }
     }
 
-    // MARK: - Inline Scanner
+    // MARK: - Linear Inline Scanner
 
     private struct ScanWindow {
         let start: Int
@@ -380,6 +441,19 @@ nonisolated enum MarkdownSyntax {
         let kind: InlineKind
         let width: Int
         let wordBoundary: Bool
+        let exhaustedBit: UInt8
+
+        static let boldAsterisk = DelimiterRule(unit: CodeUnit.asterisk, kind: .bold, width: Token.doubleMarkerLength, wordBoundary: false, exhaustedBit: 1 << 0)
+        static let italicAsterisk = DelimiterRule(unit: CodeUnit.asterisk, kind: .italic, width: Token.singleMarkerLength, wordBoundary: false, exhaustedBit: 1 << 1)
+        static let boldUnderscore = DelimiterRule(unit: CodeUnit.underscore, kind: .bold, width: Token.doubleMarkerLength, wordBoundary: true, exhaustedBit: 1 << 2)
+        static let italicUnderscore = DelimiterRule(unit: CodeUnit.underscore, kind: .italic, width: Token.singleMarkerLength, wordBoundary: true, exhaustedBit: 1 << 3)
+        static let strikethrough = DelimiterRule(unit: CodeUnit.tilde, kind: .strikethrough, width: Token.doubleMarkerLength, wordBoundary: false, exhaustedBit: 1 << 4)
+    }
+
+    /// Per-line exhaustion flags preventing repeated scans to end-of-line on unclosed syntax markers.
+    private struct InlineScanState {
+        var exhaustedDelimiters: UInt8 = 0
+        var noCloseParenRemaining = false
     }
 
     private static func scanInlineSpans(_ units: [UInt16], in range: NSRange) -> [InlineSpan] {
@@ -388,10 +462,11 @@ nonisolated enum MarkdownSyntax {
         guard start < end else { return [] }
 
         let window = ScanWindow(start: start, end: end)
+        var state = InlineScanState()
         var spans: [InlineSpan] = []
         var index = start
         while index < end {
-            if let span = scanSpanAt(units, index: index, window: window) {
+            if let span = scanSpanAt(units, index: index, window: window, state: &state) {
                 spans.append(span)
                 index = NSMaxRange(span.fullRange)
             } else {
@@ -401,38 +476,42 @@ nonisolated enum MarkdownSyntax {
         return spans
     }
 
-    private static func scanSpanAt(_ units: [UInt16], index: Int, window: ScanWindow) -> InlineSpan? {
-        let unit = units[index]
-        switch unit {
+    private static func scanSpanAt(
+        _ units: [UInt16],
+        index: Int,
+        window: ScanWindow,
+        state: inout InlineScanState
+    ) -> InlineSpan? {
+        switch units[index] {
         case CodeUnit.backtick:
-            return scanInlineCode(units, index: index, end: window.end)
+            scanInlineCode(units, index: index, end: window.end)
         case CodeUnit.openBracket:
-            return scanMarkdownLink(units, index: index, end: window.end)
+            scanMarkdownLink(units, index: index, end: window.end, state: &state)
         case CodeUnit.asterisk:
-            return scanDelimited(units, index: index, window: window, rule: DelimiterRule(unit: unit, kind: .bold, width: Token.doubleMarkerLength, wordBoundary: false))
-                ?? scanDelimited(units, index: index, window: window, rule: DelimiterRule(unit: unit, kind: .italic, width: Token.singleMarkerLength, wordBoundary: false))
+            scanDelimited(units, index: index, window: window, rule: .boldAsterisk, state: &state)
+                ?? scanDelimited(units, index: index, window: window, rule: .italicAsterisk, state: &state)
         case CodeUnit.underscore:
-            return scanDelimited(units, index: index, window: window, rule: DelimiterRule(unit: unit, kind: .bold, width: Token.doubleMarkerLength, wordBoundary: true))
-                ?? scanDelimited(units, index: index, window: window, rule: DelimiterRule(unit: unit, kind: .italic, width: Token.singleMarkerLength, wordBoundary: true))
+            scanDelimited(units, index: index, window: window, rule: .boldUnderscore, state: &state)
+                ?? scanDelimited(units, index: index, window: window, rule: .italicUnderscore, state: &state)
         case CodeUnit.tilde:
-            return scanDelimited(units, index: index, window: window, rule: DelimiterRule(unit: unit, kind: .strikethrough, width: Token.doubleMarkerLength, wordBoundary: false))
-        case CodeUnit.lowerH, CodeUnit.lowerH & ~CodeUnit.asciiCaseBit:
-            return scanBareURL(units, index: index, window: window)
+            scanDelimited(units, index: index, window: window, rule: .strikethrough, state: &state)
+        case CodeUnit.lowerH, CodeUnit.upperH:
+            scanBareURL(units, index: index, window: window)
         default:
-            return nil
+            nil
         }
     }
 
     private static func scanInlineCode(_ units: [UInt16], index: Int, end: Int) -> InlineSpan? {
-        var cursor = index + 1
+        var cursor = index + Token.singleMarkerLength
         while cursor < end, units[cursor] != CodeUnit.backtick {
             cursor += 1
         }
-        guard cursor < end, cursor > index + 1 else { return nil }
+        guard cursor < end, cursor > index + Token.singleMarkerLength else { return nil }
         return InlineSpan(
             kind: .inlineCode,
-            fullRange: NSRange(location: index, length: cursor - index + 1),
-            contentRange: NSRange(location: index + 1, length: cursor - index - 1),
+            fullRange: NSRange(location: index, length: cursor - index + Token.singleMarkerLength),
+            contentRange: NSRange(location: index + Token.singleMarkerLength, length: cursor - index - Token.singleMarkerLength),
             syntaxRanges: [
                 NSRange(location: index, length: Token.singleMarkerLength),
                 NSRange(location: cursor, length: Token.singleMarkerLength),
@@ -440,38 +519,50 @@ nonisolated enum MarkdownSyntax {
         )
     }
 
-    private static func scanMarkdownLink(_ units: [UInt16], index: Int, end: Int) -> InlineSpan? {
-        var labelEnd = index + 1
+    private static func scanMarkdownLink(
+        _ units: [UInt16],
+        index: Int,
+        end: Int,
+        state: inout InlineScanState
+    ) -> InlineSpan? {
+        guard !state.noCloseParenRemaining else { return nil }
+        var labelEnd = index + Token.singleMarkerLength
         while labelEnd < end, units[labelEnd] != CodeUnit.closeBracket {
             if units[labelEnd] == CodeUnit.openBracket {
                 return nil
             }
             labelEnd += 1
         }
-        guard labelEnd > index + 1,
-              labelEnd + 2 < end,
-              units[labelEnd + 1] == CodeUnit.openParen
+        guard labelEnd > index + Token.singleMarkerLength,
+              labelEnd + Token.doubleMarkerLength < end,
+              units[labelEnd + Token.singleMarkerLength] == CodeUnit.openParen
         else { return nil }
 
-        let urlStart = labelEnd + 2
-        guard let urlEnd = scanBalancedURL(units, from: urlStart, limit: end), urlEnd > urlStart else {
+        let urlStart = labelEnd + Token.doubleMarkerLength
+        guard let urlEnd = scanBalancedURL(units, from: urlStart, limit: end, state: &state), urlEnd > urlStart else {
             return nil
         }
         let rawURL = String(decoding: units[urlStart ..< urlEnd], as: UTF16.self)
         let safeURL = safeHTTPURL(from: rawURL)
-        let fullRange = NSRange(location: index, length: (urlEnd + 1) - index)
-        let contentRange = NSRange(location: index + 1, length: labelEnd - (index + 1))
+        let fullRange = NSRange(location: index, length: (urlEnd + Token.singleMarkerLength) - index)
+        let contentRange = NSRange(location: index + Token.singleMarkerLength, length: labelEnd - (index + Token.singleMarkerLength))
         // Keep unsafe link syntax visible so non-http(s) targets cannot be visually disguised.
         let syntaxRanges = safeURL == nil ? [] : [
             NSRange(location: index, length: Token.singleMarkerLength),
-            NSRange(location: labelEnd, length: (urlEnd + 1) - labelEnd),
+            NSRange(location: labelEnd, length: (urlEnd + Token.singleMarkerLength) - labelEnd),
         ]
         return InlineSpan(kind: .link(url: safeURL), fullRange: fullRange, contentRange: contentRange, syntaxRanges: syntaxRanges)
     }
 
-    private static func scanBalancedURL(_ units: [UInt16], from start: Int, limit: Int) -> Int? {
+    private static func scanBalancedURL(
+        _ units: [UInt16],
+        from start: Int,
+        limit: Int,
+        state: inout InlineScanState
+    ) -> Int? {
         var cursor = start
         var depth = 0
+        var sawCloseParen = false
         while cursor < limit {
             let unit = units[cursor]
             if isHorizontalSpace(unit) {
@@ -480,6 +571,7 @@ nonisolated enum MarkdownSyntax {
             if unit == CodeUnit.openParen {
                 depth += 1
             } else if unit == CodeUnit.closeParen {
+                sawCloseParen = true
                 if depth == 0 {
                     return cursor
                 }
@@ -487,29 +579,40 @@ nonisolated enum MarkdownSyntax {
             }
             cursor += 1
         }
+        if !sawCloseParen {
+            state.noCloseParenRemaining = true
+        }
         return nil
     }
 
-    private static func scanDelimited(_ units: [UInt16], index: Int, window: ScanWindow, rule: DelimiterRule) -> InlineSpan? {
+    private static func scanDelimited(
+        _ units: [UInt16],
+        index: Int,
+        window: ScanWindow,
+        rule: DelimiterRule,
+        state: inout InlineScanState
+    ) -> InlineSpan? {
+        guard (state.exhaustedDelimiters & rule.exhaustedBit) == 0 else { return nil }
         let width = rule.width
         guard hasDelimiterRun(units, at: index, width: width, unit: rule.unit, limit: window.end),
               index + width * 2 < window.end,
               !isHorizontalSpace(units[index + width])
         else { return nil }
-        if width == Token.singleMarkerLength, units[index + 1] == rule.unit {
+        if width == Token.singleMarkerLength, units[index + Token.singleMarkerLength] == rule.unit {
             return nil
         }
         if rule.wordBoundary, index > window.start, isWordUnit(units[index - 1]) {
             return nil
         }
 
-        var cursor = index + width
+        let openEnd = index + width
+        var cursor = openEnd
         while cursor + width <= window.end {
-            if isClosingDelimiter(units, at: cursor, openEnd: index + width, window: window, rule: rule) {
+            if isClosingDelimiter(units, at: cursor, openEnd: openEnd, window: window, rule: rule) {
                 return InlineSpan(
                     kind: rule.kind,
                     fullRange: NSRange(location: index, length: (cursor + width) - index),
-                    contentRange: NSRange(location: index + width, length: cursor - (index + width)),
+                    contentRange: NSRange(location: openEnd, length: cursor - openEnd),
                     syntaxRanges: [
                         NSRange(location: index, length: width),
                         NSRange(location: cursor, length: width),
@@ -518,6 +621,8 @@ nonisolated enum MarkdownSyntax {
             }
             cursor += 1
         }
+        // No valid closer exists anywhere in the suffix of this line, so later openers for the same rule cannot close either.
+        state.exhaustedDelimiters |= rule.exhaustedBit
         return nil
     }
 
@@ -534,7 +639,7 @@ nonisolated enum MarkdownSyntax {
               hasDelimiterRun(units, at: cursor, width: rule.width, unit: rule.unit, limit: window.end),
               !isHorizontalSpace(units[cursor - 1])
         else { return false }
-        if rule.width == Token.singleMarkerLength, cursor + 1 < window.end, units[cursor + 1] == rule.unit {
+        if rule.width == Token.singleMarkerLength, cursor + Token.singleMarkerLength < window.end, units[cursor + Token.singleMarkerLength] == rule.unit {
             return false
         }
         if rule.wordBoundary, cursor + rule.width < window.end, isWordUnit(units[cursor + rule.width]) {

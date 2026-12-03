@@ -110,15 +110,24 @@ extension DesignTokens.Palette {
     /// Palette colors are opaque: any transparency would let the host's backdrop leak into the references.
     private static let fixedAlpha: CGFloat = 1
 
-    /// A color that resolves to one of two fixed sRGB values by appearance, so snapshots stay stable and
-    /// the palette does not depend on the display profile.
-    static func dynamicColor(light: (CGFloat, CGFloat, CGFloat), dark: (CGFloat, CGFloat, CGFloat)) -> Color {
-        Color(nsColor: NSColor(name: nil) { appearance in
+    /// Dynamic appearance-aware sRGB `NSColor` so AppKit and SwiftUI surfaces stay display-profile independent.
+    static func dynamicNSColor(
+        light: (CGFloat, CGFloat, CGFloat),
+        dark: (CGFloat, CGFloat, CGFloat),
+        alpha: CGFloat = fixedAlpha
+    ) -> NSColor {
+        NSColor(name: nil) { appearance in
             let isDark = appearance.bestMatch(from: [.darkAqua, .aqua, .accessibilityHighContrastDarkAqua, .accessibilityHighContrastAqua])
                 .map { $0 == .darkAqua || $0 == .accessibilityHighContrastDarkAqua } ?? false
             let value = isDark ? dark : light
-            return NSColor(srgbRed: value.0, green: value.1, blue: value.2, alpha: fixedAlpha)
-        })
+            return NSColor(srgbRed: value.0, green: value.1, blue: value.2, alpha: alpha)
+        }
+    }
+
+    /// A color that resolves to one of two fixed sRGB values by appearance, so snapshots stay stable and
+    /// the palette does not depend on the display profile.
+    static func dynamicColor(light: (CGFloat, CGFloat, CGFloat), dark: (CGFloat, CGFloat, CGFloat)) -> Color {
+        Color(nsColor: dynamicNSColor(light: light, dark: dark))
     }
 }
 

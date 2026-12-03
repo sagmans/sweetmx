@@ -1,8 +1,9 @@
 // Visual, typography, copy, geometry, and accessibility tokens for Quick Scratchpad.
 //
 // Centralizes every dimension, color, font scale, and label used by `ScratchpadPanel`,
-// `ScratchpadView`, `ScratchpadTextView`, and `ScratchpadController` so the floating scratchpad
-// stays visually cohesive with SweetMX's macOS 26 Liquid Glass launcher and holds no inline literals.
+// `ScratchpadView`, `ScratchpadTextView`, `ScratchpadStyler`, and `ScratchpadController` so the
+// floating scratchpad stays visually cohesive with SweetMX's macOS 26 Liquid Glass launcher and
+// shares one source of truth with `DesignTokens`, `ScratchpadFrame`, and `ScratchpadStore`.
 
 import AppKit
 import SwiftUI
@@ -12,8 +13,14 @@ enum ScratchpadTokens {
     /// Geometry and spacing for the floating scratchpad panel and its chrome.
     enum Layout {
         static let defaultSize = CGSize(width: 440, height: 520)
-        static let minSize = CGSize(width: 320, height: 260)
-        static let maxSize = CGSize(width: 960, height: 960)
+        static let minSize = CGSize(
+            width: ScratchpadFrame.Limit.widthRange.lowerBound,
+            height: ScratchpadFrame.Limit.heightRange.lowerBound
+        )
+        static let maxSize = CGSize(
+            width: ScratchpadFrame.Limit.widthRange.upperBound,
+            height: ScratchpadFrame.Limit.heightRange.upperBound
+        )
         /// Default normalized screen-relative anchor placing the scratchpad in the calm right-upper third.
         static let defaultRelX: Double = 0.92
         static let defaultRelY: Double = 0.16
@@ -51,60 +58,56 @@ enum ScratchpadTokens {
         static let blockquoteBarOpacity: CGFloat = 0.55
         static let checkboxStrokeAlpha: CGFloat = 0.45
 
+        private static let inkLight = DesignTokens.Palette.appInkLightRGB
+        private static let inkDark = DesignTokens.Palette.appInkDarkRGB
+        private static let checkboxStrokeLight: (CGFloat, CGFloat, CGFloat) = (0.18, 0.16, 0.24)
+        private static let checkboxStrokeDark: (CGFloat, CGFloat, CGFloat) = (0.90, 0.88, 0.96)
+        private static let checkmarkLight: (CGFloat, CGFloat, CGFloat) = (1, 1, 1)
+        private static let checkmarkDark: (CGFloat, CGFloat, CGFloat) = (0.10, 0.08, 0.15)
+
         /// Accent color for checked checkboxes and clickable links in AppKit text rendering.
-        static let editorAccent = dynamicNSColor(
-            light: (0.30, 0.25, 0.47, 1),
-            dark: (0.78, 0.72, 0.98, 1)
-        )
+        static let editorAccent = DesignTokens.Palette.dynamicNSColor(light: inkLight, dark: inkDark)
 
         /// Subtle tinted fill behind inline code spans, resolving dynamically per appearance.
-        static let inlineCodeBackground = dynamicNSColor(
-            light: (0.30, 0.25, 0.47, inlineCodeBackgroundOpacity),
-            dark: (0.78, 0.72, 0.98, inlineCodeBackgroundOpacity)
+        static let inlineCodeBackground = DesignTokens.Palette.dynamicNSColor(
+            light: inkLight,
+            dark: inkDark,
+            alpha: inlineCodeBackgroundOpacity
         )
 
         /// Subtle tinted wash behind fenced code block regions.
-        static let codeBlockBackground = dynamicNSColor(
-            light: (0.30, 0.25, 0.47, codeBlockBackgroundOpacity),
-            dark: (0.78, 0.72, 0.98, codeBlockBackgroundOpacity)
+        static let codeBlockBackground = DesignTokens.Palette.dynamicNSColor(
+            light: inkLight,
+            dark: inkDark,
+            alpha: codeBlockBackgroundOpacity
         )
 
         /// Subtle outline around fenced code block cards.
-        static let codeBlockBorder = dynamicNSColor(
-            light: (0.30, 0.25, 0.47, codeBlockBorderOpacity),
-            dark: (0.78, 0.72, 0.98, codeBlockBorderOpacity)
+        static let codeBlockBorder = DesignTokens.Palette.dynamicNSColor(
+            light: inkLight,
+            dark: inkDark,
+            alpha: codeBlockBorderOpacity
         )
 
         /// Vertical bar accent beside blockquote lines.
-        static let blockquoteBar = dynamicNSColor(
-            light: (0.30, 0.25, 0.47, blockquoteBarOpacity),
-            dark: (0.78, 0.72, 0.98, blockquoteBarOpacity)
+        static let blockquoteBar = DesignTokens.Palette.dynamicNSColor(
+            light: inkLight,
+            dark: inkDark,
+            alpha: blockquoteBarOpacity
         )
 
         /// Unchecked checkbox outline color, resolving dynamically for light and dark surfaces.
-        static let checkboxStroke = dynamicNSColor(
-            light: (0.18, 0.16, 0.24, checkboxStrokeAlpha),
-            dark: (0.90, 0.88, 0.96, checkboxStrokeAlpha)
+        static let checkboxStroke = DesignTokens.Palette.dynamicNSColor(
+            light: checkboxStrokeLight,
+            dark: checkboxStrokeDark,
+            alpha: checkboxStrokeAlpha
         )
 
         /// Crisp checkmark glyph color contrasting strongly against `editorAccent` in light and dark modes.
-        static let checkboxCheckmark = dynamicNSColor(
-            light: (1, 1, 1, 1),
-            dark: (0.10, 0.08, 0.15, 1)
+        static let checkboxCheckmark = DesignTokens.Palette.dynamicNSColor(
+            light: checkmarkLight,
+            dark: checkmarkDark
         )
-
-        /// Dynamic appearance-aware sRGB `NSColor` so AppKit drawing never bakes the wrong system mode.
-        private static func dynamicNSColor(
-            light: (CGFloat, CGFloat, CGFloat, CGFloat),
-            dark: (CGFloat, CGFloat, CGFloat, CGFloat)
-        ) -> NSColor {
-            NSColor(name: nil) { appearance in
-                let isDark = appearance.bestMatch(from: [.darkAqua, .aqua, .accessibilityHighContrastDarkAqua, .accessibilityHighContrastAqua])
-                    .map { $0 == .darkAqua || $0 == .accessibilityHighContrastDarkAqua } ?? false
-                let rgba = isDark ? dark : light
-                return NSColor(srgbRed: rgba.0, green: rgba.1, blue: rgba.2, alpha: rgba.3)
-            }
-        }
     }
 
     /// SwiftUI text hierarchy for the header, banner, placeholder, and footer.
@@ -117,7 +120,7 @@ enum ScratchpadTokens {
         static let placeholder = Font.system(size: Editor.bodyFontSize, weight: .regular)
     }
 
-    /// AppKit font metrics, paragraph geometry, and vector checkbox sizing for `ScratchpadTextView`.
+    /// AppKit font metrics, paragraph geometry, and vector checkbox sizing for `ScratchpadStyler`.
     enum Editor {
         static let bodyFontSize: CGFloat = 13.5
         static let heading1FontSize: CGFloat = 19
@@ -154,6 +157,8 @@ enum ScratchpadTokens {
         static let checkboxHitPadding: CGFloat = 5
         static let checkboxOffsetX: CGFloat = 1
         static let checkboxOpticalShiftY: CGFloat = 0.5
+        static let halfFactor: CGFloat = 0.5
+        static let pairFactor: CGFloat = 2
         static let checkmarkStrokeWidth: CGFloat = 1.8
         static let checkmarkStartXFraction: CGFloat = 0.24
         static let checkmarkStartYFraction: CGFloat = 0.52
@@ -170,7 +175,7 @@ enum ScratchpadTokens {
         static let error = DesignTokens.Symbol.error
     }
 
-    /// User-facing strings, footer hints, and Undo action names for Quick Scratchpad.
+    /// User-facing strings, banner notices, footer hints, and Undo action names for Quick Scratchpad.
     enum Copy {
         static let title = "Scratchpad"
         static let placeholder = "Write a note or type - [ ] for a task…"
@@ -181,6 +186,9 @@ enum ScratchpadTokens {
         static let clearDone = "Clear Done"
         static let retry = "Retry"
         static let startFresh = "Start Fresh"
+        static let overLimitBanner = "Over \(ScratchpadStore.maxKiB) KiB limit — trim to save"
+        static let corruptBanner = "Scratchpad file contains invalid UTF-8 and is locked read-only."
+        static let refusedUnsafeBanner = "Scratchpad file failed security or \(ScratchpadStore.maxKiB) KiB size checks and is locked read-only."
         static let taskKeyCap = "⌘⏎"
         static let taskKeySpoken = "Command Return"
         static let actionTask = "Task"

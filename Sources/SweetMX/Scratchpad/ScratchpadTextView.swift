@@ -1,9 +1,9 @@
 // Native AppKit live-Markdown NSTextView with active-line syntax reveal and clickable checkboxes.
 //
 // Subclasses `ClipboardSourceTextView` so copies and cuts tag SweetMX as clipboard source,
-// styles Markdown headings/inline spans/code blocks/links via `MarkdownSyntax`, draws crisp Retina
-// vector checkboxes aligned to fixed-width hidden markers, enforces a strict `http`/`https` link
-// click allowlist, and preserves native macOS Undo (`⌘Z`) and IME composition.
+// restricts pasteboard export to plain UTF-8 text (never leaking hidden syntax as RTF), delegates
+// styling and cached vector drawing to `ScratchpadStyler`, applies minimal-range edits through one
+// undoable path, enforces strict `http`/`https` link validation, and preserves IME composition.
 
 import AppKit
 import SwiftUI
@@ -59,27 +59,14 @@ enum ScratchpadShortcut: Equatable {
 
 /// Live-Markdown AppKit editor hosting clickable checkboxes, active-line reveal, and safe links.
 final class ScratchpadTextView: ClipboardSourceTextView {
-    /// Cached geometry for one rendered task checkbox in view coordinates.
-    struct CheckboxTarget {
-        let lineIndex: Int
-        let boxRect: NSRect
-        let hitRect: NSRect
-        let checked: Bool
-    }
-
-    private static let allowedLinkSchemes: Set<String> = ["http", "https"]
-
-    /// Parsed line metadata synchronized with `string`, used for styling and checkbox hit-testing.
-    var parsedLines: [MarkdownSyntax.LineInfo] = []
-    /// Cached checkbox hit targets in view coordinates for mouse click and hover cursor updates.
-    var checkboxTargets: [CheckboxTarget] = []
-    /// Most recently styled active line index range so horizontal caret moves skip redundant work.
-    var lastActiveLines: ClosedRange<Int>?
-    var isApplyingStyles = false
+    private let styler = ScratchpadStyler()
     private var hoverTrackingArea: NSTrackingArea?
 
-    /// Injectable URL opener so automated dogfood harnesses can verify link gating without launching Safari.
-    var linkOpener: (URL) -> Void = { NSWorkspace.shared.open($0) }
+    /// Exports only plain UTF-8 Markdown on copy, cut, and drag so hidden `0.1pt` syntax markers
+    /// and clear task prefixes never leak as broken RTF into rich-text apps.
+    override var writablePasteboardTypes: [NSPasteboard.PasteboardType] {
+        [.string]
+    }
 
     /// Lets a single click toggle a checkbox even when the non-activating floating panel is not yet key.
     override func acceptsFirstMouse(for _: NSEvent?) -> Bool {
@@ -89,6 +76,14 @@ final class ScratchpadTextView: ClipboardSourceTextView {
     /// Forces plain-text paste so HTML/RTF styling from external apps never corrupts Markdown.
     override func paste(_ sender: Any?) {
         pasteAsPlainText(sender)
+    }
+
+    override func setFrameSize(_ newSize: NSSize) {
+        let widthChanged = newSize.width != frame.width
+        super.setFrameSize(newSize)
+        if widthChanged {
+            styler.invalidateGeometry()
+        }
     }
 
     override func updateTrackingAreas() {
@@ -108,7 +103,7 @@ final class ScratchpadTextView: ClipboardSourceTextView {
 
     override func mouseMoved(with event: NSEvent) {
         let point = convert(event.locationInWindow, from: nil)
-        if isEditable, checkboxTarget(at: point) != nil {
+        if isEditable, styler.checkboxTarget(in: self, at: point) != nil {
             NSCursor.pointingHand.set()
             return
         }
@@ -117,7 +112,7 @@ final class ScratchpadTextView: ClipboardSourceTextView {
 
     override func mouseDown(with event: NSEvent) {
         let point = convert(event.locationInWindow, from: nil)
-        if isEditable, let target = checkboxTarget(at: point) {
+        if isEditable, let target = styler.checkboxTarget(in: self, at: point) {
             toggleCheckbox(atLineIndex: target.lineIndex)
             return
         }
@@ -126,20 +121,15 @@ final class ScratchpadTextView: ClipboardSourceTextView {
 
     /// Strict fail-closed link opener: allows only `http` and `https` URLs with a non-empty host.
     override func clicked(onLink link: Any, at _: Int) {
-        let candidate: URL? = if let url = link as? URL {
-            url
+        let safeURL: URL? = if let url = link as? URL {
+            MarkdownSyntax.safeHTTPURL(url)
         } else if let raw = link as? String {
-            URL(string: raw)
+            MarkdownSyntax.safeHTTPURL(from: raw)
         } else {
             nil
         }
-        guard let url = candidate,
-              let scheme = url.scheme?.lowercased(),
-              Self.allowedLinkSchemes.contains(scheme),
-              let host = url.host,
-              !host.isEmpty
-        else { return }
-        linkOpener(url)
+        guard let safeURL else { return }
+        NSWorkspace.shared.open(safeURL)
     }
 
     /// Smart list continuation on Return; skipped while IME composition has marked text.
@@ -150,7 +140,7 @@ final class ScratchpadTextView: ClipboardSourceTextView {
             super.insertNewline(sender)
             return
         }
-        applyEditResult(edit, undoActionName: ScratchpadTokens.Copy.undoNewListItem)
+        applyTextEdit(edit, undoActionName: ScratchpadTokens.Copy.undoNewListItem)
     }
 
     /// Indents touched lines by two spaces; skipped while IME composition has marked text.
@@ -159,8 +149,9 @@ final class ScratchpadTextView: ClipboardSourceTextView {
             super.insertTab(sender)
             return
         }
-        let edit = MarkdownSyntax.indentLines(in: string, selection: selectedRange(), outdent: false)
-        applyEditResult(edit, undoActionName: ScratchpadTokens.Copy.undoIndent)
+        if let edit = MarkdownSyntax.indentLines(in: string, selection: selectedRange(), outdent: false) {
+            applyTextEdit(edit, undoActionName: ScratchpadTokens.Copy.undoIndent)
+        }
     }
 
     /// Outdents touched lines by up to two spaces; skipped while IME composition has marked text.
@@ -169,8 +160,9 @@ final class ScratchpadTextView: ClipboardSourceTextView {
             super.insertBacktab(sender)
             return
         }
-        let edit = MarkdownSyntax.indentLines(in: string, selection: selectedRange(), outdent: true)
-        applyEditResult(edit, undoActionName: ScratchpadTokens.Copy.undoOutdent)
+        if let edit = MarkdownSyntax.indentLines(in: string, selection: selectedRange(), outdent: true) {
+            applyTextEdit(edit, undoActionName: ScratchpadTokens.Copy.undoOutdent)
+        }
     }
 
     /// Executes a scratchpad Markdown formatting or checkbox shortcut on the current selection.
@@ -179,84 +171,95 @@ final class ScratchpadTextView: ClipboardSourceTextView {
         guard isEditable, !hasMarkedText() else { return false }
         if let marker = shortcut.inlineMarker {
             let edit = MarkdownSyntax.wrapInline(in: string, selection: selectedRange(), marker: marker)
-            applyEditResult(edit, undoActionName: ScratchpadTokens.Copy.undoFormat)
-            return true
+            return applyTextEdit(edit, undoActionName: ScratchpadTokens.Copy.undoFormat)
         }
         guard let edit = MarkdownSyntax.toggleCheckbox(in: string, atUTF16Location: selectedRange().location) else {
             return false
         }
-        applyEditResult(edit, undoActionName: ScratchpadTokens.Copy.undoToggleCheckbox)
-        return true
+        return applyTextEdit(edit, undoActionName: ScratchpadTokens.Copy.undoToggleCheckbox)
     }
 
     /// Inserts plain text from Clipboard History at the current selection as one undoable edit.
     @discardableResult
     func insertPastedText(_ text: String) -> Bool {
-        guard isEditable else { return false }
         let targetRange = selectedRange()
-        guard shouldChangeText(in: targetRange, replacementString: text) else { return false }
-        textStorage?.replaceCharacters(in: targetRange, with: text)
-        didChangeText()
-        let nextCaret = min((string as NSString).length, targetRange.location + text.utf16.count)
-        setSelectedRange(NSRange(location: nextCaret, length: 0))
-        undoManager?.setActionName(ScratchpadTokens.Copy.undoPasteClip)
-        return true
+        let nextCaret = targetRange.location + text.utf16.count
+        return applyTextEdit(
+            MarkdownSyntax.TextEdit(
+                range: targetRange,
+                replacement: text,
+                selection: NSRange(location: nextCaret, length: 0)
+            ),
+            undoActionName: ScratchpadTokens.Copy.undoPasteClip
+        )
     }
 
-    /// Replaces the full buffer through `NSTextView`'s undoable editing path (e.g., `Clear Done`).
-    func applyExternalReplacement(_ newText: String, selection: NSRange?, undoActionName: String?) {
-        guard isEditable else { return }
-        let fullRange = NSRange(location: 0, length: (string as NSString).length)
-        guard shouldChangeText(in: fullRange, replacementString: newText) else { return }
-        textStorage?.replaceCharacters(in: fullRange, with: newText)
-        didChangeText()
-        let maxLen = (string as NSString).length
-        let clampedSelection = if let selection {
-            NSRange(
-                location: min(max(0, selection.location), maxLen),
-                length: min(max(0, selection.length), maxLen - min(max(0, selection.location), maxLen))
-            )
-        } else {
-            NSRange(location: min(selectedRange().location, maxLen), length: 0)
+    /// Toggles the task checkbox at `lineIndex` via a minimal 1-code-unit undoable replacement.
+    @discardableResult
+    func toggleCheckbox(atLineIndex lineIndex: Int) -> Bool {
+        guard let edit = MarkdownSyntax.toggleTaskAtLine(in: string, lineIndex: lineIndex) else {
+            return false
         }
-        setSelectedRange(clampedSelection)
+        return applyTextEdit(edit, undoActionName: ScratchpadTokens.Copy.undoToggleCheckbox)
+    }
+
+    /// Applies any minimal-range edit through `NSTextView`'s single native undoable editing path.
+    @discardableResult
+    func applyTextEdit(_ edit: MarkdownSyntax.TextEdit, undoActionName: String?) -> Bool {
+        guard isEditable else { return false }
+        let currentLength = (string as NSString).length
+        let safeRange = edit.range.clamped(toUTF16Length: currentLength)
+        let preservedSelection = selectedRange()
+        if safeRange.length == 0, edit.replacement.isEmpty,
+           edit.selection == nil || edit.selection == preservedSelection
+        {
+            return false
+        }
+        guard shouldChangeText(in: safeRange, replacementString: edit.replacement) else { return false }
+        textStorage?.replaceCharacters(in: safeRange, with: edit.replacement)
+        didChangeText()
+
+        let finalSelection: NSRange = if let requested = edit.selection {
+            requested.clamped(toUTF16Length: (string as NSString).length)
+        } else {
+            safePreservedSelection(preservedSelection)
+        }
+        setSelectedRange(finalSelection)
+        scrollRangeToVisible(finalSelection)
         if let undoActionName {
             undoManager?.setActionName(undoActionName)
         }
+        return true
     }
 
-    /// Loads external document text (initial load, retry, `Start Fresh`, or fixture) without adding an undo step.
+    /// Loads external document text (initial load, retry, or `Start Fresh`) without adding an undo step.
     func loadDocumentText(_ newText: String, moveCaretToEnd: Bool) {
+        let previousSelection = selectedRange()
         undoManager?.disableUndoRegistration()
-        textStorage?.setAttributedString(NSAttributedString(string: newText, attributes: baseTypingAttributes()))
+        textStorage?.setAttributedString(NSAttributedString(string: newText, attributes: styler.baseTypingAttributes))
         undoManager?.enableUndoRegistration()
         undoManager?.removeAllActions()
         let length = (string as NSString).length
-        if moveCaretToEnd {
-            setSelectedRange(NSRange(location: length, length: 0))
+        let nextSelection: NSRange = if moveCaretToEnd {
+            NSRange(location: length, length: 0)
         } else {
-            let clamped = min(selectedRange().location, length)
-            setSelectedRange(NSRange(location: clamped, length: 0))
+            safePreservedSelection(NSRange(location: previousSelection.location, length: 0))
         }
-        restyleDocument(force: true)
+        setSelectedRange(nextSelection)
+        if moveCaretToEnd {
+            scrollRangeToVisible(nextSelection)
+        }
+        _ = styler.restyleAfterTextChange(in: self)
     }
 
-    /// Toggles the task checkbox at `lineIndex` via a minimal 1-character undoable replacement.
-    @discardableResult
-    func toggleCheckbox(atLineIndex lineIndex: Int) -> Bool {
-        guard isEditable,
-              let edit = MarkdownSyntax.toggleTaskAtLine(in: string, lineIndex: lineIndex)
-        else { return false }
-        let preservedSelection = selectedRange()
-        guard shouldChangeText(in: edit.range, replacementString: edit.replacement) else { return false }
-        textStorage?.replaceCharacters(in: edit.range, with: edit.replacement)
-        didChangeText()
-        let maxLen = (string as NSString).length
-        let safeLoc = min(preservedSelection.location, maxLen)
-        let safeLen = min(preservedSelection.length, maxLen - safeLoc)
-        setSelectedRange(NSRange(location: safeLoc, length: safeLen))
-        undoManager?.setActionName(ScratchpadTokens.Copy.undoToggleCheckbox)
-        return true
+    /// Parses and restyles once after text mutations, returning the updated task summary for the model.
+    func restyleAfterTextChange() -> MarkdownSyntax.TaskSummary {
+        styler.restyleAfterTextChange(in: self)
+    }
+
+    /// Updates active-line reveal on selection changes without re-parsing the document.
+    func restyleAfterSelectionChange() {
+        styler.restyleAfterSelectionChange(in: self)
     }
 
     // MARK: - AppKit Drawing Overrides
@@ -268,18 +271,32 @@ final class ScratchpadTextView: ClipboardSourceTextView {
 
     override func drawBackground(in rect: NSRect) {
         super.drawBackground(in: rect)
-        drawCodeBlockBackgrounds(in: rect)
-        drawBlockquoteBars(in: rect)
+        styler.drawBackground(in: self, dirtyRect: rect)
     }
 
     override func draw(_ dirtyRect: NSRect) {
         super.draw(dirtyRect)
-        rebuildCheckboxTargets()
-        drawCheckboxes(in: dirtyRect)
+        styler.drawOverlay(in: self, dirtyRect: dirtyRect)
     }
 
-    private func applyEditResult(_ edit: MarkdownSyntax.EditResult, undoActionName: String) {
-        applyExternalReplacement(edit.text, selection: edit.selection, undoActionName: undoActionName)
+    /// Clamps a carried-over selection onto the current buffer and snaps its boundaries off any
+    /// UTF-16 surrogate pair so emoji or composed characters can never be split.
+    private func safePreservedSelection(_ selection: NSRange) -> NSRange {
+        let nsText = string as NSString
+        let maxLen = nsText.length
+        let clamped = selection.clamped(toUTF16Length: maxLen)
+        guard maxLen > 0 else { return NSRange(location: 0, length: 0) }
+        let snappedStart = clamped.location < maxLen
+            ? nsText.rangeOfComposedCharacterSequence(at: clamped.location).location
+            : maxLen
+        guard clamped.length > 0 else {
+            return NSRange(location: snappedStart, length: 0)
+        }
+        let rawEnd = NSMaxRange(clamped)
+        let snappedEnd = rawEnd < maxLen
+            ? nsText.rangeOfComposedCharacterSequence(at: rawEnd).location
+            : maxLen
+        return NSRange(location: snappedStart, length: max(0, snappedEnd - snappedStart))
     }
 }
 
@@ -355,9 +372,10 @@ struct ScratchpadEditorView: NSViewRepresentable {
         func attach(_ view: ScratchpadTextView) {
             textView = view
             model.onApplyClearDone = { [weak view] updatedText in
-                view?.applyExternalReplacement(
-                    updatedText,
-                    selection: nil,
+                guard let view else { return }
+                let fullRange = NSRange(location: 0, length: (view.string as NSString).length)
+                view.applyTextEdit(
+                    MarkdownSyntax.TextEdit(range: fullRange, replacement: updatedText, selection: nil),
                     undoActionName: ScratchpadTokens.Copy.undoClearDone
                 )
             }
@@ -385,13 +403,13 @@ struct ScratchpadEditorView: NSViewRepresentable {
 
         func textDidChange(_ notification: Notification) {
             guard !isSyncingFromModel, let view = notification.object as? ScratchpadTextView else { return }
-            view.restyleDocument(force: true)
-            model.userDidEditText(view.string)
+            let summary = view.restyleAfterTextChange()
+            model.userDidEditText(view.string, taskSummary: summary)
         }
 
         func textViewDidChangeSelection(_ notification: Notification) {
             guard !isSyncingFromModel, let view = notification.object as? ScratchpadTextView else { return }
-            view.restyleDocument(force: false)
+            view.restyleAfterSelectionChange()
         }
     }
 }

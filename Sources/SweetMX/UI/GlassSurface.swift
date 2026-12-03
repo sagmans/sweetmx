@@ -49,6 +49,70 @@ private struct LauncherButtonStyle: ViewModifier {
     }
 }
 
+/// Shared open/close spring-scale and opacity state machine for floating SweetMX panels.
+///
+/// Keeps a cancellable open animation task so rapid show-then-hide toggles can never settle back
+/// into the visible phase, and renders immediately in snapshot mode.
+private struct PanelPresentationModifier: ViewModifier {
+    let isPresented: Bool
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.launcherSnapshotMode) private var snapshotMode
+    @State private var phase = Phase.leaving
+    @State private var openTask: Task<Void, Never>?
+
+    private enum Phase {
+        case entering
+        case shown
+        case leaving
+    }
+
+    private var displayedPhase: Phase {
+        snapshotMode ? .shown : phase
+    }
+
+    private var scale: CGFloat {
+        guard !reduceMotion else { return 1 }
+        return switch displayedPhase {
+        case .entering: DesignTokens.Motion.openScale
+        case .shown: 1
+        case .leaving: DesignTokens.Motion.closeScale
+        }
+    }
+
+    func body(content: Content) -> some View {
+        content
+            .scaleEffect(scale, anchor: .top)
+            .opacity(displayedPhase == .shown ? 1 : 0)
+            .onChange(of: isPresented, initial: true) { _, presented in
+                present(presented)
+            }
+            .onDisappear {
+                openTask?.cancel()
+                openTask = nil
+            }
+    }
+
+    private func present(_ presented: Bool) {
+        openTask?.cancel()
+        openTask = nil
+        if presented {
+            phase = .entering
+            openTask = Task { @MainActor in
+                guard !Task.isCancelled else { return }
+                withAnimation(DesignTokens.motion(DesignTokens.Motion.open, reduceMotion: reduceMotion)) {
+                    phase = .shown
+                }
+                openTask = nil
+            }
+        } else {
+            withAnimation(DesignTokens.motion(DesignTokens.Motion.close, reduceMotion: reduceMotion)) {
+                phase = .leaving
+            }
+        }
+    }
+}
+
 extension View {
     /// Glass in `shape`, swapped for `snapshotFill` when the environment asks for stable snapshots.
     func launcherGlass(
@@ -62,5 +126,10 @@ extension View {
     /// The launcher's button style; see `LauncherButtonStyle`.
     func launcherButtonStyle(prominent: Bool = false) -> some View {
         modifier(LauncherButtonStyle(prominent: prominent))
+    }
+
+    /// Applies SweetMX's shared reduce-motion-aware panel open/close scale and opacity transitions.
+    func panelPresentation(isPresented: Bool) -> some View {
+        modifier(PanelPresentationModifier(isPresented: isPresented))
     }
 }

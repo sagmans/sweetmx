@@ -7,17 +7,7 @@ struct LauncherView: View {
 
     @Namespace private var glassSpace
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.launcherSnapshotMode) private var snapshotMode
     @Environment(\.colorSchemeContrast) private var colorContrast
-    @State private var phase = Phase.leaving
-
-    /// Where the panel is in its open/close motion. Kept separate from `isPresented` so opening can start
-    /// from the small, transparent state even though the panel is reused and was last left closed.
-    private enum Phase {
-        case entering
-        case shown
-        case leaving
-    }
 
     private var tint: Color {
         model.mode == .clipboard ? DesignTokens.Palette.clipTint : DesignTokens.Palette.appTint
@@ -73,44 +63,7 @@ struct LauncherView: View {
             }
         }
         .frame(width: size.width, height: size.height, alignment: .top)
-        .scaleEffect(scale, anchor: .top)
-        .opacity(displayedPhase == .shown ? 1 : 0)
+        .panelPresentation(isPresented: model.isPresented)
         .animation(DesignTokens.motion(DesignTokens.Motion.open, reduceMotion: reduceMotion), value: model.mode)
-        .onChange(of: model.isPresented, initial: true) { _, presented in
-            present(presented)
-        }
-    }
-
-    /// Snapshots render the finished state at once; waiting for the open motion would need a run loop
-    /// spin that a headless render does not have, and would capture a half-faded frame.
-    private var displayedPhase: Phase {
-        snapshotMode ? .shown : phase
-    }
-
-    /// Reduce Motion drops the scale entirely, leaving only the fade.
-    private var scale: CGFloat {
-        guard !reduceMotion else { return 1 }
-        return switch displayedPhase {
-        case .entering: DesignTokens.Motion.openScale
-        case .shown: 1
-        case .leaving: DesignTokens.Motion.closeScale
-        }
-    }
-
-    /// Opening snaps to the start state first, then springs to the end; closing is a short ease-out so
-    /// dismissal never feels like a wait.
-    private func present(_ presented: Bool) {
-        if presented {
-            phase = .entering
-            Task { @MainActor in
-                withAnimation(DesignTokens.motion(DesignTokens.Motion.open, reduceMotion: reduceMotion)) {
-                    phase = .shown
-                }
-            }
-        } else {
-            withAnimation(DesignTokens.motion(DesignTokens.Motion.close, reduceMotion: reduceMotion)) {
-                phase = .leaving
-            }
-        }
     }
 }

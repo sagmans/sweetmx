@@ -1,50 +1,72 @@
 // Pure UTF-16 Markdown editing transforms and task-summary helpers for Quick Scratchpad.
 //
-// Extends `MarkdownSyntax` with checkbox toggling, smart list continuation, multi-line
-// indentation, inline wrapper toggling, and indentation-safe completed-task clearing. Separated
-// from the parser so editing transforms stay modular while sharing UTF-16 token constants.
+// Extends `MarkdownSyntax` with minimal-range `TextEdit` patches (checkbox toggling, smart list
+// continuation, surrogate-safe multi-line indentation, inline wrapper toggling) and
+// indentation-safe completed-task clearing. Block-only transforms skip inline/URL parsing so
+// typing and shortcuts stay fast even near the 512 KiB limit.
 
 import Foundation
+
+extension NSRange {
+    /// Clamps a UTF-16 range cleanly into `0 ... length` so `NSTextStorage` and buffer slices never trap.
+    nonisolated func clamped(toUTF16Length length: Int) -> NSRange {
+        let safeLength = max(0, length)
+        let start = min(max(0, location), safeLength)
+        let clampedLen = min(max(0, self.length), safeLength - start)
+        return NSRange(location: start, length: clampedLen)
+    }
+}
 
 extension MarkdownSyntax {
     // MARK: - Public Editing Transforms
 
-    /// Produces a minimal 1-code-unit replacement toggling a task checkbox at `lineIndex`.
-    static func toggleTaskAtLine(in text: String, lineIndex: Int) -> (range: NSRange, replacement: String)? {
-        let lines = parse(text)
+    /// Produces a minimal 1-code-unit patch toggling a task checkbox at `lineIndex`.
+    static func toggleTaskAtLine(in text: String, lineIndex: Int) -> TextEdit? {
+        let units = Array(text.utf16)
+        let lines = parse(units: units, includeInline: false)
         guard lines.indices.contains(lineIndex),
-              case let .task(_, _, checkboxRange, checked, _) = lines[lineIndex].kind
+              case let .task(task) = lines[lineIndex].kind
         else { return nil }
-        return (range: checkboxRange, replacement: checked ? Token.uncheckedMark : Token.checkedMark)
+        return TextEdit(
+            range: task.checkboxRange,
+            replacement: task.checked ? Token.uncheckedMark : Token.checkedMark,
+            selection: nil
+        )
     }
 
     /// Toggles a task checkbox on the caret's line, or converts a bullet/paragraph line into a task.
-    static func toggleCheckbox(in text: String, atUTF16Location location: Int) -> EditResult? {
+    static func toggleCheckbox(in text: String, atUTF16Location location: Int) -> TextEdit? {
         let units = Array(text.utf16)
         let clamped = min(max(0, location), units.count)
-        let lines = parse(text)
-        let index = lineIndex(in: lines, forUTF16Location: clamped)
-        let line = lines[index]
+        let lines = parse(units: units, includeInline: false)
+        let line = lines[lineIndex(in: lines, forUTF16Location: clamped)]
 
         switch line.kind {
-        case let .task(_, _, checkboxRange, checked, _):
-            let mark = checked ? Token.uncheckedMark : Token.checkedMark
-            let updated = replacingUTF16(units, range: checkboxRange, with: mark)
-            return EditResult(text: updated, selection: NSRange(location: clamped, length: 0))
+        case let .task(task):
+            return TextEdit(
+                range: task.checkboxRange,
+                replacement: task.checked ? Token.uncheckedMark : Token.checkedMark,
+                selection: NSRange(location: clamped, length: 0)
+            )
 
         case let .bullet(indentRange, markerRange):
-            let updated = replacingUTF16(units, range: markerRange, with: Token.uncheckedPrefix)
             let markerEnd = NSMaxRange(markerRange)
             let newMarkerEnd = NSMaxRange(indentRange) + Token.taskMarkerLength
             let nextLocation = clamped >= markerEnd ? clamped + (Token.taskMarkerLength - markerRange.length) : newMarkerEnd
-            return EditResult(text: updated, selection: NSRange(location: nextLocation, length: 0))
+            return TextEdit(
+                range: markerRange,
+                replacement: Token.uncheckedPrefix,
+                selection: NSRange(location: nextLocation, length: 0)
+            )
 
         case .paragraph:
             let indentEnd = skipIndentation(units, from: line.range.location, limit: NSMaxRange(line.range))
-            let insertRange = NSRange(location: indentEnd, length: 0)
-            let updated = replacingUTF16(units, range: insertRange, with: Token.uncheckedPrefix)
             let nextLocation = clamped >= indentEnd ? clamped + Token.taskMarkerLength : indentEnd + Token.taskMarkerLength
-            return EditResult(text: updated, selection: NSRange(location: nextLocation, length: 0))
+            return TextEdit(
+                range: NSRange(location: indentEnd, length: 0),
+                replacement: Token.uncheckedPrefix,
+                selection: NSRange(location: nextLocation, length: 0)
+            )
 
         case .heading, .ordered, .blockquote, .codeFence, .codeBlockLine:
             return nil
@@ -52,11 +74,11 @@ extension MarkdownSyntax {
     }
 
     /// Continues a task, bullet, or ordered list on Return, or clears an empty list prefix cleanly.
-    static func continueListOnReturn(in text: String, selection: NSRange) -> EditResult? {
+    static func continueListOnReturn(in text: String, selection: NSRange) -> TextEdit? {
         guard selection.length == 0 else { return nil }
         let units = Array(text.utf16)
         let caret = min(max(0, selection.location), units.count)
-        let lines = parse(text)
+        let lines = parse(units: units, includeInline: false)
         let line = lines[lineIndex(in: lines, forUTF16Location: caret)]
         let lineEnd = NSMaxRange(line.range)
 
@@ -65,32 +87,43 @@ extension MarkdownSyntax {
         else { return nil }
 
         if continuation.isEmptyBody, caret == lineEnd {
-            let updated = replacingUTF16(units, range: line.range, with: "")
-            return EditResult(text: updated, selection: NSRange(location: line.range.location, length: 0))
+            return TextEdit(
+                range: line.range,
+                replacement: "",
+                selection: NSRange(location: line.range.location, length: 0)
+            )
         }
 
         let insertion = Token.newlineString + continuation.nextPrefix
-        let updated = replacingUTF16(units, range: NSRange(location: caret, length: 0), with: insertion)
-        return EditResult(text: updated, selection: NSRange(location: caret + insertion.utf16.count, length: 0))
+        return TextEdit(
+            range: NSRange(location: caret, length: 0),
+            replacement: insertion,
+            selection: NSRange(location: caret + insertion.utf16.count, length: 0)
+        )
     }
 
-    /// Indents or outdents every line touched by `selection` by two spaces while keeping selection intact.
-    static func indentLines(in text: String, selection: NSRange, outdent: Bool) -> EditResult {
+    /// Indents or outdents every line touched by `selection` by two spaces as one minimal range patch.
+    ///
+    /// Returns `nil` when outdenting removes zero whitespace so callers never record no-op Undo steps.
+    static func indentLines(in text: String, selection: NSRange, outdent: Bool) -> TextEdit? {
         let units = Array(text.utf16)
-        let clamped = clampSelection(selection, length: units.count)
-        let lines = parse(text)
-        let rangeIndices = affectedLineIndices(in: lines, selection: clamped)
+        let clamped = selection.clamped(toUTF16Length: units.count)
+        let rawLines = splitLines(units)
+        let rangeIndices = rawLineRange(in: rawLines, forUTF16Selection: clamped)
 
+        let spanStart = rawLines[rangeIndices.lowerBound].range.location
+        let spanEnd = NSMaxRange(rawLines[rangeIndices.upperBound].range)
         var output: [UInt16] = []
-        output.reserveCapacity(units.count + rangeIndices.count * Token.indentWidth)
+        output.reserveCapacity((spanEnd - spanStart) + rangeIndices.count * Token.indentWidth)
         let indentUnits = Array(Token.indentUnit.utf16)
-        var cursor = 0
+        var cursor = spanStart
         var firstLineDelta = 0
+        var lastLineDelta = 0
         var totalDelta = 0
 
         for index in rangeIndices {
-            let lineStart = lines[index].range.location
-            let lineEnd = NSMaxRange(lines[index].range)
+            let lineStart = rawLines[index].range.location
+            let lineEnd = NSMaxRange(rawLines[index].range)
             if lineStart > cursor {
                 output.append(contentsOf: units[cursor ..< lineStart])
             }
@@ -107,37 +140,50 @@ extension MarkdownSyntax {
             if index == rangeIndices.lowerBound {
                 firstLineDelta = delta
             }
+            lastLineDelta = delta
             totalDelta += delta
         }
-        if cursor < units.count {
-            output.append(contentsOf: units[cursor ..< units.count])
+        guard totalDelta != 0 else { return nil }
+        if cursor < spanEnd {
+            output.append(contentsOf: units[cursor ..< spanEnd])
         }
 
-        let firstLineStart = lines[rangeIndices.lowerBound].range.location
+        // Clamp start and end against their own post-edit line starts so outdenting never overshoots into a surrogate pair.
+        let firstLineStart = rawLines[rangeIndices.lowerBound].range.location
         let newStart = max(firstLineStart, clamped.location + firstLineDelta)
-        let newLength = clamped.length == 0 ? 0 : max(0, clamped.length + totalDelta - firstLineDelta)
-        let maxEnd = output.count
-        let safeStart = min(newStart, maxEnd)
-        let safeLength = min(newLength, maxEnd - safeStart)
-        return EditResult(
-            text: String(decoding: output, as: UTF16.self),
-            selection: NSRange(location: safeStart, length: safeLength)
+        let newLength: Int
+        if clamped.length == 0 {
+            newLength = 0
+        } else {
+            let lastLineNewStart = rawLines[rangeIndices.upperBound].range.location + (totalDelta - lastLineDelta)
+            let newEnd = max(lastLineNewStart, NSMaxRange(clamped) + totalDelta)
+            newLength = max(0, newEnd - newStart)
+        }
+        let maxEnd = units.count + totalDelta
+        let finalSelection = NSRange(location: newStart, length: newLength).clamped(toUTF16Length: maxEnd)
+        return TextEdit(
+            range: NSRange(location: spanStart, length: spanEnd - spanStart),
+            replacement: String(decoding: output, as: UTF16.self),
+            selection: finalSelection
         )
     }
 
-    /// Toggles an inline syntax wrapper (`**`, `*`, `` ` ``, `~~`) around `selection`.
-    static func wrapInline(in text: String, selection: NSRange, marker: String) -> EditResult {
+    /// Toggles an inline syntax wrapper (`**`, `*`, `` ` ``, `~~`) around `selection` as one minimal patch.
+    static func wrapInline(in text: String, selection: NSRange, marker: String) -> TextEdit {
         let units = Array(text.utf16)
         let markerUnits = Array(marker.utf16)
         let markerLen = markerUnits.count
-        let clamped = clampSelection(selection, length: units.count)
+        let clamped = selection.clamped(toUTF16Length: units.count)
         guard markerLen > 0 else {
-            return EditResult(text: text, selection: clamped)
+            return TextEdit(range: NSRange(location: clamped.location, length: 0), replacement: "", selection: clamped)
         }
 
         if clamped.length == 0 {
-            let updated = replacingUTF16(units, range: clamped, with: marker + marker)
-            return EditResult(text: updated, selection: NSRange(location: clamped.location + markerLen, length: 0))
+            return TextEdit(
+                range: clamped,
+                replacement: marker + marker,
+                selection: NSRange(location: clamped.location + markerLen, length: 0)
+            )
         }
 
         let selStart = clamped.location
@@ -149,8 +195,11 @@ extension MarkdownSyntax {
         {
             let outerRange = NSRange(location: selStart - markerLen, length: clamped.length + markerLen * 2)
             let inner = String(decoding: units[selStart ..< selEnd], as: UTF16.self)
-            let updated = replacingUTF16(units, range: outerRange, with: inner)
-            return EditResult(text: updated, selection: NSRange(location: selStart - markerLen, length: clamped.length))
+            return TextEdit(
+                range: outerRange,
+                replacement: inner,
+                selection: NSRange(location: selStart - markerLen, length: clamped.length)
+            )
         }
 
         if clamped.length >= markerLen * 2,
@@ -160,28 +209,32 @@ extension MarkdownSyntax {
             let innerStart = selStart + markerLen
             let innerEnd = selEnd - markerLen
             let inner = String(decoding: units[innerStart ..< innerEnd], as: UTF16.self)
-            let updated = replacingUTF16(units, range: clamped, with: inner)
-            return EditResult(text: updated, selection: NSRange(location: selStart, length: innerEnd - innerStart))
+            return TextEdit(
+                range: clamped,
+                replacement: inner,
+                selection: NSRange(location: selStart, length: innerEnd - innerStart)
+            )
         }
 
         let inner = String(decoding: units[selStart ..< selEnd], as: UTF16.self)
-        let updated = replacingUTF16(units, range: clamped, with: marker + inner + marker)
-        return EditResult(text: updated, selection: NSRange(location: selStart + markerLen, length: clamped.length))
+        return TextEdit(
+            range: clamped,
+            replacement: marker + inner + marker,
+            selection: NSRange(location: selStart + markerLen, length: clamped.length)
+        )
     }
 
-    /// Counts completed, total, and safely clearable completed tasks across the document.
-    static func taskSummary(in text: String) -> TaskSummary {
-        let units = Array(text.utf16)
-        let lines = parse(text)
+    /// Counts completed, total, and safely clearable completed tasks across pre-parsed lines.
+    static func taskSummary(units: [UInt16], lines: [LineInfo]) -> TaskSummary {
         let removable = removableLineSet(units: units, lines: lines)
         var completed = 0
         var total = 0
         var clearable = 0
 
         for (index, line) in lines.enumerated() {
-            guard case let .task(_, _, _, checked, _) = line.kind else { continue }
+            guard case let .task(task) = line.kind else { continue }
             total += 1
-            if checked {
+            if task.checked {
                 completed += 1
                 if removable.contains(index) {
                     clearable += 1
@@ -191,17 +244,24 @@ extension MarkdownSyntax {
         return TaskSummary(completed: completed, total: total, clearable: clearable)
     }
 
+    /// Counts completed, total, and safely clearable completed tasks across `text`.
+    static func taskSummary(in text: String) -> TaskSummary {
+        let units = Array(text.utf16)
+        let lines = parse(units: units, includeInline: false)
+        return taskSummary(units: units, lines: lines)
+    }
+
     /// Deletes clearable completed `- [x]` tasks (and their cleared indented subtrees) while
     /// preserving any checked parent that still owns an unchecked indented `- [ ]` subtask.
     static func clearCompletedTasks(in text: String) -> (text: String, removedCount: Int) {
         let units = Array(text.utf16)
-        let lines = parse(text)
+        let lines = parse(units: units, includeInline: false)
         let removable = removableLineSet(units: units, lines: lines)
         guard !removable.isEmpty else { return (text, 0) }
 
         var removedTasks = 0
         for index in removable {
-            if case .task(_, _, _, true, _) = lines[index].kind {
+            if case let .task(task) = lines[index].kind, task.checked {
                 removedTasks += 1
             }
         }
@@ -222,11 +282,11 @@ extension MarkdownSyntax {
 
     private static func listContinuation(for kind: LineKind, units: [UInt16], lineEnd: Int) -> ListContinuation? {
         switch kind {
-        case let .task(indentRange, markerRange, _, _, bodyRange):
-            let indent = sliceString(units, range: indentRange)
+        case let .task(task):
+            let indent = sliceString(units, range: task.indentRange)
             return ListContinuation(
-                markerEnd: NSMaxRange(markerRange),
-                isEmptyBody: isBlank(units, range: bodyRange),
+                markerEnd: NSMaxRange(task.markerRange),
+                isEmptyBody: isBlank(units, range: task.bodyRange),
                 nextPrefix: indent + Token.uncheckedPrefix
             )
         case let .bullet(indentRange, markerRange):
@@ -245,7 +305,7 @@ extension MarkdownSyntax {
             return ListContinuation(
                 markerEnd: NSMaxRange(markerRange),
                 isEmptyBody: isBlank(units, range: bodyRange),
-                nextPrefix: "\(indent)\(nextNumber). "
+                nextPrefix: "\(indent)\(nextNumber)\(Token.orderedSeparator)"
             )
         case .paragraph, .heading, .blockquote, .codeFence, .codeBlockLine:
             return nil
@@ -259,12 +319,13 @@ extension MarkdownSyntax {
 
         for (index, line) in lines.enumerated() {
             guard !removable.contains(index),
-                  case .task(_, _, _, true, _) = line.kind
+                  case let .task(task) = line.kind,
+                  task.checked
             else { continue }
 
             let subtreeEnd = subtreeEndIndex(after: index, baseIndent: indents[index], indents: indents, blanks: blanks)
             let hasUncheckedChild = ((index + 1) ..< subtreeEnd).contains { child in
-                if case .task(_, _, _, false, _) = lines[child].kind {
+                if case let .task(childTask) = lines[child].kind, !childTask.checked {
                     return true
                 }
                 return false
@@ -332,8 +393,7 @@ extension MarkdownSyntax {
         output.reserveCapacity(units.count)
         let newlineUnit = CodeUnit.newline
         for (position, lineIndex) in keptIndices.enumerated() {
-            let line = lines[lineIndex]
-            let range = line.range
+            let range = lines[lineIndex].range
             output.append(contentsOf: units[range.location ..< NSMaxRange(range)])
             if position + 1 < keptIndices.count {
                 output.append(newlineUnit)
@@ -344,12 +404,12 @@ extension MarkdownSyntax {
 
     // MARK: - Editing UTF-16 Utilities
 
-    private static func affectedLineIndices(in lines: [LineInfo], selection: NSRange) -> ClosedRange<Int> {
-        let startLine = lineIndex(in: lines, forUTF16Location: selection.location)
-        guard selection.length > 0 else { return startLine ... startLine }
-        let rawEnd = NSMaxRange(selection)
-        let endLine = lineIndex(in: lines, forUTF16Location: max(selection.location, rawEnd - 1))
-        return startLine ... max(startLine, endLine)
+    private static func rawLineRange(in lines: [RawLine], forUTF16Selection selection: NSRange) -> ClosedRange<Int> {
+        let start = firstLineIndex(count: lines.count, location: selection.location) { NSMaxRange(lines[$0].range) }
+        guard selection.length > 0 else { return start ... start }
+        let endLocation = max(selection.location, NSMaxRange(selection) - 1)
+        let end = firstLineIndex(count: lines.count, location: endLocation) { NSMaxRange(lines[$0].range) }
+        return start ... max(start, end)
     }
 
     private static func outdentWidth(_ units: [UInt16], lineStart: Int, lineEnd: Int) -> Int {
@@ -362,23 +422,6 @@ extension MarkdownSyntax {
             spaces += 1
         }
         return spaces
-    }
-
-    private static func clampSelection(_ selection: NSRange, length: Int) -> NSRange {
-        let start = min(max(0, selection.location), length)
-        let clampedLen = min(max(0, selection.length), length - start)
-        return NSRange(location: start, length: clampedLen)
-    }
-
-    private static func replacingUTF16(_ units: [UInt16], range: NSRange, with replacement: String) -> String {
-        let clamped = clampSelection(range, length: units.count)
-        var output: [UInt16] = []
-        let replacementUnits = Array(replacement.utf16)
-        output.reserveCapacity(units.count - clamped.length + replacementUnits.count)
-        output.append(contentsOf: units[0 ..< clamped.location])
-        output.append(contentsOf: replacementUnits)
-        output.append(contentsOf: units[NSMaxRange(clamped) ..< units.count])
-        return String(decoding: output, as: UTF16.self)
     }
 
     private static func visualIndent(_ units: [UInt16], range: NSRange) -> Int {

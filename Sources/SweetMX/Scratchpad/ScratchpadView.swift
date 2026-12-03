@@ -12,16 +12,7 @@ struct ScratchpadView: View {
     @Bindable var model: ScratchpadModel
     let onAttachTextView: (ScratchpadTextView) -> Void
 
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.launcherSnapshotMode) private var snapshotMode
     @Environment(\.colorSchemeContrast) private var colorContrast
-    @State private var phase = Phase.leaving
-
-    private enum Phase {
-        case entering
-        case shown
-        case leaving
-    }
 
     private var hairlineOpacity: Double {
         DesignTokens.contrast(
@@ -29,19 +20,6 @@ struct ScratchpadView: View {
             increased: DesignTokens.Palette.increasedAccentHairlineOpacity,
             contrast: colorContrast
         )
-    }
-
-    private var displayedPhase: Phase {
-        snapshotMode ? .shown : phase
-    }
-
-    private var scale: CGFloat {
-        guard !reduceMotion else { return 1 }
-        return switch displayedPhase {
-        case .entering: DesignTokens.Motion.openScale
-        case .shown: 1
-        case .leaving: DesignTokens.Motion.closeScale
-        }
     }
 
     var body: some View {
@@ -70,11 +48,7 @@ struct ScratchpadView: View {
                 .allowsHitTesting(false)
         }
         .clipShape(RoundedRectangle(cornerRadius: ScratchpadTokens.Layout.cornerRadius))
-        .scaleEffect(scale, anchor: .top)
-        .opacity(displayedPhase == .shown ? 1 : 0)
-        .onChange(of: model.isPresented, initial: true) { _, presented in
-            present(presented)
-        }
+        .panelPresentation(isPresented: model.isPresented)
     }
 
     // MARK: - Subviews
@@ -166,7 +140,7 @@ struct ScratchpadView: View {
     private var editorSurface: some View {
         ZStack(alignment: .topLeading) {
             ScratchpadEditorView(model: model, onAttachTextView: onAttachTextView)
-            if model.text.isEmpty, model.isEditable {
+            if model.isEmpty, model.isEditable {
                 Text(ScratchpadTokens.Copy.placeholder)
                     .font(ScratchpadTokens.Typography.placeholder)
                     .foregroundStyle(.tertiary)
@@ -206,21 +180,6 @@ struct ScratchpadView: View {
         .font(DesignTokens.Typography.footer)
         .padding(.horizontal, ScratchpadTokens.Layout.horizontalPadding)
         .frame(height: ScratchpadTokens.Layout.footerHeight)
-    }
-
-    private func present(_ presented: Bool) {
-        if presented {
-            phase = .entering
-            Task { @MainActor in
-                withAnimation(DesignTokens.motion(DesignTokens.Motion.open, reduceMotion: reduceMotion)) {
-                    phase = .shown
-                }
-            }
-        } else {
-            withAnimation(DesignTokens.motion(DesignTokens.Motion.close, reduceMotion: reduceMotion)) {
-                phase = .leaving
-            }
-        }
     }
 }
 
