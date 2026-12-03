@@ -307,20 +307,30 @@ enum SessionCheck {
         )
     }
 
-    /// Generates structurally broken or out-of-bounds `WMSessionSnapshot` values covering every
-    /// validation guard (version, IDs, weights, depth, references, metadata, non-finite values).
-    private static func makeBrokenSnapshot(_ generator: inout SeededGenerator) -> WMSessionSnapshot {
-        let leaf1 = WMSessionSnapshot.NodeRecord(id: 1, windowID: 1)
-        let leaf2 = WMSessionSnapshot.NodeRecord(id: 2, windowID: 2)
-        let validSplit = WMSessionSnapshot.NodeRecord(
+    private enum BrokenFixture {
+        static let leaf1 = WMSessionSnapshot.NodeRecord(id: 1, windowID: 1)
+        static let leaf2 = WMSessionSnapshot.NodeRecord(id: 2, windowID: 2)
+        static let validSplit = WMSessionSnapshot.NodeRecord(
             id: 0,
             axis: .horizontal,
             children: [.init(weight: 1.0, node: leaf1), .init(weight: 1.0, node: leaf2)]
         )
-        let meta1 = WMSessionSnapshot.WindowRecord(windowID: 1, processID: 100, bundleIdentifier: "com.example.a", ordinal: 0, originalFrame: nil)
-        let meta2 = WMSessionSnapshot.WindowRecord(windowID: 2, processID: 100, bundleIdentifier: "com.example.a", ordinal: 1, originalFrame: nil)
+        static let meta1 = WMSessionSnapshot.WindowRecord(windowID: 1, processID: 100, bundleIdentifier: "com.example.a", ordinal: 0, originalFrame: nil)
+        static let meta2 = WMSessionSnapshot.WindowRecord(windowID: 2, processID: 100, bundleIdentifier: "com.example.a", ordinal: 1, originalFrame: nil)
+    }
 
-        switch generator.index(below: 16) {
+    /// Generates structurally broken or out-of-bounds `WMSessionSnapshot` values covering every
+    /// validation guard (version, IDs, weights, depth, references, metadata, non-finite values).
+    private static func makeBrokenSnapshot(_ generator: inout SeededGenerator) -> WMSessionSnapshot {
+        let kind = generator.index(below: 16)
+        if kind < 8 {
+            return makeBrokenTreeSnapshot(kind: kind, generator: &generator)
+        }
+        return makeBrokenMetadataSnapshot(kind: kind - 8, generator: &generator)
+    }
+
+    private static func makeBrokenTreeSnapshot(kind: Int, generator: inout SeededGenerator) -> WMSessionSnapshot {
+        switch kind {
         case 0:
             return snapshotFixture(version: 99)
         case 1:
@@ -328,47 +338,64 @@ enum SessionCheck {
         case 2:
             return snapshotFixture(focusedDisplay: 0)
         case 3:
-            let dupWindow = WMSessionSnapshot.NodeRecord(id: 0, axis: .horizontal, children: [.init(weight: 1, node: leaf1), .init(weight: 1, node: .init(id: 2, windowID: 1))])
-            return snapshotFixture(root: dupWindow, viewRoot: 0, focus: 1, windows: [meta1])
+            let dupWindow = WMSessionSnapshot.NodeRecord(
+                id: 0,
+                axis: .horizontal,
+                children: [.init(weight: 1, node: BrokenFixture.leaf1), .init(weight: 1, node: .init(id: 2, windowID: 1))]
+            )
+            return snapshotFixture(root: dupWindow, viewRoot: 0, focus: 1, windows: [BrokenFixture.meta1])
         case 4:
-            let dupNode = WMSessionSnapshot.NodeRecord(id: 0, axis: .horizontal, children: [.init(weight: 1, node: leaf1), .init(weight: 1, node: .init(id: 1, windowID: 2))])
-            return snapshotFixture(root: dupNode, viewRoot: 0, focus: 1, windows: [meta1, meta2])
+            let dupNode = WMSessionSnapshot.NodeRecord(
+                id: 0,
+                axis: .horizontal,
+                children: [.init(weight: 1, node: BrokenFixture.leaf1), .init(weight: 1, node: .init(id: 1, windowID: 2))]
+            )
+            return snapshotFixture(root: dupNode, viewRoot: 0, focus: 1, windows: [BrokenFixture.meta1, BrokenFixture.meta2])
         case 5:
-            return snapshotFixture(root: validSplit, viewRoot: 1, focus: 2, windows: [meta1, meta2])
+            return snapshotFixture(root: BrokenFixture.validSplit, viewRoot: 1, focus: 2, windows: [BrokenFixture.meta1, BrokenFixture.meta2])
         case 6:
-            return snapshotFixture(root: validSplit, viewRoot: 0, focus: 0, windows: [meta1, meta2])
-        case 7:
+            return snapshotFixture(root: BrokenFixture.validSplit, viewRoot: 0, focus: 0, windows: [BrokenFixture.meta1, BrokenFixture.meta2])
+        default:
             let badWeight: Double = [0.0, -1.0, .nan, .infinity, 0.5][generator.index(below: 5)]
-            let badSplit = WMSessionSnapshot.NodeRecord(id: 0, axis: .horizontal, children: [.init(weight: badWeight, node: leaf1), .init(weight: 1.0, node: leaf2)])
-            return snapshotFixture(root: badSplit, viewRoot: 0, focus: 1, windows: [meta1, meta2])
-        case 8:
+            let badSplit = WMSessionSnapshot.NodeRecord(
+                id: 0,
+                axis: .horizontal,
+                children: [.init(weight: badWeight, node: BrokenFixture.leaf1), .init(weight: 1.0, node: BrokenFixture.leaf2)]
+            )
+            return snapshotFixture(root: badSplit, viewRoot: 0, focus: 1, windows: [BrokenFixture.meta1, BrokenFixture.meta2])
+        }
+    }
+
+    private static func makeBrokenMetadataSnapshot(kind: Int, generator: inout SeededGenerator) -> WMSessionSnapshot {
+        switch kind {
+        case 0:
             let emptySplit = WMSessionSnapshot.NodeRecord(id: 0, axis: .horizontal, children: [])
             return snapshotFixture(root: emptySplit, viewRoot: 0, focus: 0)
-        case 9:
+        case 1:
             let slot = WMSessionSnapshot.FullScreenSlotRecord(windowID: 1, workspace: .origin, displayID: 1, location: .soleRoot)
-            return snapshotFixture(root: leaf1, windows: [meta1], fullScreenSlots: [slot])
-        case 10:
+            return snapshotFixture(root: BrokenFixture.leaf1, windows: [BrokenFixture.meta1], fullScreenSlots: [slot])
+        case 2:
             let badBundle = invalidBundleIDs[generator.index(below: invalidBundleIDs.count)]
             let badMeta = WMSessionSnapshot.WindowRecord(windowID: 1, processID: 100, bundleIdentifier: badBundle, ordinal: 0, originalFrame: nil)
-            return snapshotFixture(root: leaf1, windows: [badMeta])
-        case 11:
-            return snapshotFixture(root: leaf1)
-        case 12:
+            return snapshotFixture(root: BrokenFixture.leaf1, windows: [badMeta])
+        case 3:
+            return snapshotFixture(root: BrokenFixture.leaf1)
+        case 4:
             let badMeta = WMSessionSnapshot.WindowRecord(windowID: 1, processID: 0, bundleIdentifier: "com.example.a", ordinal: 0, originalFrame: Rect(x: .nan, y: 0, width: 10, height: 10))
-            return snapshotFixture(root: leaf1, windows: [badMeta])
-        case 13:
+            return snapshotFixture(root: BrokenFixture.leaf1, windows: [badMeta])
+        case 5:
             let deepLeafID = UInt64(WMSessionSnapshot.Limit.maxTreeDepth + 5)
             var node = WMSessionSnapshot.NodeRecord(id: deepLeafID, windowID: 1)
             for depth in (0 ... WMSessionSnapshot.Limit.maxTreeDepth).reversed() {
                 node = WMSessionSnapshot.NodeRecord(id: UInt64(depth), axis: .horizontal, children: [.init(weight: 1.0, node: node)])
             }
-            return snapshotFixture(root: node, viewRoot: 0, focus: deepLeafID, windows: [meta1])
-        case 14:
+            return snapshotFixture(root: node, viewRoot: 0, focus: deepLeafID, windows: [BrokenFixture.meta1])
+        case 6:
             let badMin = WMSessionSnapshot.MinimumSizeRecord(windowID: 1, size: Size(width: 10, height: 10))
-            return snapshotFixture(root: leaf1, windows: [meta1], minimumSizes: [badMin])
+            return snapshotFixture(root: BrokenFixture.leaf1, windows: [BrokenFixture.meta1], minimumSizes: [badMin])
         default:
             let dupOrd = WMSessionSnapshot.WindowRecord(windowID: 2, processID: 100, bundleIdentifier: "COM.EXAMPLE.A", ordinal: 0, originalFrame: nil)
-            return snapshotFixture(root: validSplit, viewRoot: 0, focus: 1, windows: [meta1, dupOrd])
+            return snapshotFixture(root: BrokenFixture.validSplit, viewRoot: 0, focus: 1, windows: [BrokenFixture.meta1, dupOrd])
         }
     }
 
