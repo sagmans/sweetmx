@@ -323,9 +323,30 @@ private struct SessionRebuilder {
         }
     }
 
+    /// Places newly discovered windows that did not match any saved snapshot record, applying the
+    /// same workspace-first rule resolution (`WMState.placementWorkspace`) as live reconciliation
+    /// against already-replayed live windows so startup replay and runtime behavior stay identical.
     private func placeUnmatchedLiveWindows(into state: inout WMState) {
-        for live in liveWindows where matching.recordByLiveID[live.id] == nil {
-            let targetWorkspace = live.ruleWorkspace ?? state.currentCoord
+        let unmatched = liveWindows.filter { matching.recordByLiveID[$0.id] == nil }
+        guard !unmatched.isEmpty else { return }
+
+        let windowsByIdentity = unmatched.contains(where: { $0.ruleWorkspace != nil })
+            ? liveWindowsByAppIdentity()
+            : [:]
+
+        for live in unmatched {
+            let targetWorkspace: Coord
+            if let ruleWorkspace = live.ruleWorkspace {
+                let identity = AppIdentity(bundleIdentifier: live.bundleIdentifier, processID: live.processID)
+                var siblings = windowsByIdentity[identity] ?? []
+                siblings.remove(live.id)
+                targetWorkspace = state.placementWorkspace(
+                    ruleWorkspace: ruleWorkspace,
+                    sameAppWindows: siblings
+                )
+            } else {
+                targetWorkspace = state.currentCoord
+            }
             let targetDisplay = live.display.flatMap { state.topology.contains($0) ? $0 : nil } ?? state.focusedDisplay
             if live.isFullScreen {
                 state.fullScreenSlots[live.id] = FullScreenSlot(
@@ -337,6 +358,17 @@ private struct SessionRebuilder {
                 state.insertNewWindow(live.id, in: targetWorkspace, on: targetDisplay)
             }
         }
+    }
+
+    /// Groups live window IDs by normalized `AppIdentity` so unmatched windows only ever see
+    /// surviving live siblings and never match closed snapshot windows.
+    private func liveWindowsByAppIdentity() -> [AppIdentity: Set<WindowID>] {
+        var grouped: [AppIdentity: Set<WindowID>] = [:]
+        for window in liveWindows {
+            let identity = AppIdentity(bundleIdentifier: window.bundleIdentifier, processID: window.processID)
+            grouped[identity, default: []].insert(window.id)
+        }
+        return grouped
     }
 
     // MARK: - Tree Pruning & Reference Repair
