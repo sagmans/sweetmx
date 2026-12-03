@@ -68,6 +68,24 @@ final class ScratchpadTextView: ClipboardSourceTextView {
         [.string]
     }
 
+    /// Writes the selected raw Markdown directly as plain UTF-8 text because AppKit's default
+    /// `NSTextView.writeSelection(to:types:)` rejects modern `.string` (`public.utf8-plain-text`)
+    /// when legacy `NSStringPboardType` is excluded from `writablePasteboardTypes`.
+    override func writeSelection(to pboard: NSPasteboard, types: [NSPasteboard.PasteboardType]) -> Bool {
+        guard types.contains(.string), let plainText = selectedPlainText() else {
+            return false
+        }
+        pboard.clearContents()
+        return pboard.setString(plainText, forType: .string)
+    }
+
+    override func writeSelection(to pboard: NSPasteboard, type: NSPasteboard.PasteboardType) -> Bool {
+        guard type == .string, let plainText = selectedPlainText() else {
+            return false
+        }
+        return pboard.setString(plainText, forType: .string)
+    }
+
     /// Lets a single click toggle a checkbox even when the non-activating floating panel is not yet key.
     override func acceptsFirstMouse(for _: NSEvent?) -> Bool {
         true
@@ -277,6 +295,17 @@ final class ScratchpadTextView: ClipboardSourceTextView {
     override func draw(_ dirtyRect: NSRect) {
         super.draw(dirtyRect)
         styler.drawOverlay(in: self, dirtyRect: dirtyRect)
+    }
+
+    /// Extracts selected raw UTF-8 Markdown across one or more non-empty selection ranges.
+    private func selectedPlainText() -> String? {
+        let nsText = string as NSString
+        let pieces = selectedRanges
+            .map(\.rangeValue)
+            .filter { $0.length > 0 }
+            .map { nsText.substring(with: $0.clamped(toUTF16Length: nsText.length)) }
+        guard !pieces.isEmpty else { return nil }
+        return pieces.joined(separator: MarkdownSyntax.Token.newlineString)
     }
 
     /// Clamps a carried-over selection onto the current buffer and snaps its boundaries off any
