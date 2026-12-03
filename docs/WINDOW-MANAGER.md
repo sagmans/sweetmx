@@ -51,14 +51,14 @@ When **Window Manager** is turned on:
     Accessibility permission is missing or no display is connected at launch,
     SweetMX leaves `wm-session.json` untouched until tiling can start cleanly.
   - **Durable app settings & exit flushing:** All non-TOML feature settings
-    (launcher shortcuts, clipboard capture pause, App Uninstall toggle, Window
-    Manager toggle, gesture guidance state, and Launch at Login bundle-move
-    intent) mirror atomically to
-    `~/Library/Application Support/SweetMX/app-settings.json` while staying
-    compatible with `defaults write` / `defaults delete <key>` and launch
-    arguments. `SIGTERM`, `SIGINT`, and `SIGHUP` flush window layouts, app
-    settings, clipboard history, and recent apps unconditionally even when the
-    window manager is off.
+    (launcher and Quick Scratchpad shortcuts, Quick Scratchpad panel geometry,
+    clipboard capture pause, App Uninstall toggle, Window Manager toggle,
+    gesture guidance state, and Launch at Login bundle-move intent) mirror
+    atomically to `~/Library/Application Support/SweetMX/app-settings.json`
+    while staying compatible with `defaults write` / `defaults delete <key>`
+    and launch arguments. `SIGTERM`, `SIGINT`, and `SIGHUP` flush window
+    layouts, Quick Scratchpad, app settings, clipboard history, and recent apps
+    unconditionally even when the window manager is off.
 
 ## Multi-display, sleep/wake, and native full screen
 
@@ -338,11 +338,12 @@ Preview, and 3-finger dragging stay untouched.
 ## Shortcut conflict rules
 
 SweetMX enforces one shared shortcut ownership rule across App Search,
-Clipboard History, and the Window Manager:
+Clipboard History, Quick Scratchpad, and the Window Manager:
 
 - Any window manager binding that matches the active App Search shortcut
-  (default `Cmd+Space`) or Clipboard History shortcut (default `Opt+Space`) is
-  rejected with its line number and the owning feature's name.
+  (default `Cmd+Space`), Clipboard History shortcut (default `Opt+Space`), or
+  Quick Scratchpad shortcut (default `Opt+Cmd+.`) is rejected with its line
+  number and the owning feature's name.
 - Choosing a launcher shortcut preset that is currently bound by the window
   manager is likewise refused while leaving the existing launcher shortcut
   active.

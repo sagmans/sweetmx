@@ -2,8 +2,8 @@
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
-SweetMX is a minimal macOS launcher for app search, clipboard history, and
-tiling window management.
+SweetMX is a minimal macOS launcher for app search, clipboard history, a
+floating Quick Scratchpad, and tiling window management.
 
 ## Install
 
@@ -27,9 +27,10 @@ data too, run `brew uninstall --zap --cask sweetmx`.
    [latest release](https://github.com/sagmans/sweetmx/releases/latest).
 2. Open the disk image and drag SweetMX to the Applications folder.
 3. Open SweetMX from Applications. Its icon shows in the menu bar.
-4. Press `Cmd+Space` to search apps, or `Opt+Space` to open the clipboard
-   history. If Spotlight uses `Cmd+Space`, choose a different preset under
-   **Global Shortcuts** in the SweetMX menu.
+4. Press `Cmd+Space` to search apps, `Opt+Space` to open the clipboard
+   history, or `Cmd+Opt+.` to toggle the floating Quick Scratchpad. If
+   Spotlight uses `Cmd+Space`, choose a different preset under **Global
+   Shortcuts** in the SweetMX menu.
 5. Grant the paste permission when macOS asks for it. SweetMX needs it to
    paste a clip into the app in front.
 
@@ -194,11 +195,25 @@ disk use of the running app. See [docs/PERFORMANCE.md](docs/PERFORMANCE.md).
 
 ## Features
 
-- **Global shortcuts** open app search with `Cmd+Space` and clipboard history
-  with `Opt+Space` by default. Choose a preset for each mode under
-  **Global Shortcuts** in the SweetMX menu. The check mark shows the active
-  shortcut. If macOS rejects a choice, SweetMX keeps the current shortcut.
-- **Menu bar**: Open either mode, retry global shortcuts, or quit SweetMX
+- **Global shortcuts** open app search with `Cmd+Space`, clipboard history
+  with `Opt+Space`, and Quick Scratchpad with `Cmd+Opt+.` by default. Choose a
+  preset for each mode under **Global Shortcuts** in the SweetMX menu. The
+  check mark shows the active shortcut. If macOS rejects a choice, SweetMX
+  keeps the current shortcut.
+- **Quick Scratchpad**: Press `Cmd+Opt+.` (or choose **Quick Scratchpad** from
+  the menu bar) to open a single-page floating Liquid Glass Markdown to-do pad
+  on the screen under the pointer. Supports live headings, bold (`Cmd+B`),
+  italic (`Cmd+I`), inline code (`Cmd+E`), strikethrough (`Cmd+Shift+X`),
+  fenced code blocks, blockquotes, lists (`Tab`/`Shift+Tab`), clickable
+  `http(s)` links, active-line syntax reveal, clickable `- [ ]` / `- [x]`
+  checkboxes (`Cmd+Return` or click) with native Undo (`Cmd+Z`), and
+  indentation-safe **Clear Done**. Persisted privately as plain UTF-8 Markdown
+  in `~/Library/Application Support/SweetMX/scratchpad.md` (`0600`, `512 KiB`
+  cap, fail-closed on unsafe or corrupt files). Pasting text from Clipboard
+  History while the scratchpad is focused inserts directly without sending
+  synthetic paste events to background apps.
+- **Menu bar**: Open App Search, Clipboard History, or Quick Scratchpad, retry
+  global shortcuts, or quit SweetMX
 - **Clipboard history** keeps plain text and PNG or TIFF images. SweetMX
   checks for copies about every 200 ms while capture is enabled. If several
   copies replace each other before a check, only the latest can be captured.
@@ -239,10 +254,11 @@ disk use of the running app. See [docs/PERFORMANCE.md](docs/PERFORMANCE.md).
 ## Project Structure
 
 - `Sources/SweetMX/` - App entry point (`main.swift`, `AppDelegate.swift`),
-  launcher hotkeys (`HotkeyManager.swift`), window manager controller and menu
-  (`WindowManager/`, `WindowManagerMenu.swift`), observable models (`Models/`),
-  panel shell (`Shell/`), uninstaller (`Uninstall/`), SwiftUI views (`UI/`),
-  search and clipboard services, and system seams (`Protocols/`, `System/`)
+  launcher hotkeys (`HotkeyManager.swift`), Quick Scratchpad (`Scratchpad/`),
+  window manager controller and menu (`WindowManager/`,
+  `WindowManagerMenu.swift`), observable models (`Models/`), panel shell
+  (`Shell/`), uninstaller (`Uninstall/`), SwiftUI views (`UI/`), search and
+  clipboard services, and system seams (`Protocols/`, `System/`)
 - `Sources/WMCore/` - Pure Foundation window manager model, layout math,
   versioned session snapshot and replay, TOML config loader, and per-app rules
 - `Sources/WMPlatform/` - Off-main-actor Accessibility window engine, multi-display

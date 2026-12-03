@@ -10,6 +10,24 @@ Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Floating **Quick Scratchpad** (`Cmd+Opt+.` by default, configurable under
+  **Global Shortcuts** and enforced by the shared window manager shortcut
+  conflict rules):
+  - Single-page macOS 26 Liquid Glass floating non-activating panel with
+    remembered screen-relative geometry (`app-settings.json`), active-display
+    summoning, and menu bar entry
+  - Zero-dependency live Markdown editor with headings, bold/italic/strike,
+    inline and fenced code blocks, blockquotes, lists with smart continuation
+    and `Tab`/`Shift+Tab` indentation, strict `http(s)` clickable links,
+    active-line syntax reveal, clickable `- [ ]` / `- [x]` checkboxes (`Cmd+Return`
+    or click) with native Undo, and indentation-safe **Clear Done**
+  - Direct Clipboard History text paste handoff while Quick Scratchpad is key
+    (copy-only fallback for images and read-only states without posting
+    `Cmd+V` to background apps) and `.clipSource` bundle attribution on copy
+    and cut
+  - Hardened fail-closed plain UTF-8 persistence at
+    `~/Library/Application Support/SweetMX/scratchpad.md` (`0700`/`0600`,
+    `512 KiB` cap, coalesced autosave, and synchronous hide/sleep/exit flush)
 - App uninstall from app search with `Cmd+U` and the row context menu
   **Uninstall…** (on by default; opt out via `Uninstall.enabled = false`):
   - Confirmation sheet with **App only** / **App and all related files** (`Cmd+A`),
