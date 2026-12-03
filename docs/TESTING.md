@@ -277,6 +277,7 @@ screen after each line. The run fails when the output is not equal to the
 | `session-replay-reboot.scn`        | Cross-reboot replay falls back to bundle+ordinal and prunes closed windows.  |
 | `session-replay-restarted-app.scn` | Restarted process matches by bundle+ordinal without stealing live PID slots. |
 | `session-replay-fullscreen.scn`    | Full-screen enter/stay/exit while SweetMX was off keeps exact tree slots.    |
+| `app-rule-placement.scn`           | Workspace-first pinned rule affinity, pin fallback, and replay parity.       |
 
 The first seven are the proof that the window manager plan asks for. The run
 fails when one of them is missing.
@@ -300,6 +301,7 @@ One line is one input. A line that starts with `#` is a comment.
 | `create`                             | A window opens. Windows get the numbers 1, 2, 3 in order.    |
 | `create-on <display> [<name \| x y>]`| A window opens on that display (in current or named cell).   |
 | `create-at <name \| x y>`            | A window opens directly in that workspace (app rules).       |
+| `create-app <pid> <bundle \| -> ...` | A window opens with app identity, optional `d=`/`r=` rules.  |
 | `drag-display <window> <display>`    | A tiled window was dragged onto another connected display.   |
 | `destroy <window>`                   | A window closes.                                             |
 | `focused <window>`                   | The system gave the focus to a window.                       |

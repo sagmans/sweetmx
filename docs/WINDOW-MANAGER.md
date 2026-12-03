@@ -232,8 +232,12 @@ Validation rules:
 - Combining `float = true` and `workspace` in one rule, omitting both, naming an
   unknown workspace, or using unknown keys fails closed with the line number.
 - `float = true` takes effect immediately on startup and on live config reload;
-  `workspace` places newly discovered windows onto the named workspace without
-  overriding windows you later move manually with `send`.
+  `workspace` evaluates workspace-first: if the active workspace already holds a
+  managed window of that app (across any connected display, zoomed view, or
+  native full-screen slot, excluding floating windows), newly discovered windows
+  stay in the active workspace and tile beside focus; otherwise they route to
+  the named workspace without overriding windows you later move manually with
+  `send`.
 
 ## Allowed key names and modifiers
 
