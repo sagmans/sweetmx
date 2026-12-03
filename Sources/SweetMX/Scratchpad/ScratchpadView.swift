@@ -150,7 +150,7 @@ struct ScratchpadView: View {
                 .launcherButtonStyle()
             }
             if banner.canStartFresh {
-                Button(ScratchpadTokens.Copy.startFresh) {
+                Button(ScratchpadTokens.Copy.startFresh, role: .destructive) {
                     model.startFresh()
                 }
                 .controlSize(.small)

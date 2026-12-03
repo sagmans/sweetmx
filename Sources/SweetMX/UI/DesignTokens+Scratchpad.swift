@@ -45,35 +45,64 @@ enum ScratchpadTokens {
         static let accentInk = DesignTokens.Palette.appInk
         static let badgeFillOpacity: Double = 0.14
         static let bannerFillOpacity: Double = 0.14
-        static let inlineCodeBackgroundOpacity: CGFloat = 0.11
-        static let codeBlockBackgroundOpacity: CGFloat = 0.08
-        static let codeBlockBorderOpacity: CGFloat = 0.14
-        static let blockquoteBarOpacity: CGFloat = 0.45
-        static let completedTextAlpha: CGFloat = 0.52
-        static let syntaxMarkerAlpha: CGFloat = 0.46
+        static let inlineCodeBackgroundOpacity: CGFloat = 0.12
+        static let codeBlockBackgroundOpacity: CGFloat = 0.09
+        static let codeBlockBorderOpacity: CGFloat = 0.18
+        static let blockquoteBarOpacity: CGFloat = 0.55
         static let checkboxStrokeAlpha: CGFloat = 0.45
 
         /// Accent color for checked checkboxes and clickable links in AppKit text rendering.
-        static var editorAccent: NSColor {
-            NSColor(DesignTokens.Palette.appInk)
-        }
+        static let editorAccent = dynamicNSColor(
+            light: (0.30, 0.25, 0.47, 1),
+            dark: (0.78, 0.72, 0.98, 1)
+        )
 
-        /// Subtle tinted fill behind inline and fenced code spans.
-        static var inlineCodeBackground: NSColor {
-            editorAccent.withAlphaComponent(inlineCodeBackgroundOpacity)
-        }
+        /// Subtle tinted fill behind inline code spans, resolving dynamically per appearance.
+        static let inlineCodeBackground = dynamicNSColor(
+            light: (0.30, 0.25, 0.47, inlineCodeBackgroundOpacity),
+            dark: (0.78, 0.72, 0.98, inlineCodeBackgroundOpacity)
+        )
 
         /// Subtle tinted wash behind fenced code block regions.
-        static var codeBlockBackground: NSColor {
-            editorAccent.withAlphaComponent(codeBlockBackgroundOpacity)
-        }
+        static let codeBlockBackground = dynamicNSColor(
+            light: (0.30, 0.25, 0.47, codeBlockBackgroundOpacity),
+            dark: (0.78, 0.72, 0.98, codeBlockBackgroundOpacity)
+        )
+
+        /// Subtle outline around fenced code block cards.
+        static let codeBlockBorder = dynamicNSColor(
+            light: (0.30, 0.25, 0.47, codeBlockBorderOpacity),
+            dark: (0.78, 0.72, 0.98, codeBlockBorderOpacity)
+        )
+
+        /// Vertical bar accent beside blockquote lines.
+        static let blockquoteBar = dynamicNSColor(
+            light: (0.30, 0.25, 0.47, blockquoteBarOpacity),
+            dark: (0.78, 0.72, 0.98, blockquoteBarOpacity)
+        )
+
+        /// Unchecked checkbox outline color, resolving dynamically for light and dark surfaces.
+        static let checkboxStroke = dynamicNSColor(
+            light: (0.18, 0.16, 0.24, checkboxStrokeAlpha),
+            dark: (0.90, 0.88, 0.96, checkboxStrokeAlpha)
+        )
 
         /// Crisp checkmark glyph color contrasting strongly against `editorAccent` in light and dark modes.
-        static var checkboxCheckmark: NSColor {
+        static let checkboxCheckmark = dynamicNSColor(
+            light: (1, 1, 1, 1),
+            dark: (0.10, 0.08, 0.15, 1)
+        )
+
+        /// Dynamic appearance-aware sRGB `NSColor` so AppKit drawing never bakes the wrong system mode.
+        private static func dynamicNSColor(
+            light: (CGFloat, CGFloat, CGFloat, CGFloat),
+            dark: (CGFloat, CGFloat, CGFloat, CGFloat)
+        ) -> NSColor {
             NSColor(name: nil) { appearance in
                 let isDark = appearance.bestMatch(from: [.darkAqua, .aqua, .accessibilityHighContrastDarkAqua, .accessibilityHighContrastAqua])
                     .map { $0 == .darkAqua || $0 == .accessibilityHighContrastDarkAqua } ?? false
-                return isDark ? NSColor(srgbRed: 0.10, green: 0.08, blue: 0.15, alpha: 1) : .white
+                let rgba = isDark ? dark : light
+                return NSColor(srgbRed: rgba.0, green: rgba.1, blue: rgba.2, alpha: rgba.3)
             }
         }
     }

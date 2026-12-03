@@ -291,6 +291,11 @@ final class ScratchpadTextView: ClipboardSourceTextView {
 
     // MARK: - Custom Drawing (Code Blocks, Blockquote Bars, Clickable Checkboxes)
 
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        needsDisplay = true
+    }
+
     override func drawBackground(in rect: NSRect) {
         super.drawBackground(in: rect)
         drawCodeBlockBackgrounds(in: rect)
@@ -438,6 +443,9 @@ final class ScratchpadTextView: ClipboardSourceTextView {
             storage.addAttribute(.foregroundColor, value: styles.completedColor, range: span.contentRange)
         case .inlineCode:
             storage.addAttributes(styles.inlineCodeAttributes, range: span.contentRange)
+            if context.isCompletedTask {
+                storage.addAttributes(styles.completedTaskAttributes, range: span.contentRange)
+            }
         case let .link(url):
             if let url {
                 storage.addAttribute(.link, value: url, range: span.contentRange)
@@ -533,9 +541,7 @@ final class ScratchpadTextView: ClipboardSourceTextView {
         let path = NSBezierPath(roundedRect: cardRect, xRadius: ScratchpadTokens.Editor.codeBlockCornerRadius, yRadius: ScratchpadTokens.Editor.codeBlockCornerRadius)
         ScratchpadTokens.Palette.codeBlockBackground.setFill()
         path.fill()
-        ScratchpadTokens.Palette.editorAccent
-            .withAlphaComponent(ScratchpadTokens.Palette.codeBlockBorderOpacity)
-            .setStroke()
+        ScratchpadTokens.Palette.codeBlockBorder.setStroke()
         path.lineWidth = DesignTokens.Metrics.hairline
         path.stroke()
     }
@@ -544,8 +550,7 @@ final class ScratchpadTextView: ClipboardSourceTextView {
         let barWidth = ScratchpadTokens.Editor.blockquoteBarWidth
         let leadingOffset = ScratchpadTokens.Editor.blockquoteBarLeadingOffset
         let insetY = ScratchpadTokens.Editor.blockquoteBarVerticalInset
-        let barColor = ScratchpadTokens.Palette.editorAccent
-            .withAlphaComponent(ScratchpadTokens.Palette.blockquoteBarOpacity)
+        let barColor = ScratchpadTokens.Palette.blockquoteBar
 
         for line in parsedLines {
             guard case .blockquote = line.kind,
@@ -566,7 +571,7 @@ final class ScratchpadTextView: ClipboardSourceTextView {
     private func drawCheckboxes(in dirtyRect: NSRect) {
         let radius = ScratchpadTokens.Editor.checkboxCornerRadius
         let accent = ScratchpadTokens.Palette.editorAccent
-        let strokeColor = NSColor.labelColor.withAlphaComponent(ScratchpadTokens.Palette.checkboxStrokeAlpha)
+        let strokeColor = ScratchpadTokens.Palette.checkboxStroke
         let checkmarkColor = ScratchpadTokens.Palette.checkboxCheckmark
 
         for target in checkboxTargets where target.boxRect.intersects(dirtyRect) {
@@ -606,36 +611,64 @@ final class ScratchpadTextView: ClipboardSourceTextView {
     }
 
     private func boundingRect(forUTF16Range range: NSRange) -> NSRect? {
-        guard let textRange = textKitRange(forUTF16Range: range),
-              let textLayoutManager
-        else { return nil }
-        textLayoutManager.ensureLayout(for: textRange)
-        var unionRect = NSRect.null
-        textLayoutManager.enumerateTextSegments(in: textRange, type: .standard, options: []) { _, frame, _, _ in
-            unionRect = unionRect.union(frame)
-            return true
+        if let textRange = textKitRange(forUTF16Range: range), let textLayoutManager {
+            textLayoutManager.ensureLayout(for: textRange)
+            var unionRect = NSRect.null
+            textLayoutManager.enumerateTextSegments(in: textRange, type: .standard, options: []) { _, frame, _, _ in
+                unionRect = unionRect.union(frame)
+                return true
+            }
+            if !unionRect.isNull, !unionRect.isEmpty {
+                let origin = textContainerOrigin
+                return unionRect.offsetBy(dx: origin.x, dy: origin.y)
+            }
         }
-        guard !unionRect.isNull, !unionRect.isEmpty else { return nil }
-        let origin = textContainerOrigin
-        return unionRect.offsetBy(dx: origin.x, dy: origin.y)
+        return textKit1Rect(forUTF16Range: range, useLineFragments: false)
     }
 
     private func lineFragmentSpanRect(forUTF16Range range: NSRange) -> NSRect? {
-        guard let textRange = textKitRange(forUTF16Range: range),
-              let textLayoutManager
-        else { return nil }
-        textLayoutManager.ensureLayout(for: textRange)
-        var unionRect = NSRect.null
-        textLayoutManager.enumerateTextLayoutFragments(from: textRange.location, options: [.ensuresLayout]) { fragment in
-            if fragment.rangeInElement.location.compare(textRange.endLocation) != .orderedAscending, !unionRect.isNull {
-                return false
+        if let textRange = textKitRange(forUTF16Range: range), let textLayoutManager {
+            textLayoutManager.ensureLayout(for: textRange)
+            var unionRect = NSRect.null
+            textLayoutManager.enumerateTextLayoutFragments(from: textRange.location, options: [.ensuresLayout]) { fragment in
+                if fragment.rangeInElement.location.compare(textRange.endLocation) != .orderedAscending, !unionRect.isNull {
+                    return false
+                }
+                unionRect = unionRect.union(fragment.layoutFragmentFrame)
+                return fragment.rangeInElement.endLocation.compare(textRange.endLocation) == .orderedAscending
             }
-            unionRect = unionRect.union(fragment.layoutFragmentFrame)
-            return fragment.rangeInElement.endLocation.compare(textRange.endLocation) == .orderedAscending
+            if !unionRect.isNull, !unionRect.isEmpty {
+                let origin = textContainerOrigin
+                return unionRect.offsetBy(dx: origin.x, dy: origin.y)
+            }
         }
-        guard !unionRect.isNull, !unionRect.isEmpty else { return nil }
+        return textKit1Rect(forUTF16Range: range, useLineFragments: true)
+    }
+
+    /// Fallback geometry lookup when `NSTextView.scrollableTextView()` runs on TextKit 1 (`NSLayoutManager`).
+    private func textKit1Rect(forUTF16Range range: NSRange, useLineFragments: Bool) -> NSRect? {
+        guard let layoutManager, let textContainer else { return nil }
+        let maxLen = (string as NSString).length
+        let safeLoc = min(max(0, range.location), maxLen)
+        let safeLen = min(max(0, range.length), maxLen - safeLoc)
+        let safeRange = NSRange(location: safeLoc, length: safeLen)
+        layoutManager.ensureLayout(for: textContainer)
+        let glyphRange = layoutManager.glyphRange(forCharacterRange: safeRange, actualCharacterRange: nil)
+        guard glyphRange.length > 0 else { return nil }
+
+        let rect: NSRect
+        if useLineFragments {
+            var unionRect = NSRect.null
+            layoutManager.enumerateLineFragments(forGlyphRange: glyphRange) { lineRect, _, _, _, _ in
+                unionRect = unionRect.union(lineRect)
+            }
+            rect = unionRect
+        } else {
+            rect = layoutManager.boundingRect(forGlyphRange: glyphRange, in: textContainer)
+        }
+        guard !rect.isNull, !rect.isEmpty else { return nil }
         let origin = textContainerOrigin
-        return unionRect.offsetBy(dx: origin.x, dy: origin.y)
+        return rect.offsetBy(dx: origin.x, dy: origin.y)
     }
 
     private func textKitRange(forUTF16Range range: NSRange) -> NSTextRange? {
@@ -658,8 +691,8 @@ private struct ScratchpadStylePalette {
     let codeFont = NSFont.monospacedSystemFont(ofSize: ScratchpadTokens.Editor.codeFontSize, weight: .regular)
     let taskMarkerFont = NSFont.monospacedSystemFont(ofSize: ScratchpadTokens.Editor.taskMarkerFontSize, weight: .regular)
     let hiddenSyntaxFont = NSFont.systemFont(ofSize: ScratchpadTokens.Editor.hiddenSyntaxFontSize, weight: .regular)
-    let syntaxMutedColor = NSColor.labelColor.withAlphaComponent(ScratchpadTokens.Palette.syntaxMarkerAlpha)
-    let completedColor = NSColor.labelColor.withAlphaComponent(ScratchpadTokens.Palette.completedTextAlpha)
+    let syntaxMutedColor = NSColor.tertiaryLabelColor
+    let completedColor = NSColor.secondaryLabelColor
     let linkColor = ScratchpadTokens.Palette.editorAccent
 
     let bodyParagraph: NSParagraphStyle
