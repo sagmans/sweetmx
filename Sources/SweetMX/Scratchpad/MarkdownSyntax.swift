@@ -647,19 +647,38 @@ nonisolated enum MarkdownSyntax {
         state: inout InlineScanState
     ) -> InlineSpan? {
         guard index >= state.bareURLRejectedUntil,
-              let prefixLen = bareURLPrefixLength(units, index: index, window: window),
-              let authorityEnd = validatedBareURLAuthorityEnd(units, index: index, prefixLen: prefixLen, limit: window.end)
+              let prefixLen = bareURLPrefixLength(units, index: index, window: window)
         else { return nil }
 
-        let end = window.end
-        var cursor = authorityEnd
+        let rawEnd = scanBareURLRawEnd(units, from: index + prefixLen, limit: window.end)
+        var cursor = rawEnd
+        while cursor > index + prefixLen, isTrailingURLPunctuation(units[cursor - 1]) {
+            cursor -= 1
+        }
+        guard cursor > index + prefixLen else {
+            state.bareURLRejectedUntil = max(state.bareURLRejectedUntil, rawEnd)
+            return nil
+        }
+        let raw = String(decoding: units[index ..< cursor], as: UTF16.self)
+        guard let url = safeHTTPURL(from: raw) else {
+            state.bareURLRejectedUntil = max(state.bareURLRejectedUntil, rawEnd)
+            return nil
+        }
+        let range = NSRange(location: index, length: cursor - index)
+        return InlineSpan(kind: .link(url: url), fullRange: range, contentRange: range, syntaxRanges: [])
+    }
+
+    private static func scanBareURLRawEnd(_ units: [UInt16], from start: Int, limit: Int) -> Int {
+        var cursor = start
         var openParens = 0
-        while cursor < end {
+        var inBracketHost = cursor < limit && units[cursor] == CodeUnit.openBracket
+        while cursor < limit {
             let unit = units[cursor]
-            if isBareURLStopUnit(unit) {
+            if unit == CodeUnit.closeBracket, inBracketHost {
+                inBracketHost = false
+            } else if isBareURLStopUnit(unit) {
                 break
-            }
-            if unit == CodeUnit.openParen {
+            } else if unit == CodeUnit.openParen {
                 openParens += 1
             } else if unit == CodeUnit.closeParen {
                 if openParens == 0 {
@@ -669,18 +688,7 @@ nonisolated enum MarkdownSyntax {
             }
             cursor += 1
         }
-        let rawEnd = cursor
-        while cursor > index + prefixLen, isTrailingURLPunctuation(units[cursor - 1]) {
-            cursor -= 1
-        }
-        guard cursor > index + prefixLen else { return nil }
-        let raw = String(decoding: units[index ..< cursor], as: UTF16.self)
-        guard let url = safeHTTPURL(from: raw) else {
-            state.bareURLRejectedUntil = max(state.bareURLRejectedUntil, rawEnd)
-            return nil
-        }
-        let range = NSRange(location: index, length: cursor - index)
-        return InlineSpan(kind: .link(url: url), fullRange: range, contentRange: range, syntaxRanges: [])
+        return cursor
     }
 
     private static func bareURLPrefixLength(_ units: [UInt16], index: Int, window: ScanWindow) -> Int? {
@@ -697,17 +705,6 @@ nonisolated enum MarkdownSyntax {
             return Token.httpPrefix.count
         }
         return nil
-    }
-
-    /// Validates the URL authority before scanning path/parens so chained invalid prefixes like `http://:(` fail in O(1).
-    private static func validatedBareURLAuthorityEnd(_ units: [UInt16], index: Int, prefixLen: Int, limit: Int) -> Int? {
-        var authorityEnd = index + prefixLen
-        while authorityEnd < limit, !isAuthorityStopUnit(units[authorityEnd]) {
-            authorityEnd += 1
-        }
-        guard authorityEnd > index + prefixLen else { return nil }
-        let rawAuthority = String(decoding: units[index ..< authorityEnd], as: UTF16.self)
-        return safeHTTPURL(from: rawAuthority) == nil ? nil : authorityEnd
     }
 
     private static func isTrailingURLPunctuation(_ unit: UInt16) -> Bool {
@@ -728,16 +725,6 @@ nonisolated enum MarkdownSyntax {
             true
         default:
             false
-        }
-    }
-
-    private static func isAuthorityStopUnit(_ unit: UInt16) -> Bool {
-        switch unit {
-        case CodeUnit.slash, CodeUnit.question, CodeUnit.hash,
-             CodeUnit.openParen, CodeUnit.closeParen:
-            true
-        default:
-            isBareURLStopUnit(unit)
         }
     }
 

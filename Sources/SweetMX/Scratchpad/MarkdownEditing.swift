@@ -227,19 +227,24 @@ extension MarkdownSyntax {
 
     /// Counts completed, total, and safely clearable completed tasks across pre-parsed lines.
     static func taskSummary(units: [UInt16], lines: [LineInfo]) -> TaskSummary {
-        let removable = removableLineSet(units: units, lines: lines)
         var completed = 0
         var total = 0
-        var clearable = 0
-
-        for (index, line) in lines.enumerated() {
+        for line in lines {
             guard case let .task(task) = line.kind else { continue }
             total += 1
             if task.checked {
                 completed += 1
-                if removable.contains(index) {
-                    clearable += 1
-                }
+            }
+        }
+        guard completed > 0 else {
+            return TaskSummary(completed: 0, total: total, clearable: 0)
+        }
+
+        let removable = removableLineSet(units: units, lines: lines)
+        var clearable = 0
+        for (index, line) in lines.enumerated() {
+            if case let .task(task) = line.kind, task.checked, removable.contains(index) {
+                clearable += 1
             }
         }
         return TaskSummary(completed: completed, total: total, clearable: clearable)

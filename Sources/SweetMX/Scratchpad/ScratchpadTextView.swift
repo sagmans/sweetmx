@@ -74,6 +74,18 @@ final class ScratchpadTextView: ClipboardSourceTextView {
         [.string]
     }
 
+    /// Registers only plain UTF-8 text as an accepted drag type so AppKit rejects rich/file
+    /// drag flavors while keeping plain-text drops and in-editor text reordering working.
+    override var acceptableDragTypes: [NSPasteboard.PasteboardType] {
+        [.string]
+    }
+
+    /// Fails closed against direct HTML, RTF/RTFD, color, font, or file pasteboard reads.
+    override func readSelection(from pboard: NSPasteboard, type: NSPasteboard.PasteboardType) -> Bool {
+        guard type == .string else { return false }
+        return super.readSelection(from: pboard, type: type)
+    }
+
     /// Writes the selected raw Markdown directly as plain UTF-8 text because AppKit's default
     /// `NSTextView.writeSelection(to:types:)` rejects modern `.string` (`public.utf8-plain-text`)
     /// when legacy `NSStringPboardType` is excluded from `writablePasteboardTypes`.
@@ -100,6 +112,15 @@ final class ScratchpadTextView: ClipboardSourceTextView {
     /// Forces plain-text paste so HTML/RTF styling from external apps never corrupts Markdown.
     override func paste(_ sender: Any?) {
         pasteAsPlainText(sender)
+    }
+
+    /// Flushes styling deferred during IME composition when marked text closes without `textDidChange`.
+    override func unmarkText() {
+        let hadMarked = hasMarkedText()
+        super.unmarkText()
+        if hadMarked, !hasMarkedText() {
+            styler.flushDeferredIMEIfNeeded(in: self)
+        }
     }
 
     /// Blocks rich-text paste menu/service entry points from importing HTML or RTF attributes.
@@ -281,7 +302,7 @@ final class ScratchpadTextView: ClipboardSourceTextView {
 
     /// Records the edited character range before `textDidChange` so restyling skips unchanged lines.
     func recordEditedCharacters(range: NSRange, changeInLength delta: Int) {
-        styler.recordEditedCharacters(range: range, changeInLength: delta)
+        styler.recordEditedCharacters(range: range, changeInLength: delta, duringIME: hasMarkedText())
     }
 
     /// Parses and restyles changed lines after text mutations, returning the updated task summary for the model.
@@ -299,6 +320,12 @@ final class ScratchpadTextView: ClipboardSourceTextView {
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
         needsDisplay = true
+    }
+
+    /// Registers `acceptableDragTypes` once attached to a window even when `isEditable` starts `true`.
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        updateDragTypeRegistration()
     }
 
     override func drawBackground(in rect: NSRect) {
