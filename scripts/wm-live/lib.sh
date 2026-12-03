@@ -27,6 +27,8 @@ readonly WINDOW_LIFETIME=300
 readonly SIMULATED_HOME=home
 readonly WM_CONFIG_RELPATH='Library/Application Support/SweetMX/window-manager.toml'
 readonly WM_RESCUE_RELPATH='Library/Application Support/SweetMX/wm-rescue.json'
+readonly WM_SESSION_RELPATH='Library/Application Support/SweetMX/wm-session.json'
+readonly APP_SETTINGS_RELPATH='Library/Application Support/SweetMX/app-settings.json'
 readonly APP_CACHE_RELPATH='Library/Application Support/SweetMX/applications_cache.json'
 # The name of the setting that the menu switch saves (`preferenceKey` in
 # WindowManagerController.swift), plus launcher shortcut overrides so live
@@ -35,6 +37,7 @@ readonly TILING_SETTING=WindowManager.tiling
 readonly APP_SHORTCUT_SETTING=GlobalShortcut.application
 readonly CLIPBOARD_SHORTCUT_SETTING=GlobalShortcut.clipboard
 readonly CLIPBOARD_PAUSED_SETTING=ClipboardCapturePaused
+readonly SETTINGS_SYNCED_SETTING=AppSettings.synced
 readonly SOCKET_FOLDER=sock
 readonly SOCKET_FOLDER_MODE=700
 readonly VISIBLE_POINTS=40
@@ -111,6 +114,7 @@ launch_app() {
 		"-$APP_SHORTCUT_SETTING" commandSpace \
 		"-$CLIPBOARD_SHORTCUT_SETTING" optionSpace \
 		"-$CLIPBOARD_PAUSED_SETTING" NO \
+		"-$SETTINGS_SYNCED_SETTING" YES \
 		>>"$scratch/app.log" 2>&1 &
 	app_pid=$!
 	started_pids+=("$app_pid")
@@ -126,6 +130,8 @@ launch_app() {
 start_app() {
 	rm -f -- "$scratch/$SIMULATED_HOME/$WM_CONFIG_RELPATH"
 	rm -f -- "$scratch/$SIMULATED_HOME/$WM_RESCUE_RELPATH"
+	rm -f -- "$scratch/$SIMULATED_HOME/$WM_SESSION_RELPATH"
+	rm -f -- "$scratch/$SIMULATED_HOME/$APP_SETTINGS_RELPATH"
 	rm -f -- "$scratch/$SIMULATED_HOME/$APP_CACHE_RELPATH"
 	launch_app
 }
@@ -149,6 +155,8 @@ end_started() {
 	if [[ -n "$scratch" ]]; then
 		rm -f -- "$scratch/$SIMULATED_HOME/$WM_CONFIG_RELPATH"
 		rm -f -- "$scratch/$SIMULATED_HOME/$WM_RESCUE_RELPATH"
+		rm -f -- "$scratch/$SIMULATED_HOME/$WM_SESSION_RELPATH"
+		rm -f -- "$scratch/$SIMULATED_HOME/$APP_SETTINGS_RELPATH"
 		rm -f -- "$scratch/$SIMULATED_HOME/$APP_CACHE_RELPATH"
 	fi
 }

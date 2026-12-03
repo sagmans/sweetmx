@@ -16,6 +16,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private static let migrationLogCategory = "migration"
+    /// Process termination signals handled unconditionally so normal installs (`make install` /
+    /// `pkill`) flush window layouts, app settings, clipboard history, and recent apps even when
+    /// the window manager is off.
+    private static let endSignals = [SIGTERM, SIGINT, SIGHUP]
+    /// Fallback exit delay after flushing on a termination signal, in case AppKit menu tracking
+    /// prevents `NSApp.terminate(nil)` from completing promptly.
+    private static let forcedSignalExitDelay: DispatchTimeInterval = .seconds(1)
 
     /// Names the migration steps in the log so a filter can pick one.
     private enum MigrationStep: String {
@@ -38,10 +45,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private var hotkeyManager: HotkeyManager?
+    private var appSettingsStore: AppSettingsStore?
     private var launcher: LauncherController?
     private var appIndexer: ApplicationIndexer?
     private var clipboardManager: ClipboardManager?
     private var statusItem: NSStatusItem?
+    private var signalSources: [DispatchSourceSignal] = []
+    private var hasStartedServices = false
+    private var isHandlingTerminationSignal = false
+    private var hasFlushedForExit = false
     private let loginItemMenu = LoginItemMenu()
     private let windowManager = WindowManagerController()
     private lazy var windowManagerMenu = WindowManagerMenu(controller: windowManager) { [weak self] in
@@ -95,6 +107,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         defer { signpost.end() }
         // Before any store loads, so none reads the new, still empty location first.
         logMigration(LegacyDataMigration().run())
+        // Reconcile durable app settings right after migration and before services read defaults.
+        let appSettingsStore = AppSettingsStore()
+        appSettingsStore.bootstrap()
+        self.appSettingsStore = appSettingsStore
+        hasStartedServices = true
+        installEndSignalHandlers()
 
         // UI first: show/typing must never wait on indexing/persistence.
         // The model owns launcher state; the controller presents it and forwards input.
@@ -113,6 +131,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         // Load clipboard history asynchronously and start monitoring.
         let clipboardManager = ClipboardManager(capturePreferences: .standard, loadSynchronously: false)
+        clipboardManager.onCapturePausedChange = { [weak appSettingsStore] _ in
+            appSettingsStore?.syncFromDefaultsAndSave()
+        }
         self.clipboardManager = clipboardManager
         launcher.setClipboardManager(clipboardManager)
 
@@ -130,10 +151,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         hotkeyManager.externalConflict = { [weak self] chord in
             self?.windowManager.activeBindingDescription(for: chord)
         }
+        hotkeyManager.onPreferenceChange = { [weak appSettingsStore] in
+            appSettingsStore?.syncFromDefaultsAndSave()
+        }
         self.hotkeyManager = hotkeyManager
+        windowManager.onSettingsChange = { [weak appSettingsStore] in
+            appSettingsStore?.syncFromDefaultsAndSave()
+        }
         windowManager.reservedShortcuts = { [weak hotkeyManager] in
             hotkeyManager?.reservedShortcuts() ?? ReservedShortcut.defaults
         }
+        loginItemMenu.reconcileWithSettings(appSettingsStore)
 
         // The menu must be available even if macOS rejects every global shortcut.
         installStatusMenu()
@@ -163,19 +191,65 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 }
             )
         #endif
-        // Restore any windows left hidden by an earlier crash or SIGKILL before tiling starts,
-        // regardless of whether tiling is currently enabled.
-        windowManager.rescueCrashedWindowsOnLaunch()
-        windowManager.startIfChosen()
+        // Coordinate crash rescue with window manager session replay: replays directly when
+        // tiling is on and ready, or rescues hidden windows cleanly without touching the saved
+        // session when tiling is off or waiting on permission/display.
+        windowManager.startOnLaunch()
     }
 
     func applicationWillTerminate(_: Notification) {
         logger.info("SweetMX terminating")
+        flushAllStateForExit()
+        tearDownEndSignalHandlers()
+    }
+
+    /// Idempotent graceful-exit flush shared by `SIGTERM`/`SIGINT`/`SIGHUP` and normal menu quit.
+    private func flushAllStateForExit() {
+        guard hasStartedServices, !hasFlushedForExit else { return }
+        hasFlushedForExit = true
         // Before the stores flush: windows are what the user sees first if quitting is cut short.
         windowManager.stopForExit()
         hotkeyManager?.stop()
+        appSettingsStore?.flush()
         clipboardManager?.flushPendingPersistence()
         launcher?.flushPendingPersistence()
+    }
+
+    private func installEndSignalHandlers() {
+        guard signalSources.isEmpty else { return }
+        for number in Self.endSignals {
+            // Ignored for the default action only; the DispatchSource below still delivers it.
+            signal(number, SIG_IGN)
+            let source = DispatchSource.makeSignalSource(signal: number, queue: .main)
+            source.setEventHandler { [weak self] in
+                MainActor.assumeIsolated {
+                    self?.handleTerminationSignal(number)
+                }
+            }
+            source.resume()
+            signalSources.append(source)
+        }
+    }
+
+    private func handleTerminationSignal(_ number: Int32) {
+        guard !isHandlingTerminationSignal else { return }
+        isHandlingTerminationSignal = true
+        logger.notice("Ending on a signal: signal=\(number, privacy: .public)")
+        flushAllStateForExit()
+        if NSApp.modalWindow != nil {
+            NSApp.stopModal()
+        }
+        NSApp.terminate(nil)
+        // If menu tracking delays `NSApp.terminate`, exit once all state is already on disk.
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.forcedSignalExitDelay) {
+            Darwin.exit(EXIT_SUCCESS)
+        }
+    }
+
+    private func tearDownEndSignalHandlers() {
+        signalSources.forEach { $0.cancel() }
+        signalSources = []
+        Self.endSignals.forEach { signal($0, SIG_DFL) }
     }
 
     private func installStatusMenu() {

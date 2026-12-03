@@ -33,6 +33,7 @@ final class WindowManagerController {
     static let preferenceKey = "WindowManager.tiling"
     static let configFileName = "window-manager.toml"
     static let rescueFileName = "wm-rescue.json"
+    static let sessionFileName = "wm-session.json"
 
     private enum ConfigOperation: String {
         case start
@@ -47,9 +48,6 @@ final class WindowManagerController {
         static let focusSwitchLimit: Duration = .milliseconds(500)
     }
 
-    /// The signals that ask a process to end. The default action ends it at once, with hidden
-    /// windows still hidden, so they are handled: windows go back first.
-    private static let endSignals = [SIGTERM, SIGINT, SIGHUP]
     /// Posted by the system when the user unlocks the screen. While it is locked no app answers
     /// for its windows, so what changed in that time is found afterward.
     private static let screenUnlocked = Notification.Name("com.apple.screenIsUnlocked")
@@ -90,6 +88,8 @@ final class WindowManagerController {
     var onWorkspaceIndicatorChange: ((WorkspaceIndicator?) -> Void)?
     /// Called whenever trackpad gesture conflict or unavailability state changes.
     var onGestureNoticeChange: ((GestureNotice) -> Void)?
+    /// Called when persisted window manager settings change so durable app settings stay in sync.
+    var onSettingsChange: (() -> Void)?
     /// Supplies SweetMX's active launcher shortcuts so colliding bindings are rejected with the owner name.
     var reservedShortcuts: () -> [ReservedShortcut] = { ReservedShortcut.defaults }
     /// Called immediately when a bound window manager hotkey fires, before any window movement begins.
@@ -113,7 +113,6 @@ final class WindowManagerController {
     /// Counts the engines made, so a late message from an old one is not taken for the new one.
     private var engineCount = 0
     private var observers: [(center: NotificationCenter, token: NSObjectProtocol)] = []
-    private var signalSources: [DispatchSourceSignal] = []
 
     /// Number of window manager hotkeys currently registered with Carbon.
     var activeBindingsCount: Int {
@@ -158,6 +157,9 @@ final class WindowManagerController {
         gestureCoordinator = GestureCoordinator(preferences: preferences, logSubsystem: LogSubsystem.name)
         gestureCoordinator.onNoticeChange = { [weak self] notice in
             self?.onGestureNoticeChange?(notice)
+        }
+        gestureCoordinator.onGuidanceShownChange = { [weak self] in
+            self?.onSettingsChange?()
         }
     }
 
@@ -252,11 +254,24 @@ final class WindowManagerController {
         )
     }
 
-    /// Starts tiling at launch when the user chose it earlier. It never asks for the permission:
-    /// a prompt at launch would come from nothing the user did.
-    func startIfChosen() {
-        guard preferences.bool(forKey: Self.preferenceKey) else { return }
-        enable(interactive: false)
+    /// Coordinates crash rescue and tiling startup at launch.
+    ///
+    /// When the user chose tiling and Accessibility plus a display are ready, starts tiling
+    /// directly so `WindowEngine` adopts deferred crash-rescue records and replays
+    /// `wm-session.json` in one pass without flashing hidden windows onto Workspace 1. Otherwise
+    /// runs standalone crash rescue (returning hidden windows when tiling is off, or deferring
+    /// rescue while untrusted) without touching `wm-session.json`.
+    func startOnLaunch() {
+        guard preferences.bool(forKey: Self.preferenceKey) else {
+            rescueCrashedWindowsOnLaunch()
+            return
+        }
+        if isTrusted(prompt: false), Display.current() != nil {
+            enable(interactive: false, remember: false)
+        } else {
+            rescueCrashedWindowsOnLaunch()
+            enable(interactive: false, remember: false)
+        }
     }
 
     /// Turns tiling on. `interactive` is true only when the user clicked the menu switch directly,
@@ -265,6 +280,7 @@ final class WindowManagerController {
     func enable(interactive: Bool, remember: Bool = true) {
         if remember {
             preferences.set(true, forKey: Self.preferenceKey)
+            onSettingsChange?()
         }
         start(interactive: interactive)
     }
@@ -274,6 +290,7 @@ final class WindowManagerController {
     func disable(remember: Bool = true, whenStopped: @escaping @Sendable () -> Void = {}) {
         if remember {
             preferences.set(false, forKey: Self.preferenceKey)
+            onSettingsChange?()
         }
         stop(whenStopped: whenStopped)
     }
@@ -329,7 +346,6 @@ final class WindowManagerController {
         }
         engine.start(engineConfig, applications: NSWorkspace.shared.runningApplications.map(Self.application))
         observeSystemEvents(engine)
-        observeEndSignals()
         currentWorkspaceSummary = WorkspaceSummary(coord: .origin, zoomDepth: 0)
         status = .on
         if let bindings = activeConfig?.bindings {
@@ -387,9 +403,6 @@ final class WindowManagerController {
         workspaceIndicator = nil
         observers.forEach { $0.center.removeObserver($0.token) }
         observers = []
-        signalSources.forEach { $0.cancel() }
-        signalSources = []
-        Self.endSignals.forEach { signal($0, SIG_DFL) }
         activeEngineConfiguration = nil
         engine = nil
     }
@@ -407,6 +420,7 @@ final class WindowManagerController {
             ownProcessID: ProcessInfo.processInfo.processIdentifier,
             scope: overrides.scope,
             rescueFileURL: rescueFileURL(),
+            sessionFileURL: sessionFileURL(),
             isTrusted: trustCheck(),
             logSubsystem: LogSubsystem.name
         )
@@ -475,6 +489,10 @@ final class WindowManagerController {
 
     private func rescueFileURL() -> URL {
         dataDirectoryURL().appendingPathComponent(Self.rescueFileName)
+    }
+
+    private func sessionFileURL() -> URL {
+        dataDirectoryURL().appendingPathComponent(Self.sessionFileName)
     }
 
     private func reportConfigError(_ message: String, operation: ConfigOperation) {
@@ -555,24 +573,5 @@ final class WindowManagerController {
 
     private func observe(_ name: Notification.Name, in center: NotificationCenter, _ handler: @escaping @Sendable (Notification) -> Void) {
         observers.append((center, center.addObserver(forName: name, object: nil, queue: .main, using: handler)))
-    }
-
-    private func observeEndSignals() {
-        for number in Self.endSignals {
-            // Ignored for the default action only; the source below still sees the signal.
-            signal(number, SIG_IGN)
-            let source = DispatchSource.makeSignalSource(signal: number, queue: .main)
-            source.setEventHandler { [weak self] in
-                MainActor.assumeIsolated {
-                    self?.logger.notice("Ending on a signal: signal=\(number, privacy: .public)")
-                    // Windows first, in case the normal way to quit is held up; then quit as
-                    // the menu does, so the clipboard history is saved too.
-                    self?.stopForExit()
-                    NSApp.terminate(nil)
-                }
-            }
-            source.resume()
-            signalSources.append(source)
-        }
     }
 }

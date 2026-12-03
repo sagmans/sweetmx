@@ -32,6 +32,8 @@ final class GestureCoordinator {
     var onAction: ((TrackpadGesture, BindingAction, UInt64) -> Void)?
     /// Called whenever `notice` changes so the status menu stays synchronized.
     var onNoticeChange: ((GestureNotice) -> Void)?
+    /// Notified once first-enable gesture guidance is recorded so durable settings stay synced.
+    var onGuidanceShownChange: (() -> Void)?
 
     private(set) var notice: GestureNotice = .none {
         didSet {
@@ -179,6 +181,7 @@ final class GestureCoordinator {
         let conflicts = notice.conflicts
         guard !conflicts.isEmpty, !preferences.bool(forKey: Self.guidanceShownKey) else { return }
         preferences.set(true, forKey: Self.guidanceShownKey)
+        onGuidanceShownChange?()
         guidancePanel.show(conflicts: conflicts)
     }
 }

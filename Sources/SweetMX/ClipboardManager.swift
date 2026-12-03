@@ -172,7 +172,7 @@ final nonisolated class ClipboardManager: @unchecked Sendable {
     static let readAccessDidChange = Notification.Name("sweetmx.clipboardReadAccess.didChange")
     /// Posted after history changes so views refresh without polling; shared so poster and observers cannot drift.
     static let historyDidUpdate = Notification.Name("sweetmx.clipboardHistory.didUpdate")
-    private static let capturePausedKey = "ClipboardCapturePaused"
+    static let capturePausedKey = "ClipboardCapturePaused"
     private static let privateDirectoryMode = 0o700
     /// Share of the expiry sweep interval the system may delay a sweep by. Reads already hide expired clips,
     /// so only the on-disk removal waits a few minutes against a retention of days, and the slack lets macOS
@@ -239,6 +239,8 @@ final nonisolated class ClipboardManager: @unchecked Sendable {
     /// "Copied from".
     private let ownBundleID: String?
     private let capturePreferences: UserDefaults?
+    /// Notified whenever the user toggles clipboard capture pause so durable settings stay synced.
+    @MainActor var onCapturePausedChange: ((Bool) -> Void)?
     @MainActor private(set) var isCapturePaused: Bool
     private var lastChangeCount: Int = 0
     @MainActor private(set) var readAccess: ClipboardReadAccess
@@ -386,6 +388,7 @@ final nonisolated class ClipboardManager: @unchecked Sendable {
     func toggleCapturePaused() {
         isCapturePaused.toggle()
         capturePreferences?.set(isCapturePaused, forKey: Self.capturePausedKey)
+        onCapturePausedChange?(isCapturePaused)
         if isCapturePaused {
             stopMonitoring()
         } else {

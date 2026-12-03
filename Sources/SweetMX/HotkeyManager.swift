@@ -76,6 +76,8 @@ final class HotkeyManager {
     /// Optional conflict check owned by another subsystem (such as the window manager); returns a
     /// human-readable owner description when `chord` is already claimed.
     var externalConflict: ((KeyChord) -> String?)?
+    /// Notified whenever a launcher shortcut preference is persisted so durable settings stay synced.
+    var onPreferenceChange: (() -> Void)?
     private var eventHandler: EventHandlerRef?
     private var active: [HotkeyMode: Registration] = [:]
     private var nextID: UInt32 = 1
@@ -92,7 +94,7 @@ final class HotkeyManager {
     }
 
     func preferredPreset(for mode: HotkeyMode) -> HotkeyPreset {
-        preferences.string(forKey: preferenceKey(for: mode)).flatMap(HotkeyPreset.init(rawValue:)) ?? mode.defaultPreset
+        preferences.string(forKey: Self.preferenceKey(for: mode)).flatMap(HotkeyPreset.init(rawValue:)) ?? mode.defaultPreset
     }
 
     func activePreset(for mode: HotkeyMode) -> HotkeyPreset? {
@@ -122,7 +124,8 @@ final class HotkeyManager {
         guard installHandler() else { return .unavailable }
         let result = register(preset, for: mode)
         if result == .chosen {
-            preferences.set(preset.rawValue, forKey: preferenceKey(for: mode))
+            preferences.set(preset.rawValue, forKey: Self.preferenceKey(for: mode))
+            onPreferenceChange?()
         }
         return result
     }
@@ -175,8 +178,8 @@ final class HotkeyManager {
         return .chosen
     }
 
-    private func preferenceKey(for mode: HotkeyMode) -> String {
-        Self.preferencePrefix + mode.rawValue
+    static func preferenceKey(for mode: HotkeyMode) -> String {
+        preferencePrefix + mode.rawValue
     }
 
     private func installHandler() -> Bool {
