@@ -24,6 +24,13 @@ final class ScratchpadStyler {
         let delta: Int
     }
 
+    /// Pending restyle state separating synchronous keystrokes from deferred IME edits (`nil` = full restyle).
+    private enum RestyleState {
+        case clean
+        case pending(PendingEdit?)
+        case deferredDuringIME(PendingEdit?)
+    }
+
     private enum FenceParity {
         case codeFence
         case codeBlockLine
@@ -54,9 +61,7 @@ final class ScratchpadStyler {
     private var hasBlockquotes = false
     private var lastActiveLines: ClosedRange<Int>?
     private var isApplyingStyles = false
-    private var pendingEdit: PendingEdit?
-    private var needsFullRestyle = true
-    private var deferredEditDuringIME = false
+    private var restyleState: RestyleState = .pending(nil)
     private var geometryDirty = true
     private var lastLayoutWidth: CGFloat = 0
     private var lastViewportRect: NSRect = .null
@@ -68,14 +73,18 @@ final class ScratchpadStyler {
     /// Records the edited character range from `NSTextStorageDelegate` so `restyleAfterTextChange`
     /// only re-attributes lines touched by the edit (plus any fence/active-line transitions).
     func recordEditedCharacters(range: NSRange, changeInLength delta: Int, duringIME: Bool) {
-        if duringIME {
-            deferredEditDuringIME = true
+        let nextEdit: PendingEdit? = switch restyleState {
+        case .clean:
+            PendingEdit(range: range, delta: delta)
+        case .pending, .deferredDuringIME:
+            nil
         }
-        if pendingEdit != nil {
-            needsFullRestyle = true
-            return
+        switch (restyleState, duringIME) {
+        case (.deferredDuringIME, _), (_, true):
+            restyleState = .deferredDuringIME(nextEdit)
+        case (.clean, false), (.pending, false):
+            restyleState = .pending(nextEdit)
         }
-        pendingEdit = PendingEdit(range: range, delta: delta)
     }
 
     /// Marks cached viewport drawing geometry dirty after container-width changes.
@@ -83,10 +92,16 @@ final class ScratchpadStyler {
         geometryDirty = true
     }
 
-    /// Applies styling deferred during IME composition when marked text closes without `textDidChange`.
-    func flushDeferredIMEIfNeeded(in textView: ScratchpadTextView) {
-        guard deferredEditDuringIME || pendingEdit != nil || needsFullRestyle else { return }
-        _ = restyleAfterTextChange(in: textView)
+    /// Applies styling deferred during IME composition when marked text closes without `textDidChange`,
+    /// returning the refreshed task summary only when a restyle ran.
+    func flushDeferredIMEIfNeeded(in textView: ScratchpadTextView) -> MarkdownSyntax.TaskSummary? {
+        guard !textView.hasMarkedText() else { return nil }
+        switch restyleState {
+        case .clean:
+            return nil
+        case .pending, .deferredDuringIME:
+            return restyleAfterTextChange(in: textView)
+        }
     }
 
     /// Parses the document once, updates only changed lines in `NSTextStorage` (or the full buffer
@@ -96,18 +111,26 @@ final class ScratchpadStyler {
             return lastTaskSummary
         }
         if textView.hasMarkedText() {
-            deferredEditDuringIME = true
+            switch restyleState {
+            case .clean:
+                restyleState = .deferredDuringIME(nil)
+            case let .pending(edit), let .deferredDuringIME(edit):
+                restyleState = .deferredDuringIME(edit)
+            }
             return lastTaskSummary
         }
-        deferredEditDuringIME = false
 
         isApplyingStyles = true
         defer { isApplyingStyles = false }
 
-        let edit = pendingEdit
-        let forceFull = fullRestyle || needsFullRestyle || parsedLines.isEmpty || edit == nil
-        pendingEdit = nil
-        needsFullRestyle = false
+        let edit: PendingEdit? = switch restyleState {
+        case .clean:
+            nil
+        case let .pending(pending), let .deferredDuringIME(pending):
+            pending
+        }
+        let forceFull = fullRestyle || parsedLines.isEmpty || edit == nil
+        restyleState = .clean
 
         let previousLines = parsedLines
         let previousActiveLines = lastActiveLines
@@ -163,24 +186,27 @@ final class ScratchpadStyler {
     /// Updates active-line syntax reveal on selection changes without re-parsing the document.
     ///
     /// Skips work when a character edit is pending so `textDidChange` performs a single incremental
-    /// pass instead of racing ahead with a duplicate full restyle.
-    func restyleAfterSelectionChange(in textView: ScratchpadTextView) {
-        guard !isApplyingStyles, !textView.hasMarkedText(), let storage = textView.textStorage else { return }
-        if deferredEditDuringIME {
-            _ = restyleAfterTextChange(in: textView)
-            return
+    /// pass instead of racing ahead with a duplicate full restyle. Returns a refreshed `TaskSummary`
+    /// only when a deferred IME or fallback restyle ran so `Coordinator` can sync the model.
+    func restyleAfterSelectionChange(in textView: ScratchpadTextView) -> MarkdownSyntax.TaskSummary? {
+        guard !isApplyingStyles, !textView.hasMarkedText(), let storage = textView.textStorage else { return nil }
+        switch restyleState {
+        case .deferredDuringIME:
+            return restyleAfterTextChange(in: textView)
+        case .pending:
+            return nil
+        case .clean:
+            break
         }
-        guard pendingEdit == nil, !needsFullRestyle else { return }
         let expectedLength = parsedLines.last.map { NSMaxRange($0.fullRange) } ?? 0
         guard !parsedLines.isEmpty, expectedLength == storage.length else {
-            _ = restyleAfterTextChange(in: textView, fullRestyle: true)
-            return
+            return restyleAfterTextChange(in: textView, fullRestyle: true)
         }
 
         let activeLines = MarkdownSyntax.lineRange(in: parsedLines, forUTF16Selection: textView.selectedRange())
         let styles = ScratchpadStylePalette.shared
         updateTypingAttributes(in: textView, activeLines: activeLines, styles: styles)
-        guard activeLines != lastActiveLines else { return }
+        guard activeLines != lastActiveLines else { return nil }
 
         isApplyingStyles = true
         defer { isApplyingStyles = false }
@@ -203,6 +229,7 @@ final class ScratchpadStyler {
 
         geometryDirty = true
         textView.needsDisplay = true
+        return nil
     }
 
     /// Returns the checkbox target whose hit rect contains `point`, rebuilding visible geometry only if dirty.
@@ -354,8 +381,13 @@ final class ScratchpadStyler {
         to storage: NSTextStorage,
         styles: ScratchpadStylePalette
     ) {
-        guard line.range.length > 0 else { return }
         let fullRange = line.fullRange.clamped(toUTF16Length: storage.length)
+        guard line.range.length > 0 else {
+            if fullRange.length > 0, case .codeBlockLine = line.kind {
+                storage.addAttributes(styles.codeBlockAttributes, range: fullRange)
+            }
+            return
+        }
         switch line.kind {
         case .paragraph:
             storage.addAttribute(.paragraphStyle, value: styles.bodyParagraph, range: fullRange)
@@ -539,7 +571,19 @@ final class ScratchpadStyler {
         let glyphRange = layoutManager.glyphRange(forBoundingRect: containerRect, in: textContainer)
         guard glyphRange.length > 0 else { return nil }
         let charRange = layoutManager.characterRange(forGlyphRange: glyphRange, actualGlyphRange: nil)
-        return MarkdownSyntax.lineRange(in: parsedLines, forUTF16Selection: charRange)
+        let range = MarkdownSyntax.lineRange(in: parsedLines, forUTF16Selection: charRange)
+        let textLength = (textView.string as NSString).length
+        let lastIndex = parsedLines.count - 1
+        if NSMaxRange(charRange) == textLength,
+           range.upperBound + 1 == lastIndex,
+           parsedLines[lastIndex].fullRange.length == 0
+        {
+            let extraRect = layoutManager.extraLineFragmentRect
+            if !extraRect.isNull, !extraRect.isEmpty, extraRect.intersects(containerRect) {
+                return range.lowerBound ... lastIndex
+            }
+        }
+        return range
     }
 
     private func rebuildCheckboxTargets(in textView: ScratchpadTextView, lineRange: ClosedRange<Int>) {

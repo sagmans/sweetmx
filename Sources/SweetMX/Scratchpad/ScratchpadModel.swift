@@ -43,8 +43,9 @@ final class ScratchpadModel {
     /// Whether the scratchpad panel is currently presented, driving open/close transitions.
     var isPresented = false
 
-    /// Registered by the active editor to apply `Clear Done` as a single native `⌘Z`-undoable edit.
-    @ObservationIgnored var onApplyClearDone: ((_ updatedText: String) -> Void)?
+    /// Registered by the active editor to commit any active IME text and apply `Clear Done`
+    /// as a single native `⌘Z`-undoable edit.
+    @ObservationIgnored var onApplyClearDone: (() -> Void)?
     /// Set by the controller so header close button and `Esc` follow one dismiss path.
     @ObservationIgnored var onDismiss: () -> Void = {}
 
@@ -102,28 +103,31 @@ final class ScratchpadModel {
     }
 
     /// Records text edited directly inside `ScratchpadTextView` using the editor's already-parsed
-    /// task summary, avoiding both redundant Markdown parsing and unnecessary SwiftUI invalidations.
+    /// task summary, avoiding both redundant Markdown parsing and spurious saves on summary-only refreshes.
     func userDidEditText(_ newText: String, taskSummary nextSummary: MarkdownSyntax.TaskSummary) {
         guard isEditable else { return }
+        let textChanged = newText != text
         text = newText
         updateDerivedFlags(text: newText, summary: nextSummary)
-        store.updateText(newText)
+        if textChanged {
+            store.updateText(newText)
+        }
     }
 
     /// Clears every safely clearable completed task through the editor's native undo stack when
     /// attached, or directly through the model when headless.
     func clearDoneTasks() {
         guard isEditable else { return }
+        if let onApplyClearDone {
+            onApplyClearDone()
+            return
+        }
         let result = MarkdownSyntax.clearCompletedTasks(in: text)
         guard result.removedCount > 0 else { return }
-        if let onApplyClearDone {
-            onApplyClearDone(result.text)
-        } else {
-            text = result.text
-            updateDerivedFlags(text: result.text, summary: MarkdownSyntax.taskSummary(in: result.text))
-            externalTextRevision &+= 1
-            store.updateText(result.text)
-        }
+        text = result.text
+        updateDerivedFlags(text: result.text, summary: MarkdownSyntax.taskSummary(in: result.text))
+        externalTextRevision &+= 1
+        store.updateText(result.text)
     }
 
     /// Synchronously persists any dirty valid edit to disk.

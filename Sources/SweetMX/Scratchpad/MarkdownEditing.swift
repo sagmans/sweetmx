@@ -225,29 +225,13 @@ extension MarkdownSyntax {
         )
     }
 
-    /// Counts completed, total, and safely clearable completed tasks across pre-parsed lines.
+    /// Counts completed, total, and safely clearable completed tasks across pre-parsed lines in one O(L) pass.
     static func taskSummary(units: [UInt16], lines: [LineInfo]) -> TaskSummary {
-        var completed = 0
-        var total = 0
-        for line in lines {
-            guard case let .task(task) = line.kind else { continue }
-            total += 1
-            if task.checked {
-                completed += 1
-            }
-        }
-        guard completed > 0 else {
-            return TaskSummary(completed: 0, total: total, clearable: 0)
-        }
-
-        let removable = removableLineSet(units: units, lines: lines)
         var clearable = 0
-        for (index, line) in lines.enumerated() {
-            if case let .task(task) = line.kind, task.checked, removable.contains(index) {
-                clearable += 1
-            }
+        let counts = scanTaskSubtrees(units: units, lines: lines) { _ in
+            clearable += 1
         }
-        return TaskSummary(completed: completed, total: total, clearable: clearable)
+        return TaskSummary(completed: counts.completed, total: counts.total, clearable: clearable)
     }
 
     /// Counts completed, total, and safely clearable completed tasks across `text`.
@@ -262,18 +246,16 @@ extension MarkdownSyntax {
     static func clearCompletedTasks(in text: String) -> (text: String, removedCount: Int) {
         let units = Array(text.utf16)
         let lines = parse(units: units, includeInline: false)
-        let removable = removableLineSet(units: units, lines: lines)
-        guard !removable.isEmpty else { return (text, 0) }
-
+        var removalDelta = [Int](repeating: 0, count: lines.count + 1)
         var removedTasks = 0
-        for index in removable {
-            if case let .task(task) = lines[index].kind, task.checked {
-                removedTasks += 1
-            }
+        scanTaskSubtrees(units: units, lines: lines) { range in
+            removalDelta[range.lowerBound] += 1
+            removalDelta[range.upperBound] -= 1
+            removedTasks += 1
         }
         guard removedTasks > 0 else { return (text, 0) }
 
-        let keptIndices = keptLineIndicesAfterRemoval(units: units, lines: lines, removable: removable)
+        let keptIndices = keptLineIndicesAfterRemoval(units: units, lines: lines, removalDelta: removalDelta)
         let rebuilt = rebuildText(units: units, lines: lines, keptIndices: keptIndices)
         return (rebuilt, removedTasks)
     }
@@ -318,58 +300,112 @@ extension MarkdownSyntax {
         }
     }
 
-    private static func removableLineSet(units: [UInt16], lines: [LineInfo]) -> Set<Int> {
-        let indents = lines.map { visualIndent(units, range: $0.range) }
-        let blanks = lines.map { isBlank(units, range: $0.range) }
-        var removable = Set<Int>()
+    private struct TaskSubtreeFrame {
+        let startIndex: Int
+        let indent: Int
+        var lastNonBlank: Int
+        var hasUnchecked: Bool
+    }
+
+    private static func taskCheckedState(_ kind: LineKind) -> Bool? {
+        if case let .task(task) = kind {
+            return task.checked
+        }
+        return nil
+    }
+
+    private static func popTaskFrame(
+        _ stack: inout [TaskSubtreeFrame],
+        onClearableRange: (Range<Int>) -> Void
+    ) {
+        let frame = stack.removeLast()
+        if !stack.isEmpty {
+            let parentIndex = stack.count - 1
+            stack[parentIndex].lastNonBlank = max(stack[parentIndex].lastNonBlank, frame.lastNonBlank)
+            if frame.hasUnchecked {
+                stack[parentIndex].hasUnchecked = true
+            }
+        }
+        if !frame.hasUnchecked {
+            onClearableRange(frame.startIndex ..< (frame.lastNonBlank + 1))
+        }
+    }
+
+    private static func advanceTaskStack(
+        at index: Int,
+        indent: Int,
+        taskState: Bool?,
+        stack: inout [TaskSubtreeFrame],
+        onClearableRange: (Range<Int>) -> Void
+    ) {
+        while let top = stack.last, top.indent >= indent {
+            popTaskFrame(&stack, onClearableRange: onClearableRange)
+        }
+        if !stack.isEmpty {
+            let topIndex = stack.count - 1
+            stack[topIndex].lastNonBlank = index
+            if taskState == false {
+                stack[topIndex].hasUnchecked = true
+            }
+        }
+        if taskState == true {
+            stack.append(TaskSubtreeFrame(startIndex: index, indent: indent, lastNonBlank: index, hasUnchecked: false))
+        }
+    }
+
+    /// Visits every clearable checked task's subtree range in a single O(L) monotonic-stack pass
+    /// without per-line heap allocations, returning total and completed task counts.
+    @discardableResult
+    private static func scanTaskSubtrees(
+        units: [UInt16],
+        lines: [LineInfo],
+        onClearableRange: (Range<Int>) -> Void
+    ) -> (total: Int, completed: Int) {
+        var total = 0
+        var completed = 0
+        var stack: [TaskSubtreeFrame] = []
 
         for (index, line) in lines.enumerated() {
-            guard !removable.contains(index),
-                  case let .task(task) = line.kind,
-                  task.checked
-            else { continue }
-
-            let subtreeEnd = subtreeEndIndex(after: index, baseIndent: indents[index], indents: indents, blanks: blanks)
-            let hasUncheckedChild = ((index + 1) ..< subtreeEnd).contains { child in
-                if case let .task(childTask) = lines[child].kind, !childTask.checked {
-                    return true
-                }
-                return false
-            }
-            if !hasUncheckedChild {
-                for lineIndex in index ..< subtreeEnd {
-                    removable.insert(lineIndex)
+            let taskState = taskCheckedState(line.kind)
+            if let checked = taskState {
+                total += 1
+                if checked {
+                    completed += 1
                 }
             }
-        }
-        return removable
-    }
-
-    private static func subtreeEndIndex(after parentIndex: Int, baseIndent: Int, indents: [Int], blanks: [Bool]) -> Int {
-        var cursor = parentIndex + 1
-        var lastNonBlankInSubtree = parentIndex + 1
-        while cursor < indents.count {
-            if blanks[cursor] {
-                cursor += 1
+            if stack.isEmpty {
+                if taskState == true {
+                    let indent = visualIndent(units, range: line.range)
+                    stack.append(TaskSubtreeFrame(startIndex: index, indent: indent, lastNonBlank: index, hasUnchecked: false))
+                }
                 continue
             }
-            if indents[cursor] > baseIndent {
-                cursor += 1
-                lastNonBlankInSubtree = cursor
-            } else {
-                break
+            if taskState == nil, isBlank(units, range: line.range) {
+                continue
             }
+            let indent = visualIndent(units, range: line.range)
+            advanceTaskStack(at: index, indent: indent, taskState: taskState, stack: &stack, onClearableRange: onClearableRange)
         }
-        return lastNonBlankInSubtree
+
+        while !stack.isEmpty {
+            popTaskFrame(&stack, onClearableRange: onClearableRange)
+        }
+        return (total, completed)
     }
 
-    private static func keptLineIndicesAfterRemoval(units: [UInt16], lines: [LineInfo], removable: Set<Int>) -> [Int] {
+    private static func keptLineIndicesAfterRemoval(
+        units: [UInt16],
+        lines: [LineInfo],
+        removalDelta: [Int]
+    ) -> [Int] {
         var kept: [Int] = []
-        kept.reserveCapacity(lines.count - removable.count)
+        kept.reserveCapacity(lines.count)
         var droppedSinceLastKept = false
+        var removalDepth = 0
 
         for index in lines.indices {
-            if removable.contains(index) {
+            removalDepth += removalDelta[index]
+            if removalDepth > 0 {
                 droppedSinceLastKept = true
                 continue
             }
