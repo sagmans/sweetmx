@@ -35,6 +35,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         static let appNeedsRelaunch = "SweetMX – relaunch to enable paste"
         static let search = "Search Applications"
         static let clipboard = "Clipboard History"
+        static let scratchpad = "Quick Scratchpad"
         static let shortcuts = "Global Shortcuts"
         static let retry = "Retry Global Shortcuts"
         static let quit = "Quit SweetMX"
@@ -55,6 +56,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var hotkeyManager: HotkeyManager?
     private var appSettingsStore: AppSettingsStore?
     private var launcher: LauncherController?
+    private var scratchpad: ScratchpadController?
     private var appIndexer: ApplicationIndexer?
     private var clipboardManager: ClipboardManager?
     private var statusItem: NSStatusItem?
@@ -124,6 +126,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // The model owns launcher state; the controller presents it and forwards input.
         let launcherModel = LauncherModel()
         let launcher = LauncherController(model: launcherModel)
+        launcher.setInProcessPasteTargetProvider { [weak self] in self?.scratchpad }
         self.launcher = launcher
 
         // Start indexing asynchronously.
@@ -148,8 +151,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         // Initialize hotkey manager and share shortcut conflict ownership with the window manager.
         let hotkeyManager = HotkeyManager { [weak self] mode in
-            let searchMode: SearchMode = mode == .clipboard ? .clipboard : .applications
-            self?.toggleWindow(mode: searchMode)
+            switch mode {
+            case .application:
+                self?.toggleWindow(mode: .applications)
+            case .clipboard:
+                self?.toggleWindow(mode: .clipboard)
+            case .scratchpad:
+                self?.toggleScratchpad()
+            }
         }
         hotkeyManager.externalConflict = { [weak self] chord in
             self?.windowManager.activeBindingDescription(for: chord)
@@ -207,6 +216,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // Before the stores flush: windows are what the user sees first if quitting is cut short.
         windowManager.stopForExit()
         hotkeyManager?.stop()
+        // Flush scratchpad frame + Markdown before syncing settings so a debounced resize lands in app-settings.json.
+        scratchpad?.flushPendingPersistence()
         appSettingsStore?.syncFromDefaultsAndSave()
         clipboardManager?.flushPendingPersistence()
         launcher?.flushPendingPersistence()
@@ -257,6 +268,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let menu = NSMenu(title: MenuTitle.app)
         addStatusAction(to: menu, title: MenuTitle.search, action: #selector(openAppSearchFromMenu))
         addStatusAction(to: menu, title: MenuTitle.clipboard, action: #selector(openClipboardFromMenu))
+        addStatusAction(to: menu, title: MenuTitle.scratchpad, action: #selector(openScratchpadFromMenu))
         menu.addItem(pasteRelaunch.item)
         // Refreshes paste permission and live trackpad gesture conflicts each time the menu opens.
         menu.delegate = self
@@ -349,6 +361,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         openFromMenu(mode: .clipboard)
     }
 
+    @objc private func openScratchpadFromMenu() {
+        // Let AppKit finish tracking the menu before the scratchpad takes keyboard focus.
+        DispatchQueue.main.async { [weak self] in self?.ensureScratchpadController().show() }
+    }
+
     private func openFromMenu(mode: SearchMode) {
         // Let AppKit finish tracking the menu before the launcher takes keyboard focus.
         DispatchQueue.main.async { [weak self] in self?.launcher?.show(mode: mode) }
@@ -368,7 +385,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard let hotkeyManager, let item = statusItem?.menu?.item(withTitle: MenuTitle.shortcuts) else { return }
         let menu = NSMenu(title: MenuTitle.shortcuts)
         for mode in HotkeyMode.allCases {
-            let title = mode == .application ? MenuTitle.search : MenuTitle.clipboard
+            let title: String = switch mode {
+            case .application: MenuTitle.search
+            case .clipboard: MenuTitle.clipboard
+            case .scratchpad: MenuTitle.scratchpad
+            }
             let modeItem = NSMenuItem(title: title, action: nil, keyEquivalent: "")
             modeItem.submenu = shortcutOptions(for: mode, title: title, manager: hotkeyManager)
             menu.addItem(modeItem)
@@ -377,7 +398,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         let search = hotkeyManager.activePreset(for: .application)?.keyChord.symbolLabel ?? MenuTitle.noActiveShortcut
         let clipboard = hotkeyManager.activePreset(for: .clipboard)?.keyChord.symbolLabel ?? MenuTitle.noActiveShortcut
-        launcher?.setSearchShortcutHelp("\(MenuTitle.searchHelp) \(MenuTitle.search) \(search). \(MenuTitle.clipboard) \(clipboard).")
+        let scratchpadShortcut = hotkeyManager.activePreset(for: .scratchpad)?.keyChord.symbolLabel ?? MenuTitle.noActiveShortcut
+        launcher?.setSearchShortcutHelp(
+            "\(MenuTitle.searchHelp) \(MenuTitle.search) \(search). \(MenuTitle.clipboard) \(clipboard). \(MenuTitle.scratchpad) \(scratchpadShortcut)."
+        )
     }
 
     private func shortcutOptions(for mode: HotkeyMode, title: String, manager: HotkeyManager) -> NSMenu {
@@ -433,5 +457,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             appIndexer?.refreshIfMonitoringUnavailable()
         }
         launcher?.toggle(mode: mode)
+    }
+
+    private func toggleScratchpad() {
+        ensureScratchpadController().toggle()
+    }
+
+    /// Lazily constructs `ScratchpadController` on first use so startup and idle budgets stay flat.
+    private func ensureScratchpadController() -> ScratchpadController {
+        if let scratchpad {
+            return scratchpad
+        }
+        let created = ScratchpadController()
+        scratchpad = created
+        return created
     }
 }

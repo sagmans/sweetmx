@@ -2,6 +2,17 @@ import AppKit
 import OSLog
 import SwiftUI
 
+/// In-process non-activating text surface (such as Quick Scratchpad) that receives replayed
+/// clipboard text directly without posting `CGEvent` keyboard shortcuts to background apps.
+protocol InProcessPasteTarget: AnyObject {
+    /// True when this surface currently owns key focus and should receive clipboard replays.
+    var isActivePasteTarget: Bool { get }
+    /// Inserts plain text at the current selection as one undoable edit; returns false if read-only.
+    func insertPastedText(_ text: String) -> Bool
+    /// Restores key focus to this surface after the launcher dismisses.
+    func restoreKeyFocus()
+}
+
 /// Keep ownership of the clipboard and the intended app tied to a single replay.
 final class ClipboardReplay {
     /// Posted when Return-paste is blocked by the missing permission, so the menu bar can keep
@@ -25,7 +36,11 @@ final class ClipboardReplay {
         category: "clipboardReplay"
     )
 
+    /// Supplies an active in-process text target (such as Quick Scratchpad) when key before opening.
+    var inProcessTargetProvider: (() -> (any InProcessPasteTarget)?)?
+
     private var origin: NSRunningApplication?
+    private var activeInProcessTarget: (any InProcessPasteTarget)?
     private var pendingPaste: DispatchWorkItem?
     private var feedback: ClipboardPasteFeedback?
 
@@ -40,36 +55,26 @@ final class ClipboardReplay {
         pendingPaste?.cancel()
         pendingPaste = nil
         feedback?.hide()
-        origin = workspace.frontmostApplication
+        if let target = inProcessTargetProvider?(), target.isActivePasteTarget {
+            activeInProcessTarget = target
+            origin = nil
+        } else {
+            activeInProcessTarget = nil
+            origin = workspace.frontmostApplication
+        }
     }
 
     func end() {
         origin = nil
+        activeInProcessTarget = nil
     }
 
     func replay(_ item: ClipboardItem, pasteAutomatically: Bool = true, dismiss: () -> Void) {
-        let representation: (data: Data, type: NSPasteboard.PasteboardType)?
-        do {
-            representation = item.contentType == .text
-                ? (data: Data(item.content.utf8), type: NSPasteboard.PasteboardType.string)
-                : try item.imageRepresentation()
-        } catch {
-            // The image file is read only now, so a file removed or changed since capture surfaces here.
-            logger.error("Cannot read clipboard history image for replay: clip=\(item.id, privacy: .public) \(ClipboardImagePayload.failureSummary(error), privacy: .public)")
-            showFeedback(copyFailureMessage, kind: .failure)
+        if let inProcessTarget = activeInProcessTarget {
+            replayInProcess(item, to: inProcessTarget, pasteAutomatically: pasteAutomatically, dismiss: dismiss)
             return
         }
-        guard let representation else {
-            logger.error("Cannot replay clipboard history image with invalid or unsupported data")
-            showFeedback(copyFailureMessage, kind: .failure)
-            return
-        }
-
-        guard let ownership = pasteboard.replayData(representation.data, forType: representation.type, source: item.sourceBundleID) else {
-            logger.error("Clipboard history replay could not take pasteboard ownership")
-            showFeedback(copyFailureMessage, kind: .failure)
-            return
-        }
+        guard let ownership = writeReplayToPasteboard(item) else { return }
 
         let target = origin
         dismiss()
@@ -86,6 +91,58 @@ final class ClipboardReplay {
         }
         pendingPaste = request
         DispatchQueue.main.asyncAfter(deadline: .now() + pasteDelay, execute: request)
+    }
+
+    /// Handles clipboard replay while an in-process panel (Quick Scratchpad) owns key focus,
+    /// inserting text directly and falling back to copy-only + toast without ever posting `⌘V`.
+    private func replayInProcess(
+        _ item: ClipboardItem,
+        to target: any InProcessPasteTarget,
+        pasteAutomatically: Bool,
+        dismiss: () -> Void
+    ) {
+        if item.contentType == .text, pasteAutomatically {
+            dismiss()
+            target.restoreKeyFocus()
+            if target.insertPastedText(item.content) {
+                return
+            }
+            if writeReplayToPasteboard(item) != nil {
+                showFeedback(copiedMessage, kind: .confirmation)
+            }
+            return
+        }
+
+        guard writeReplayToPasteboard(item) != nil else { return }
+        dismiss()
+        target.restoreKeyFocus()
+        showFeedback(copiedMessage, kind: .confirmation)
+    }
+
+    private func writeReplayToPasteboard(_ item: ClipboardItem) -> Int? {
+        let representation: (data: Data, type: NSPasteboard.PasteboardType)?
+        do {
+            representation = item.contentType == .text
+                ? (data: Data(item.content.utf8), type: NSPasteboard.PasteboardType.string)
+                : try item.imageRepresentation()
+        } catch {
+            // The image file is read only now, so a file removed or changed since capture surfaces here.
+            logger.error("Cannot read clipboard history image for replay: clip=\(item.id, privacy: .public) \(ClipboardImagePayload.failureSummary(error), privacy: .public)")
+            showFeedback(copyFailureMessage, kind: .failure)
+            return nil
+        }
+        guard let representation else {
+            logger.error("Cannot replay clipboard history image with invalid or unsupported data")
+            showFeedback(copyFailureMessage, kind: .failure)
+            return nil
+        }
+
+        guard let ownership = pasteboard.replayData(representation.data, forType: representation.type, source: item.sourceBundleID) else {
+            logger.error("Clipboard history replay could not take pasteboard ownership")
+            showFeedback(copyFailureMessage, kind: .failure)
+            return nil
+        }
+        return ownership
     }
 
     private func requestPaste(to target: NSRunningApplication?, ownership: Int) {

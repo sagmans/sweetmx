@@ -29,6 +29,10 @@ final class LauncherController: NSObject, NSWindowDelegate {
     private var removalsReleased = 0
     /// Watches confirmation sheets, which take key status from the panel while open.
     private var sheetObserver: NSObjectProtocol?
+    /// Supplies an active in-process panel (Quick Scratchpad) so Esc restores focus cleanly.
+    private var inProcessPasteTargetProvider: (() -> (any InProcessPasteTarget)?)?
+    /// In-process panel that held key focus when the launcher opened; restored on Esc or toggle-off.
+    private var returnFocusTarget: (any InProcessPasteTarget)?
 
     /// Whether a launcher session is open, for the hotkey toggle. The model is the only source: it turns
     /// false the moment `hide()` runs, so a panel that is fading out counts as hidden and a second hotkey
@@ -54,7 +58,9 @@ final class LauncherController: NSObject, NSWindowDelegate {
         panel.delegate = self
         panel.keyHandler = { [weak self] key in self?.handle(key) ?? false }
         // Weak, because the model outlives a closed controller and must not keep it alive.
-        model.onDismiss = { [weak self] in self?.hide() }
+        model.onDismiss = { [weak self] in self?.hide(restoreInProcessFocus: true) }
+        model.onDismissAfterAppLaunch = { [weak self] in self?.hide(restoreInProcessFocus: false) }
+        model.onDismissForClipReplay = { [weak self] in self?.hide(restoreInProcessFocus: false) }
         observeSheetFocus()
     }
 
@@ -76,7 +82,7 @@ final class LauncherController: NSObject, NSWindowDelegate {
             model.switchMode(to: mode)
             resizeAfterModeSwitch()
         } else {
-            hide()
+            hide(restoreInProcessFocus: true)
         }
     }
 
@@ -90,6 +96,11 @@ final class LauncherController: NSObject, NSWindowDelegate {
         cancelPendingResize()
         panel.ignoresMouseEvents = false
         panel.dropsKeyEvents = false
+        if let target = inProcessPasteTargetProvider?(), target.isActivePasteTarget {
+            returnFocusTarget = target
+        } else {
+            returnFocusTarget = nil
+        }
         model.show(mode: mode)
         guard resizeAndPosition() else {
             // Without a screen there is nowhere to draw. Take the normal close path, not just the model's:
@@ -104,29 +115,33 @@ final class LauncherController: NSObject, NSWindowDelegate {
     }
 
     /// Closes the panel and ends the session. A sheet is dismissed first, or it would be orphaned.
-    func hide() {
+    func hide(restoreInProcessFocus: Bool = false) {
+        let targetToRefocus = restoreInProcessFocus ? returnFocusTarget : nil
+        returnFocusTarget = nil
         cancelConfirmation()
         cancelPendingResize()
         model.hide()
-        guard panel.isVisible, closeTask == nil else { return }
-        // The model's close state drives the fade; the window must outlive it, or the motion is never seen.
-        let duration = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-            ? DesignTokens.Motion.reducedFade
-            : DesignTokens.Motion.closeDuration
-        // The fade keeps the panel key, so without this a second Return would replay the clip and typing
-        // would start a search in a hidden field. Keys are swallowed in `handle`; clicks are dropped here.
-        panel.ignoresMouseEvents = true
-        panel.dropsKeyEvents = true
-        closeTask = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(duration))
-            guard let self, !Task.isCancelled else { return }
-            closeTask = nil
-            panel.orderOut(nil)
-            // After the fade, so the preview does not blank while it is still visible.
-            let removals = model.clips.removalsFinished
-            imageCache.releaseHidden(clipsWereRemoved: removals != removalsReleased)
-            removalsReleased = removals
+        if panel.isVisible, closeTask == nil {
+            // The model's close state drives the fade; the window must outlive it, or the motion is never seen.
+            let duration = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+                ? DesignTokens.Motion.reducedFade
+                : DesignTokens.Motion.closeDuration
+            // The fade keeps the panel key, so without this a second Return would replay the clip and typing
+            // would start a search in a hidden field. Keys are swallowed in `handle`; clicks are dropped here.
+            panel.ignoresMouseEvents = true
+            panel.dropsKeyEvents = true
+            closeTask = Task { [weak self] in
+                try? await Task.sleep(for: .seconds(duration))
+                guard let self, !Task.isCancelled else { return }
+                closeTask = nil
+                panel.orderOut(nil)
+                // After the fade, so the preview does not blank while it is still visible.
+                let removals = model.clips.removalsFinished
+                imageCache.releaseHidden(clipsWereRemoved: removals != removalsReleased)
+                removalsReleased = removals
+            }
         }
+        targetToRefocus?.restoreKeyFocus()
     }
 
     /// A confirmation belongs to one session, so it cannot survive a reopen, hide or mode switch.
@@ -150,6 +165,12 @@ final class LauncherController: NSObject, NSWindowDelegate {
     /// Applies the clipboard history once it has loaded.
     func setClipboardManager(_ manager: ClipboardManager) {
         model.setClipboardManager(manager)
+    }
+
+    /// Wires an in-process paste target (Quick Scratchpad) for direct clip insertion and Esc focus return.
+    func setInProcessPasteTargetProvider(_ provider: @escaping () -> (any InProcessPasteTarget)?) {
+        inProcessPasteTargetProvider = provider
+        model.setInProcessPasteTargetProvider(provider)
     }
 
     /// Lets the app delegate save delayed recents on quit without reaching into the model graph.
