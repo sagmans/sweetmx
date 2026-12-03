@@ -21,6 +21,8 @@ public final class WindowEngine: @unchecked Sendable {
         public var scope: Set<pid_t>?
         /// Optional on-disk crash rescue snapshot path; nil disables disk persistence (e.g. benchmarks).
         public var rescueFileURL: URL?
+        /// Optional on-disk layout session snapshot path; nil disables session persistence (e.g. benchmarks).
+        public var sessionFileURL: URL?
         /// Answers whether SweetMX may still control this Mac. A parameter so a development
         /// build can act out a withdrawn permission without touching the real one.
         public var isTrusted: @Sendable () -> Bool
@@ -33,6 +35,7 @@ public final class WindowEngine: @unchecked Sendable {
             ownProcessID: pid_t,
             scope: Set<pid_t>? = nil,
             rescueFileURL: URL? = nil,
+            sessionFileURL: URL? = nil,
             isTrusted: @escaping @Sendable () -> Bool = { AXIsProcessTrusted() },
             logSubsystem: String
         ) {
@@ -42,6 +45,7 @@ public final class WindowEngine: @unchecked Sendable {
             self.ownProcessID = ownProcessID
             self.scope = scope
             self.rescueFileURL = rescueFileURL
+            self.sessionFileURL = sessionFileURL
             self.isTrusted = isTrusted
             self.logSubsystem = logSubsystem
         }
@@ -263,25 +267,57 @@ public final class WindowEngine: @unchecked Sendable {
             return
         }
         Accessibility.limitMessageTime()
-        // Rescue any deferred or unscanned crash-rescue records before enabling live mirroring or
-        // scanning windows, so previously hidden windows return to their true frames first.
-        if let context = LaunchRescue.Context(configuration: configuration, queue: queue, logger: logger) {
-            LaunchRescue.retryDeferred(context: context, display: configuration.display)
+        // Seed deferred crash-rescue records without flashing hidden windows onto screen yet, so
+        // `TilingRun` can adopt true pre-tiling frames directly during session replay.
+        let rescueContext = LaunchRescue.Context(configuration: configuration, queue: queue, logger: logger)
+        if let rescueContext {
+            LaunchRescue.prepareForTiling(context: rescueContext)
         }
         CrashRescue.configure(fileURL: configuration.rescueFileURL)
         CrashRescue.install()
-        // Before the run looks: a window that goes back now is found where it belongs.
-        StrandedWindows.retry(clampTo: configuration.display)
+
+        let (initialSession, sessionWriter) = prepareSession(for: configuration.sessionFileURL)
         let run = TilingRun(
             configuration,
             queue: queue,
             logger: logger,
+            sessionWriter: sessionWriter,
             onPermissionDoubt: { [weak self] in self?.checkTrust() },
             onWorkspaceChange: onWorkspaceChange
         )
         self.run = run
-        run.start(with: running)
+        run.start(with: running, session: initialSession)
+        // Rescue any leftover hidden windows that tiling did not adopt (for example an app newly
+        // floated by `[[rules]]` or outside scope), then retry any remaining stranded windows.
+        if let rescueContext {
+            LaunchRescue.retryDeferred(context: rescueContext, display: configuration.display)
+        }
+        StrandedWindows.retry(clampTo: configuration.display)
         watchTrust(configuration.isTrusted)
+    }
+
+    private func prepareSession(for url: URL?) -> (WMSessionSnapshot?, SessionWriter?) {
+        guard let url else { return (nil, nil) }
+        let initialSession: WMSessionSnapshot?
+        let initiallyUnsafe: Bool
+        switch SessionStore.load(from: url) {
+        case .missing:
+            initialSession = nil
+            initiallyUnsafe = false
+        case let .valid(snapshot):
+            initialSession = snapshot
+            initiallyUnsafe = false
+        case .corrupt:
+            logger.error("Ignoring corrupt window session snapshot: operation=session-load")
+            initialSession = nil
+            initiallyUnsafe = false
+        case .unsafe:
+            logger.error("Refused unsafe window session snapshot: operation=session-load")
+            initialSession = nil
+            initiallyUnsafe = true
+        }
+        let writer = SessionWriter(fileURL: url, initiallyUnsafe: initiallyUnsafe, logger: logger)
+        return (initialSession, writer)
     }
 
     private func end() {

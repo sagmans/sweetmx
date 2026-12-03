@@ -144,7 +144,7 @@ enum StrandedWindows {
 
     /// A run found the window and gives it back itself from now on. Returns the frame on record
     /// and whether the window may still sit at the hiding corner.
-    static func adopt(_ id: WindowID, clampTo display: Display) -> (original: Rect, needsReveal: Bool)? {
+    static func adopt(_ id: WindowID, clampTo display: Display, syncRescueDisk: Bool = true) -> (original: Rect, needsReveal: Bool)? {
         let removed: (entry: Entry, records: [CrashRescue.WindowRecord])? = store.withLock { store in
             guard let entry = store.entries.removeValue(forKey: id) else { return nil }
             return (entry, hiddenRecords(in: store))
@@ -153,7 +153,7 @@ enum StrandedWindows {
             CrashRescue.remember(removed.records, slot: .stranded, clampTo: display)
             return (removed.entry.original, removed.entry.needsReveal)
         }
-        if let deferredOriginal = CrashRescue.adoptDeferred(id) {
+        if let deferredOriginal = CrashRescue.adoptDeferred(id, sync: syncRescueDisk) {
             return (deferredOriginal, true)
         }
         return nil

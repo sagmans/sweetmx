@@ -12,6 +12,7 @@ extension TilingRun {
         let present: Set<WindowID>
         let tileable: [AccessibleWindow]
         /// Listed windows currently in macOS native full screen (`AXFullScreen == true`).
+        let fullScreenWindows: [AccessibleWindow]
         let fullScreen: Set<WindowID>
 
         init(of application: AccessibleApplication) throws(AccessibilityFailure) {
@@ -19,10 +20,12 @@ extension TilingRun {
             present = Set(listed.map(\.id))
             guard try !application.isHidden() else {
                 tileable = []
+                fullScreenWindows = []
                 fullScreen = []
                 return
             }
             var tileable: [AccessibleWindow] = []
+            var fullScreenWindows: [AccessibleWindow] = []
             var fullScreen: Set<WindowID> = []
             for window in listed {
                 do {
@@ -30,6 +33,7 @@ extension TilingRun {
                     case .tileable:
                         tileable.append(window)
                     case .fullScreen:
+                        fullScreenWindows.append(window)
                         fullScreen.insert(window.id)
                     case .floating:
                         break
@@ -42,7 +46,156 @@ extension TilingRun {
                 }
             }
             self.tileable = tileable
+            self.fullScreenWindows = fullScreenWindows
             self.fullScreen = fullScreen
+        }
+    }
+
+    private struct DiscoveredWindow {
+        let window: AccessibleWindow
+        let processID: pid_t
+        let bundleIdentifier: String?
+        let frame: Rect?
+        let isFullScreen: Bool
+    }
+
+    /// Replays `session` against every live tileable and native-full-screen window of `processes`
+    /// in a single pass so windows move directly to their restored workspaces without flashing onto
+    /// Workspace 1. Returns false when replay fails closed so the caller falls back to fresh tiling.
+    func replayInitialSession(_ session: WMSessionSnapshot, processes: [pid_t]) -> Bool {
+        guard phase.isActive else { return false }
+        let discovered = discoverInitialWindows(processes)
+        let liveWindows = buildLiveWindowInputs(discovered)
+
+        guard let result = WMState.replaying(
+            session,
+            displays: configuration.display.screens,
+            gaps: configuration.gaps,
+            currentBootSessionID: PrivateFileStore.currentBootSessionID,
+            liveWindows: liveWindows
+        ) else { return false }
+
+        for entry in discovered {
+            let id = entry.window.id
+            let savedOriginal: Rect? = result.isSameBoot
+                ? (result.matchedWindows[id]?.originalFrame?.rect).flatMap { $0.isUsable ? $0 : nil }
+                : nil
+            if entry.isFullScreen {
+                let fallback = entry.frame.flatMap { $0.isUsable ? $0 : nil } ?? configuration.display.tilingArea
+                let original = StrandedWindows.adopt(id, clampTo: configuration.display, syncRescueDisk: false)?.original
+                    ?? savedOriginal
+                    ?? fallback
+                tracked[id] = Tracked(
+                    window: entry.window,
+                    processID: entry.processID,
+                    original: original,
+                    knownSize: nil,
+                    placement: .fullScreen
+                )
+            } else if let frame = entry.frame {
+                let first = firstFrame(of: id, now: frame, savedOriginal: savedOriginal, syncRescueDisk: false)
+                tracked[id] = Tracked(
+                    window: entry.window,
+                    processID: entry.processID,
+                    original: first.original,
+                    knownSize: frame.size,
+                    placement: first.isInPlace ? .tiled(settled: nil) : .hidden
+                )
+            }
+            _ = attempt(entry.processID) { () throws(AccessibilityFailure) in
+                try applications[entry.processID]?.observer?.watch(entry.window)
+            }
+        }
+
+        state = result.state
+        let presentation = Presentation(of: state)
+        var initialEffects: [Effect] = presentation.hidden.map(Effect.hide)
+        initialEffects += presentation.frames.map { .setFrame($0.window, $0.frame) }
+        if let focus = presentation.focus {
+            initialEffects.append(.raiseAndFocus(focus))
+        }
+        let limits = apply(initialEffects, raise: true, outgoingFocus: nil)
+        if !limits.isEmpty {
+            step(limits, raise: false)
+        } else {
+            publishCrashRescue()
+            publishWorkspaceSummary()
+        }
+        // Avoid overwriting a non-empty persisted session with an empty one if no managed apps
+        // have opened windows yet (for example right after login before apps finish launching).
+        if !discovered.isEmpty || session.windows.isEmpty {
+            scheduleSessionSave(immediate: true)
+        }
+        return true
+    }
+
+    private func discoverInitialWindows(_ processes: [pid_t]) -> [DiscoveredWindow] {
+        var tileableFound: [DiscoveredWindow] = []
+        var fullScreenFound: [DiscoveredWindow] = []
+
+        for processID in processes {
+            guard let watched = applications[processID], appRule(for: processID) != .float, let listing = attempt(processID, { () throws(AccessibilityFailure) in
+                try Listing(of: watched.application)
+            }) else { continue }
+
+            for window in listing.tileable {
+                if let frame = attempt(processID, { () throws(AccessibilityFailure) in try window.frame() }) {
+                    tileableFound.append(DiscoveredWindow(
+                        window: window,
+                        processID: processID,
+                        bundleIdentifier: watched.bundleIdentifier,
+                        frame: frame,
+                        isFullScreen: false
+                    ))
+                }
+            }
+            for window in listing.fullScreenWindows {
+                let frame = attempt(processID) { () throws(AccessibilityFailure) in try window.frame() }
+                fullScreenFound.append(DiscoveredWindow(
+                    window: window,
+                    processID: processID,
+                    bundleIdentifier: watched.bundleIdentifier,
+                    frame: frame,
+                    isFullScreen: true
+                ))
+            }
+        }
+
+        tileableFound.sort { lhs, rhs in
+            let leftFrame = lhs.frame ?? Rect(x: 0, y: 0, width: 0, height: 0)
+            let rightFrame = rhs.frame ?? Rect(x: 0, y: 0, width: 0, height: 0)
+            return (leftFrame.x, leftFrame.y, lhs.window.id) < (rightFrame.x, rightFrame.y, rhs.window.id)
+        }
+        fullScreenFound.sort { $0.window.id < $1.window.id }
+        return tileableFound + fullScreenFound
+    }
+
+    private func buildLiveWindowInputs(_ discovered: [DiscoveredWindow]) -> [SessionLiveWindow] {
+        var bundleOrdinals: [String: Int] = [:]
+        return discovered.map { entry in
+            let ordinal: Int
+            if let bundle = entry.bundleIdentifier, SessionValidation.isValidBundleIdentifier(bundle) {
+                let key = bundle.lowercased()
+                ordinal = bundleOrdinals[key, default: 0]
+                bundleOrdinals[key] = ordinal + 1
+            } else {
+                ordinal = 0
+            }
+            let ruleWorkspace: Coord? = if case let .workspace(_, coord) = appRule(for: entry.processID) {
+                coord
+            } else {
+                nil
+            }
+            let display = entry.frame.flatMap(visibleDisplay(for:))
+            return SessionLiveWindow(
+                id: entry.window.id,
+                processID: entry.processID,
+                bundleIdentifier: entry.bundleIdentifier,
+                ordinal: ordinal,
+                display: display,
+                ruleWorkspace: ruleWorkspace,
+                isFullScreen: entry.isFullScreen
+            )
         }
     }
 
@@ -187,15 +340,28 @@ extension TilingRun {
     /// screen. `isInPlace` is false when the window may still sit at the hiding corner, and
     /// `display` identifies which physical display should own the window (`nil` falls back to
     /// `focusedDisplay`).
-    private func firstFrame(of id: WindowID, now frame: Rect) -> InitialFrame {
-        if let recorded = StrandedWindows.adopt(id, clampTo: configuration.display) {
+    private func firstFrame(
+        of id: WindowID,
+        now frame: Rect,
+        savedOriginal: Rect? = nil,
+        syncRescueDisk: Bool = true
+    ) -> InitialFrame {
+        if let recorded = StrandedWindows.adopt(id, clampTo: configuration.display, syncRescueDisk: syncRescueDisk) {
             return InitialFrame(
                 original: recorded.original,
                 isInPlace: !recorded.needsReveal,
                 display: visibleDisplay(for: recorded.original)
             )
         }
-        if !configuration.display.isHidden(frame, tolerance: AccessibleWindow.frameTolerance) {
+        let currentlyHidden = configuration.display.isHidden(frame, tolerance: AccessibleWindow.frameTolerance)
+        if let savedOriginal, savedOriginal.isUsable {
+            return InitialFrame(
+                original: savedOriginal,
+                isInPlace: !currentlyHidden,
+                display: visibleDisplay(for: savedOriginal)
+            )
+        }
+        if !currentlyHidden {
             return InitialFrame(original: frame, isInPlace: true, display: visibleDisplay(for: frame))
         }
         let area = configuration.display.tilingArea

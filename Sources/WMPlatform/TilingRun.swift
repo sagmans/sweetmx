@@ -121,6 +121,7 @@ final class TilingRun: @unchecked Sendable {
 
     let queue: DispatchQueue
     let logger: Logger
+    let sessionWriter: SessionWriter?
     /// Called when an app refused a message for want of the permission. The engine decides.
     let onPermissionDoubt: @Sendable () -> Void
     /// Called whenever the active grid cell or zoom depth changes so UI indicators stay live.
@@ -154,12 +155,14 @@ final class TilingRun: @unchecked Sendable {
         _ configuration: WindowEngine.Configuration,
         queue: DispatchQueue,
         logger: Logger,
+        sessionWriter: SessionWriter? = nil,
         onPermissionDoubt: @escaping @Sendable () -> Void,
         onWorkspaceChange: @escaping @Sendable (WorkspaceSummary) -> Void
     ) {
         self.configuration = configuration
         self.queue = queue
         self.logger = logger
+        self.sessionWriter = sessionWriter
         self.onPermissionDoubt = onPermissionDoubt
         self.onWorkspaceChange = onWorkspaceChange
         state = WMState(displays: configuration.display.screens, gaps: configuration.gaps)
@@ -172,18 +175,27 @@ final class TilingRun: @unchecked Sendable {
         configuration.manages(application)
     }
 
-    /// Takes the windows of the apps that run now, in one step, so each one moves once, to its
-    /// final frame.
-    func start(with running: [WindowEngine.Application]) {
+    /// Takes the windows of the apps that run now, in one step, so each one moves once to its
+    /// final frame. When `session` is present and valid, replays the persisted layout directly
+    /// without flashing windows onto Workspace 1.
+    func start(with running: [WindowEngine.Application], session: WMSessionSnapshot? = nil) {
         let managed = running.filter(manages)
         managed.forEach(attach)
+        if let session, replayInitialSession(session, processes: managed.map(\.processID)) {
+            logger.info("Window tiling started from session: applications=\(managed.count, privacy: .public) windows=\(self.tracked.count, privacy: .public)")
+            return
+        }
         reconcile(managed.map(\.processID))
+        scheduleSessionSave(immediate: true)
         logger.info("Window tiling started: applications=\(managed.count, privacy: .public) windows=\(self.tracked.count, privacy: .public)")
     }
 
     /// Ends the run and asks every window to take its first frame again. The run ends first:
     /// a message that fails on the way, or news that arrives, can then start nothing.
     ///
+    /// Flushes `wm-session.json` before restoring windows (preserving every pre-tiling frame in
+    /// case restore is interrupted), then updates the saved session after restore with
+    /// `cleanShutdown: stranded.isEmpty` while retaining pre-tiling frames for any stranded window.
     /// Hidden windows go first via `StrandedWindows.restore`: they are the ones a user cannot get
     /// back by hand. Native full-screen windows stay in their own Space and are left untouched.
     /// Returns every window that was not given back, hidden or in view, so its first frame is kept
@@ -192,6 +204,7 @@ final class TilingRun: @unchecked Sendable {
         if let pending = phase.pendingDisplay {
             configuration.display = pending
         }
+        flushSession(cleanShutdown: false)
         phase = .stopped
         clearPendingNotifications()
         for watched in applications.values {
@@ -207,7 +220,10 @@ final class TilingRun: @unchecked Sendable {
                 needsReveal: tracked.placement == .hidden
             )
         }
-        return StrandedWindows.restore(entries, clampTo: configuration.display)
+        let stranded = StrandedWindows.restore(entries, clampTo: configuration.display)
+        let strandedIDs = Set(stranded.map(\.window.id))
+        flushSession(cleanShutdown: stranded.isEmpty, retainedOriginalIDs: strandedIDs)
+        return stranded
     }
 
     /// Runs `work` on the queue later, as long as this run has not stopped.
@@ -251,6 +267,61 @@ final class TilingRun: @unchecked Sendable {
         }
         publishCrashRescue()
         publishWorkspaceSummary()
+        scheduleSessionSave()
+    }
+
+    func scheduleSessionSave(immediate: Bool = false) {
+        guard !phase.isStopped, let sessionWriter else { return }
+        sessionWriter.schedule(makeSessionSnapshot(cleanShutdown: false), immediate: immediate)
+    }
+
+    func flushSession(cleanShutdown: Bool, retainedOriginalIDs: Set<WindowID>? = nil) {
+        guard let sessionWriter else { return }
+        sessionWriter.flush(makeSessionSnapshot(cleanShutdown: cleanShutdown, retainedOriginalIDs: retainedOriginalIDs))
+    }
+
+    private func makeSessionSnapshot(
+        cleanShutdown: Bool,
+        retainedOriginalIDs: Set<WindowID>? = nil
+    ) -> WMSessionSnapshot {
+        var orderedIDs: [WindowID] = []
+        for coord in state.grid.cells.keys.sorted() {
+            guard let cell = state.grid.cells[coord] else { continue }
+            for display in cell.displays.keys.sorted() {
+                orderedIDs.append(contentsOf: cell.tree(for: display).windows)
+            }
+        }
+        orderedIDs.append(contentsOf: state.fullScreenWindows)
+
+        var bundleOrdinals: [String: Int] = [:]
+        var metadata: [SessionWindowMetadata] = []
+        metadata.reserveCapacity(orderedIDs.count)
+        for id in orderedIDs {
+            guard let known = tracked[id] else { continue }
+            let bundle = applications[known.processID]?.bundleIdentifier
+            let ordinal: Int
+            if let bundle, SessionValidation.isValidBundleIdentifier(bundle) {
+                let key = bundle.lowercased()
+                ordinal = bundleOrdinals[key, default: 0]
+                bundleOrdinals[key] = ordinal + 1
+            } else {
+                ordinal = 0
+            }
+            let keepOriginal = retainedOriginalIDs.map { $0.contains(id) } ?? true
+            metadata.append(SessionWindowMetadata(
+                windowID: id,
+                processID: known.processID,
+                bundleIdentifier: bundle,
+                ordinal: ordinal,
+                originalFrame: keepOriginal ? known.original : nil
+            ))
+        }
+        return WMSessionSnapshot.capture(
+            from: state,
+            windows: metadata,
+            bootSessionID: PrivateFileStore.currentBootSessionID,
+            cleanShutdown: cleanShutdown
+        )
     }
 
     func publishCrashRescue() {

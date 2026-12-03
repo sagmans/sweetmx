@@ -76,6 +76,7 @@ extension TilingRun {
                 state = reduce(state, input).state
             }
             publishCrashRescue()
+            scheduleSessionSave()
         }
     }
 
@@ -181,6 +182,7 @@ extension TilingRun {
         phase = .sleeping(pendingDisplay: phase.pendingDisplay)
         clearPendingNotifications()
         CrashRescue.flushToDisk()
+        flushSession(cleanShutdown: false)
         logger.info("Window tiling paused for sleep: operation=sleep windows=\(self.tracked.count, privacy: .public)")
     }
 

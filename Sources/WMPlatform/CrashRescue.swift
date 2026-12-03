@@ -148,8 +148,16 @@ enum CrashRescue {
     }
 
     /// Transfers a deferred record's pre-tiling frame to an active tiling run that discovered the
-    /// window directly, removing it from `deferred` and syncing disk.
-    static func adoptDeferred(_ id: WindowID) -> Rect? {
+    /// window directly, removing it from `deferred` and optionally syncing disk immediately.
+    /// Batch startup replay passes `sync: false` and publishes the complete hidden set once via
+    /// `remember(_:slot:clampTo:)` so `wm-rescue.json` never has an unlinked gap mid-replay.
+    static func adoptDeferred(_ id: WindowID, sync: Bool = true) -> Rect? {
+        if !sync {
+            return disk.withLock { state in
+                guard let index = state.deferred.firstIndex(where: { $0.id == id }) else { return nil }
+                return state.deferred.remove(at: index).rect
+            }
+        }
         var adopted: Rect?
         syncDisk { state in
             guard let index = state.deferred.firstIndex(where: { $0.id == id }) else { return }
