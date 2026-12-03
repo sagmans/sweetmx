@@ -50,7 +50,7 @@ readonly GESTURE_SUFFIX=.jsonl
 readonly EXPECTED_SUFFIX=.expected
 # The scenarios that the window manager plan names as proof of the model. The
 # run fails when one is missing, so deleting a file cannot make it pass.
-readonly REQUIRED_SCENARIOS=(three-way-split zoom-in zoom-create deep-zoom grid-walk destroy-zoomed zoom-out-at-root workspace-switch workspace-send focus-follow zoom-multi-workspace multi-display display-focus-move display-fullscreen native-fullscreen session-replay-same-boot session-replay-reboot session-replay-restarted-app session-replay-fullscreen)
+readonly REQUIRED_SCENARIOS=(three-way-split zoom-in zoom-create deep-zoom grid-walk destroy-zoomed zoom-out-at-root workspace-switch workspace-send focus-follow zoom-multi-workspace multi-display display-focus-move display-fullscreen native-fullscreen session-replay-same-boot session-replay-reboot session-replay-restarted-app session-replay-fullscreen app-rule-placement)
 # Config error cases required by the window manager plan (P3/P5/P6) and parser hardening.
 readonly REQUIRED_INVALID_CONFIGS=(unknown-command bad-display-target duplicate-key duplicate-key-alias conflict-app-search conflict-clipboard unknown-key raw-keycode int-min-coord trailing-text control-escape custom-workspaces-no-bindings rule-unknown-workspace rule-duplicate-app rule-conflict-float-workspace rule-missing-action rule-invalid-app-id rule-unknown-key rule-missing-app-id rule-table-not-array array-table-non-rule unknown-gesture duplicate-gesture duplicate-gesture-alias gesture-with-modifier)
 # Real S1 MacBook trackpad recordings (01-20) plus negative/behavioral streams (21-28).

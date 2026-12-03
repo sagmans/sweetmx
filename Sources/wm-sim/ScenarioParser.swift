@@ -11,11 +11,14 @@ enum ScenarioStep: Equatable {
     /// 1, 2, 3 in the order they open, so a scenario never invents window numbers or opens the
     /// same one twice by mistake.
     case create(workspace: Coord? = nil, display: DisplayID? = nil)
+    /// A new window opened by an app with `(processID, bundleIdentifier)`, optional `display`, and
+    /// optional `[[rules]]` workspace pin resolved via `WMState.placementWorkspace`.
+    case createApp(processID: Int32, bundleIdentifier: String?, display: DisplayID? = nil, ruleWorkspace: Coord? = nil)
     case input(Input)
 
     var opensWindow: Bool {
         switch self {
-        case .create: true
+        case .create, .createApp: true
         case .input: false
         }
     }
@@ -73,6 +76,7 @@ enum ScenarioParser {
             return .create(workspace: workspace, display: display)
         },
         "create-at": { words throws(TextSyntaxError) in try .create(workspace: CommandText.parseWorkspaceTarget(&words), display: nil) },
+        "create-app": { words throws(TextSyntaxError) in try parseCreateApp(&words) },
         "drag-display": { words throws(TextSyntaxError) in
             try .input(.event(.movedToDisplay(words.window(), parseDisplayID(&words))))
         },
@@ -206,10 +210,67 @@ enum ScenarioParser {
         return raw
     }
 
-    private enum LiveWindowModifier {
+    private enum WindowModifier {
         static let fullScreen = "fs"
         static let displayPrefix = "d="
         static let ruleWorkspacePrefix = "r="
+    }
+
+    private struct PlacementModifiers {
+        var display: DisplayID?
+        var ruleWorkspace: Coord?
+    }
+
+    /// Applies a `d=<display>` or `r=<workspace>` modifier shared by `create-app` and
+    /// `session-replay` tokens; returns `false` when `modifier` uses neither prefix.
+    private static func applyPlacementModifier(
+        _ modifier: String,
+        into parsed: inout PlacementModifiers,
+        context: String
+    ) throws(TextSyntaxError) -> Bool {
+        if modifier.hasPrefix(WindowModifier.displayPrefix) {
+            let raw = modifier.dropFirst(WindowModifier.displayPrefix.count)
+            guard let rawDisplay = UInt32(raw), rawDisplay > 0 else {
+                throw TextSyntaxError(message: "invalid display modifier '\(modifier)'")
+            }
+            guard parsed.display == nil else {
+                throw TextSyntaxError(message: "duplicate display modifier '\(modifier)'")
+            }
+            parsed.display = DisplayID(rawDisplay)
+            return true
+        }
+        if modifier.hasPrefix(WindowModifier.ruleWorkspacePrefix) {
+            let name = String(modifier.dropFirst(WindowModifier.ruleWorkspacePrefix.count))
+            guard let coord = WorkspaceMap.defaults.coord(for: name) else {
+                throw TextSyntaxError(message: "unknown workspace '\(name)' in '\(context)'")
+            }
+            guard parsed.ruleWorkspace == nil else {
+                throw TextSyntaxError(message: "duplicate rule workspace modifier '\(modifier)'")
+            }
+            parsed.ruleWorkspace = coord
+            return true
+        }
+        return false
+    }
+
+    /// Parses `create-app <pid> <bundle|-> [d=<display>] [r=<workspace>]`.
+    private static func parseCreateApp(_ words: inout Words) throws(TextSyntaxError) -> ScenarioStep {
+        let pid = try parseProcessID(&words)
+        let rawBundle = try String(words.next("a bundle identifier or '-'"))
+        let bundle = try parseBundleIdentifier(rawBundle)
+        var modifiers = PlacementModifiers()
+        while !words.rest.isEmpty {
+            let token = try String(words.next("a create-app modifier"))
+            guard try applyPlacementModifier(token, into: &modifiers, context: token) else {
+                throw TextSyntaxError(message: "unknown create-app modifier '\(token)'")
+            }
+        }
+        return .createApp(
+            processID: pid,
+            bundleIdentifier: bundle,
+            display: modifiers.display,
+            ruleWorkspace: modifiers.ruleWorkspace
+        )
     }
 
     /// Parses `<wid>:<pid>:<bundle|->[,d=<display>][,r=<workspace>][,fs]` tokens in discovery order.
@@ -229,25 +290,13 @@ enum ScenarioParser {
                 throw TextSyntaxError(message: "invalid live window spec '\(token)'")
             }
             let bundle = try parseBundleIdentifier(coreParts[2])
-            var display: DisplayID?
-            var ruleWorkspace: Coord?
+            var modifiers = PlacementModifiers()
             var isFullScreen = false
 
             for modifier in commaParts.dropFirst() {
-                if modifier == LiveWindowModifier.fullScreen {
+                if modifier == WindowModifier.fullScreen {
                     isFullScreen = true
-                } else if modifier.hasPrefix(LiveWindowModifier.displayPrefix),
-                          let rawDisplay = UInt32(modifier.dropFirst(LiveWindowModifier.displayPrefix.count)),
-                          rawDisplay > 0
-                {
-                    display = DisplayID(rawDisplay)
-                } else if modifier.hasPrefix(LiveWindowModifier.ruleWorkspacePrefix) {
-                    let name = String(modifier.dropFirst(LiveWindowModifier.ruleWorkspacePrefix.count))
-                    guard let coord = WorkspaceMap.defaults.coord(for: name) else {
-                        throw TextSyntaxError(message: "unknown workspace '\(name)' in '\(token)'")
-                    }
-                    ruleWorkspace = coord
-                } else {
+                } else if try !applyPlacementModifier(modifier, into: &modifiers, context: token) {
                     throw TextSyntaxError(message: "unknown live window modifier '\(modifier)'")
                 }
             }
@@ -256,8 +305,8 @@ enum ScenarioParser {
                 id: WindowID(rawWID),
                 processID: rawPID,
                 bundleIdentifier: bundle,
-                display: display,
-                ruleWorkspace: ruleWorkspace,
+                display: modifiers.display,
+                ruleWorkspace: modifiers.ruleWorkspace,
                 isFullScreen: isFullScreen
             ))
         }

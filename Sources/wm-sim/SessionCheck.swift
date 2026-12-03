@@ -134,6 +134,106 @@ enum SessionCheck {
         if let violation = rebooted.state.violations().first {
             return "cross-reboot replay violated \(violation.rule.rawValue): \(violation.detail)"
         }
+        return verifyUnmatchedRulePlacement(
+            decoded: decoded,
+            state: state,
+            liveSameBoot: liveSameBoot,
+            generator: &generator
+        )
+    }
+
+    /// Verifies `AppIdentity` normalization and Model A placement for unmatched live windows
+    /// during `WMState.replaying`, exercising both active-workspace affinity hits and pin fallbacks.
+    private static func verifyUnmatchedRulePlacement(
+        decoded: WMSessionSnapshot,
+        state: WMState,
+        liveSameBoot: [SessionLiveWindow],
+        generator: inout SeededGenerator
+    ) -> String? {
+        guard AppIdentity(bundleIdentifier: "com.example.App", processID: 1)
+            == AppIdentity(bundleIdentifier: "COM.EXAMPLE.APP", processID: 2),
+            AppIdentity(bundleIdentifier: nil, processID: 1)
+            != AppIdentity(bundleIdentifier: nil, processID: 2),
+            AppIdentity(bundleIdentifier: nil, processID: 1)
+            == AppIdentity(bundleIdentifier: "", processID: 1)
+        else {
+            return "AppIdentity violated case-insensitive bundle or nil-bundle PID rules"
+        }
+
+        let current = state.currentCoord
+        let ruleCoord = Coord(x: current.x == 0 ? 1 : 0, y: current.y)
+        let newID = WindowID((state.orderedWindows.map(\.rawValue).max() ?? 0) + 100)
+        var activeWindows = Set(state.grid.cell(at: current).windows)
+        for window in state.fullScreenWindows where state.fullScreenWorkspace(of: window) == current {
+            activeWindows.insert(window)
+        }
+
+        if let sibling = liveSameBoot.first(where: { activeWindows.contains($0.id) }) {
+            let hitWindow = SessionLiveWindow(
+                id: newID,
+                processID: sibling.bundleIdentifier != nil ? sibling.processID + 77 : sibling.processID,
+                bundleIdentifier: sibling.bundleIdentifier?.uppercased(),
+                display: state.focusedDisplay,
+                ruleWorkspace: ruleCoord,
+                isFullScreen: generator.index(below: 4) == 0
+            )
+            if let problem = assertUnmatchedPlacement(
+                decoded: decoded,
+                state: state,
+                liveWindows: liveSameBoot + [hitWindow],
+                window: hitWindow,
+                expectedWorkspace: current
+            ) {
+                return "unmatched rule hit failed: \(problem)"
+            }
+        }
+
+        let missBundle: String? = generator.index(below: 2) == 0 ? "com.example.freshpinned" : nil
+        let missWindow = SessionLiveWindow(
+            id: newID,
+            processID: 99999,
+            bundleIdentifier: missBundle,
+            display: state.focusedDisplay,
+            ruleWorkspace: ruleCoord,
+            isFullScreen: generator.index(below: 4) == 0
+        )
+        if let problem = assertUnmatchedPlacement(
+            decoded: decoded,
+            state: state,
+            liveWindows: liveSameBoot + [missWindow],
+            window: missWindow,
+            expectedWorkspace: ruleCoord
+        ) {
+            return "unmatched rule miss failed: \(problem)"
+        }
+        return nil
+    }
+
+    private static func assertUnmatchedPlacement(
+        decoded: WMSessionSnapshot,
+        state: WMState,
+        liveWindows: [SessionLiveWindow],
+        window: SessionLiveWindow,
+        expectedWorkspace: Coord
+    ) -> String? {
+        guard let replayed = WMState.replaying(
+            decoded,
+            displays: state.orderedDisplays,
+            gaps: state.gaps,
+            currentBootSessionID: "boot-fuzz-1",
+            liveWindows: liveWindows
+        ) else {
+            return "replay returned nil"
+        }
+        if let violation = replayed.state.violations().first {
+            return "violated \(violation.rule.rawValue): \(violation.detail)"
+        }
+        let placedCoord = window.isFullScreen
+            ? replayed.state.fullScreenWorkspace(of: window.id)
+            : replayed.state.location(of: window.id)?.coord
+        guard placedCoord == expectedWorkspace else {
+            return "expected \(expectedWorkspace), got \(String(describing: placedCoord))"
+        }
         return nil
     }
 
@@ -206,12 +306,15 @@ enum SessionCheck {
             if generator.index(below: 4) == 0 {
                 return nil
             }
+            let ruleWorkspace: Coord? = generator.index(below: 4) == 0
+                ? Coord(x: generator.index(below: 3), y: generator.index(below: 2))
+                : nil
             return SessionLiveWindow(
                 id: WindowID(record.windowID),
                 processID: record.processID,
                 bundleIdentifier: record.bundleIdentifier,
                 display: displays[index % displays.count].id,
-                ruleWorkspace: nil,
+                ruleWorkspace: ruleWorkspace,
                 isFullScreen: generator.index(below: 8) == 0
             )
         }

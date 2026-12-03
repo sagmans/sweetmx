@@ -127,6 +127,7 @@ struct Simulation {
             let empty = WMState(displays: state.orderedDisplays, gaps: state.gaps) ?? WMState(screen: state.screen, gaps: state.gaps)
             let effects = Presentation(of: empty).effects(to: Presentation(of: result.state))
             state = result.state
+            windowsOpened = max(windowsOpened, liveWindows.map(\.id.rawValue).max() ?? 0)
             appMetadata = Dictionary(
                 liveWindows.map { ($0.id, (processID: $0.processID, bundleIdentifier: $0.bundleIdentifier)) },
                 uniquingKeysWith: { first, _ in first }
@@ -161,12 +162,47 @@ struct Simulation {
             case let .create(workspace, display):
                 windowsOpened += 1
                 input = .event(.created(WindowID(windowsOpened), workspace: workspace, display: display))
+            case let .createApp(processID, bundleIdentifier, display, ruleWorkspace):
+                windowsOpened += 1
+                let windowID = WindowID(windowsOpened)
+                let siblings = sameAppWindows(
+                    processID: processID,
+                    bundleIdentifier: bundleIdentifier,
+                    excluding: windowID
+                )
+                let targetWorkspace = state.placementWorkspace(
+                    ruleWorkspace: ruleWorkspace,
+                    sameAppWindows: siblings
+                )
+                appMetadata[windowID] = (processID: processID, bundleIdentifier: bundleIdentifier)
+                input = .event(.created(windowID, workspace: targetWorkspace, display: display))
             case let .input(given):
+                if case let .event(.destroyed(destroyedID)) = given {
+                    appMetadata.removeValue(forKey: destroyedID)
+                }
                 input = given
             }
             let result = reduce(state, input)
             state = result.state
             return result.effects
         }
+    }
+
+    private func sameAppWindows(
+        processID: Int32,
+        bundleIdentifier: String?,
+        excluding windowID: WindowID
+    ) -> Set<WindowID> {
+        let target = AppIdentity(bundleIdentifier: bundleIdentifier, processID: processID)
+        var siblings: Set<WindowID> = []
+        for (candidateID, metadata) in appMetadata where candidateID != windowID {
+            guard state.location(of: candidateID) != nil || state.isFullScreen(candidateID) else {
+                continue
+            }
+            if AppIdentity(bundleIdentifier: metadata.bundleIdentifier, processID: metadata.processID) == target {
+                siblings.insert(candidateID)
+            }
+        }
+        return siblings
     }
 }

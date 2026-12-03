@@ -1,0 +1,80 @@
+# Workspace-aware app rule placement (Model A):
+# - Active workspace holding a managed sibling of the same app keeps new windows
+#   in the active workspace (splitting right by default), across single-display,
+#   dual-display, zoomed views, and native full-screen slots.
+# - Active workspace lacking a sibling falls back to the configured rule workspace
+#   (cold launch, batch launch, or app open only on other workspaces).
+# - Same-app matching folds bundle identifiers ASCII case-insensitively across PIDs
+#   and falls back to exact PID matching only when bundle identifier is absent.
+# - Session replay applies the exact same rule to unmatched live windows.
+
+# 1. Cold start from WS 1: two pinned Brave windows (r=2) both route to WS 2.
+create-app 200 com.mitchellh.ghostty
+create-app 100 com.brave.Browser r=2
+create-app 100 com.brave.Browser r=2
+
+# 2. Move second Brave window to WS 5; new Brave window on WS 5 stays and splits right.
+goto 2
+send 5
+goto 5
+create-app 100 com.brave.Browser r=2
+
+# 3. Multi-process + mixed ASCII case bundle identifier matches Brave on WS 5.
+create-app 101 COM.BRAVE.BROWSER r=2
+
+# 4. Dual-display workspace affinity: Brave on Display 1 keeps new Display 2 Brave on WS 5.
+displays 1 0 0 1920 1080 2 1920 0 1440 900
+focus display next
+create-app 102 com.brave.browser d=2 r=2
+
+# 5. Zoomed view on WS 5 (both zoomed on Brave and zoomed on Ghostty with Brave hidden).
+destroy 6
+focus display prev
+zoom in
+create-app 100 com.brave.Browser d=1 r=2
+zoom out
+create-app 200 com.mitchellh.ghostty d=1
+zoom in
+zoom in
+create-app 100 com.brave.Browser d=1 r=2
+zoom out
+zoom out
+
+# 6. Native full-screen sibling only on WS 5 still satisfies workspace affinity.
+destroy 4
+destroy 5
+destroy 7
+destroy 9
+fullscreen-enter 3
+create-app 100 com.brave.Browser d=1 r=2
+fullscreen-exit 3
+
+# 7. Active workspace miss on WS 3 routes to pinned WS 2 (both with Brave on WS 2
+#    and after closing WS 2's Brave so Brave exists only on WS 5).
+goto 3
+create-app 100 com.brave.Browser d=1 r=2
+destroy 2
+destroy 11
+create-app 100 com.brave.Browser d=1 r=2
+
+# 8. Unpinned app stays in active WS 3 even when an older window lives on WS 4.
+goto 4
+create-app 300 com.example.notes d=1
+goto 3
+create-app 300 com.example.notes d=1
+
+# 9. Nil-bundle apps: distinct PIDs do not match; same PID matches.
+create-app 400 - d=1
+create-app 401 - d=1 r=2
+create-app 400 - d=1 r=2
+
+# 10. Session replay parity for unmatched pinned windows (hit, closed sibling miss, inactive WS miss).
+goto 5
+session-save boot-a
+session-replay boot-a 1:200:com.mitchellh.ghostty,d=1 3:100:com.brave.Browser,d=1 8:200:com.mitchellh.ghostty,d=1 10:100:com.brave.Browser,d=1 12:100:com.brave.Browser,d=1 13:300:com.example.notes,d=1 14:300:com.example.notes,d=1 15:400:-,d=1 16:401:-,d=1 17:400:-,d=1 90:199:COM.BRAVE.BROWSER,d=1,r=2
+session-replay boot-a 1:200:com.mitchellh.ghostty,d=1 8:200:com.mitchellh.ghostty,d=1 12:100:com.brave.Browser,d=1 13:300:com.example.notes,d=1 14:300:com.example.notes,d=1 15:400:-,d=1 16:401:-,d=1 17:400:-,d=1 91:199:com.brave.Browser,d=1,r=2
+goto 2
+goto 3
+session-save boot-b
+session-replay boot-b 1:200:com.mitchellh.ghostty,d=1 8:200:com.mitchellh.ghostty,d=1 12:100:com.brave.Browser,d=1 13:300:com.example.notes,d=1 14:300:com.example.notes,d=1 15:400:-,d=1 16:401:-,d=1 17:400:-,d=1 91:199:com.brave.Browser,d=1 92:199:com.brave.Browser,d=1,r=2
+goto 2

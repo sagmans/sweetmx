@@ -1,0 +1,658 @@
+> create-app 200 com.mitchellh.ghostty
+grid 0,0 workspaces 1 zoom 0
+tree @1*
+frame 1 0 0 1920 1080
+hidden -
+effects 2
+  frame 1 0 0 1920 1080
+  focus 1
+
+> create-app 100 com.brave.Browser r=2
+grid 0,0 workspaces 2 zoom 0
+tree @1*
+frame 1 0 0 1920 1080
+hidden 2
+effects 1
+  hide 2
+
+> create-app 100 com.brave.Browser r=2
+grid 0,0 workspaces 2 zoom 0
+tree @1*
+frame 1 0 0 1920 1080
+hidden 2 3
+effects 1
+  hide 3
+
+> goto 2
+grid 1,0 workspaces 2 zoom 0
+tree @h(2 3*)
+frame 2 0 0 960 1080
+frame 3 960 0 960 1080
+hidden 1
+effects 4
+  hide 1
+  frame 2 0 0 960 1080
+  frame 3 960 0 960 1080
+  focus 3
+
+> send 5
+grid 1,0 workspaces 3 zoom 0
+tree @2*
+frame 2 0 0 1920 1080
+hidden 1 3
+effects 3
+  hide 3
+  frame 2 0 0 1920 1080
+  focus 2
+
+> goto 5
+grid 4,0 workspaces 3 zoom 0
+tree @3*
+frame 3 0 0 1920 1080
+hidden 1 2
+effects 3
+  hide 2
+  frame 3 0 0 1920 1080
+  focus 3
+
+> create-app 100 com.brave.Browser r=2
+grid 4,0 workspaces 3 zoom 0
+tree @h(3 4*)
+frame 3 0 0 960 1080
+frame 4 960 0 960 1080
+hidden 1 2
+effects 3
+  frame 3 0 0 960 1080
+  frame 4 960 0 960 1080
+  focus 4
+
+> create-app 101 COM.BRAVE.BROWSER r=2
+grid 4,0 workspaces 3 zoom 0
+tree @h(3 4 5*)
+frame 3 0 0 640 1080
+frame 4 640 0 640 1080
+frame 5 1280 0 640 1080
+hidden 1 2
+effects 4
+  frame 3 0 0 640 1080
+  frame 4 640 0 640 1080
+  frame 5 1280 0 640 1080
+  focus 5
+
+> displays 1 0 0 1920 1080 2 1920 0 1440 900
+grid 4,0 workspaces 3 zoom 0
+display 1 0 0 1920 1080* tree @h(3 4 5*)
+display 2 1920 0 1440 900 tree -
+tree @h(3 4 5*)
+frame 3 0 0 640 1080
+frame 4 640 0 640 1080
+frame 5 1280 0 640 1080
+hidden 1 2
+effects 0
+
+> focus display next
+grid 4,0 workspaces 3 zoom 0
+display 1 0 0 1920 1080 tree @h(3 4 5*)
+display 2 1920 0 1440 900* tree -
+tree -
+frame 3 0 0 640 1080
+frame 4 640 0 640 1080
+frame 5 1280 0 640 1080
+hidden 1 2
+effects 0
+
+> create-app 102 com.brave.browser d=2 r=2
+grid 4,0 workspaces 3 zoom 0
+display 1 0 0 1920 1080 tree @h(3 4 5*)
+display 2 1920 0 1440 900* tree @6*
+tree @6*
+frame 3 0 0 640 1080
+frame 4 640 0 640 1080
+frame 5 1280 0 640 1080
+frame 6 1920 0 1440 900
+hidden 1 2
+effects 2
+  frame 6 1920 0 1440 900
+  focus 6
+
+> destroy 6
+grid 4,0 workspaces 3 zoom 0
+display 1 0 0 1920 1080 tree @h(3 4 5*)
+display 2 1920 0 1440 900* tree -
+tree -
+frame 3 0 0 640 1080
+frame 4 640 0 640 1080
+frame 5 1280 0 640 1080
+hidden 1 2
+effects 0
+
+> focus display prev
+grid 4,0 workspaces 3 zoom 0
+display 1 0 0 1920 1080* tree @h(3 4 5*)
+display 2 1920 0 1440 900 tree -
+tree @h(3 4 5*)
+frame 3 0 0 640 1080
+frame 4 640 0 640 1080
+frame 5 1280 0 640 1080
+hidden 1 2
+effects 1
+  focus 5
+
+> zoom in
+grid 4,0 workspaces 3 zoom 1
+display 1 0 0 1920 1080* tree h(3 4 @5*)
+display 2 1920 0 1440 900 tree -
+tree h(3 4 @5*)
+frame 5 0 0 1920 1080
+hidden 1 2 3 4
+effects 3
+  hide 3
+  hide 4
+  frame 5 0 0 1920 1080
+
+> create-app 100 com.brave.Browser d=1 r=2
+grid 4,0 workspaces 3 zoom 1
+display 1 0 0 1920 1080* tree h(3 4 @v(5 7*))
+display 2 1920 0 1440 900 tree -
+tree h(3 4 @v(5 7*))
+frame 5 0 0 1920 540
+frame 7 0 540 1920 540
+hidden 1 2 3 4
+effects 3
+  frame 5 0 0 1920 540
+  frame 7 0 540 1920 540
+  focus 7
+
+> zoom out
+grid 4,0 workspaces 3 zoom 0
+display 1 0 0 1920 1080* tree @h(3 4 v(5 7*))
+display 2 1920 0 1440 900 tree -
+tree @h(3 4 v(5 7*))
+frame 3 0 0 640 1080
+frame 4 640 0 640 1080
+frame 5 1280 0 640 540
+frame 7 1280 540 640 540
+hidden 1 2
+effects 4
+  frame 3 0 0 640 1080
+  frame 4 640 0 640 1080
+  frame 5 1280 0 640 540
+  frame 7 1280 540 640 540
+
+> create-app 200 com.mitchellh.ghostty d=1
+grid 4,0 workspaces 3 zoom 0
+display 1 0 0 1920 1080* tree @h(3 4 v(5 7 8*))
+display 2 1920 0 1440 900 tree -
+tree @h(3 4 v(5 7 8*))
+frame 3 0 0 640 1080
+frame 4 640 0 640 1080
+frame 5 1280 0 640 360
+frame 7 1280 360 640 360
+frame 8 1280 720 640 360
+hidden 1 2
+effects 4
+  frame 5 1280 0 640 360
+  frame 7 1280 360 640 360
+  frame 8 1280 720 640 360
+  focus 8
+
+> zoom in
+grid 4,0 workspaces 3 zoom 1
+display 1 0 0 1920 1080* tree h(3 4 @v(5 7 8*))
+display 2 1920 0 1440 900 tree -
+tree h(3 4 @v(5 7 8*))
+frame 5 0 0 1920 360
+frame 7 0 360 1920 360
+frame 8 0 720 1920 360
+hidden 1 2 3 4
+effects 5
+  hide 3
+  hide 4
+  frame 5 0 0 1920 360
+  frame 7 0 360 1920 360
+  frame 8 0 720 1920 360
+
+> zoom in
+grid 4,0 workspaces 3 zoom 2
+display 1 0 0 1920 1080* tree h(3 4 v(5 7 @8*))
+display 2 1920 0 1440 900 tree -
+tree h(3 4 v(5 7 @8*))
+frame 8 0 0 1920 1080
+hidden 1 2 3 4 5 7
+effects 3
+  hide 5
+  hide 7
+  frame 8 0 0 1920 1080
+
+> create-app 100 com.brave.Browser d=1 r=2
+grid 4,0 workspaces 3 zoom 2
+display 1 0 0 1920 1080* tree h(3 4 v(5 7 @h(8 9*)))
+display 2 1920 0 1440 900 tree -
+tree h(3 4 v(5 7 @h(8 9*)))
+frame 8 0 0 960 1080
+frame 9 960 0 960 1080
+hidden 1 2 3 4 5 7
+effects 3
+  frame 8 0 0 960 1080
+  frame 9 960 0 960 1080
+  focus 9
+
+> zoom out
+grid 4,0 workspaces 3 zoom 1
+display 1 0 0 1920 1080* tree h(3 4 @v(5 7 h(8 9*)))
+display 2 1920 0 1440 900 tree -
+tree h(3 4 @v(5 7 h(8 9*)))
+frame 5 0 0 1920 360
+frame 7 0 360 1920 360
+frame 8 0 720 960 360
+frame 9 960 720 960 360
+hidden 1 2 3 4
+effects 4
+  frame 5 0 0 1920 360
+  frame 7 0 360 1920 360
+  frame 8 0 720 960 360
+  frame 9 960 720 960 360
+
+> zoom out
+grid 4,0 workspaces 3 zoom 0
+display 1 0 0 1920 1080* tree @h(3 4 v(5 7 h(8 9*)))
+display 2 1920 0 1440 900 tree -
+tree @h(3 4 v(5 7 h(8 9*)))
+frame 3 0 0 640 1080
+frame 4 640 0 640 1080
+frame 5 1280 0 640 360
+frame 7 1280 360 640 360
+frame 8 1280 720 320 360
+frame 9 1600 720 320 360
+hidden 1 2
+effects 6
+  frame 3 0 0 640 1080
+  frame 4 640 0 640 1080
+  frame 5 1280 0 640 360
+  frame 7 1280 360 640 360
+  frame 8 1280 720 320 360
+  frame 9 1600 720 320 360
+
+> destroy 4
+grid 4,0 workspaces 3 zoom 0
+display 1 0 0 1920 1080* tree @h(3 v(5 7 h(8 9*)))
+display 2 1920 0 1440 900 tree -
+tree @h(3 v(5 7 h(8 9*)))
+frame 3 0 0 960 1080
+frame 5 960 0 960 360
+frame 7 960 360 960 360
+frame 8 960 720 480 360
+frame 9 1440 720 480 360
+hidden 1 2
+effects 5
+  frame 3 0 0 960 1080
+  frame 5 960 0 960 360
+  frame 7 960 360 960 360
+  frame 8 960 720 480 360
+  frame 9 1440 720 480 360
+
+> destroy 5
+grid 4,0 workspaces 3 zoom 0
+display 1 0 0 1920 1080* tree @h(3 v(7 h(8 9*)))
+display 2 1920 0 1440 900 tree -
+tree @h(3 v(7 h(8 9*)))
+frame 3 0 0 960 1080
+frame 7 960 0 960 540
+frame 8 960 540 480 540
+frame 9 1440 540 480 540
+hidden 1 2
+effects 3
+  frame 7 960 0 960 540
+  frame 8 960 540 480 540
+  frame 9 1440 540 480 540
+
+> destroy 7
+grid 4,0 workspaces 3 zoom 0
+display 1 0 0 1920 1080* tree @h(3 h(8 9*))
+display 2 1920 0 1440 900 tree -
+tree @h(3 h(8 9*))
+frame 3 0 0 960 1080
+frame 8 960 0 480 1080
+frame 9 1440 0 480 1080
+hidden 1 2
+effects 2
+  frame 8 960 0 480 1080
+  frame 9 1440 0 480 1080
+
+> destroy 9
+grid 4,0 workspaces 3 zoom 0
+display 1 0 0 1920 1080* tree @h(3 8*)
+display 2 1920 0 1440 900 tree -
+tree @h(3 8*)
+frame 3 0 0 960 1080
+frame 8 960 0 960 1080
+hidden 1 2
+effects 2
+  frame 8 960 0 960 1080
+  focus 8
+
+> fullscreen-enter 3
+grid 4,0 workspaces 3 zoom 0
+display 1 0 0 1920 1080* tree @8*
+display 2 1920 0 1440 900 tree -
+tree @8*
+frame 8 0 0 1920 1080
+hidden 1 2
+fullscreen 3
+effects 1
+  frame 8 0 0 1920 1080
+
+> create-app 100 com.brave.Browser d=1 r=2
+grid 4,0 workspaces 3 zoom 0
+display 1 0 0 1920 1080* tree @h(8 10*)
+display 2 1920 0 1440 900 tree -
+tree @h(8 10*)
+frame 8 0 0 960 1080
+frame 10 960 0 960 1080
+hidden 1 2
+fullscreen 3
+effects 3
+  frame 8 0 0 960 1080
+  frame 10 960 0 960 1080
+  focus 10
+
+> fullscreen-exit 3
+grid 4,0 workspaces 3 zoom 0
+display 1 0 0 1920 1080* tree @h(h(3* 8) 10)
+display 2 1920 0 1440 900 tree -
+tree @h(h(3* 8) 10)
+frame 3 0 0 480 1080
+frame 8 480 0 480 1080
+frame 10 960 0 960 1080
+hidden 1 2
+effects 3
+  frame 3 0 0 480 1080
+  frame 8 480 0 480 1080
+  focus 3
+
+> goto 3
+grid 2,0 workspaces 4 zoom 0
+display 1 0 0 1920 1080* tree -
+display 2 1920 0 1440 900 tree -
+tree -
+hidden 1 2 3 8 10
+effects 3
+  hide 3
+  hide 8
+  hide 10
+
+> create-app 100 com.brave.Browser d=1 r=2
+grid 2,0 workspaces 4 zoom 0
+display 1 0 0 1920 1080* tree -
+display 2 1920 0 1440 900 tree -
+tree -
+hidden 1 2 3 8 10 11
+effects 1
+  hide 11
+
+> destroy 2
+grid 2,0 workspaces 4 zoom 0
+display 1 0 0 1920 1080* tree -
+display 2 1920 0 1440 900 tree -
+tree -
+hidden 1 3 8 10 11
+effects 0
+
+> destroy 11
+grid 2,0 workspaces 3 zoom 0
+display 1 0 0 1920 1080* tree -
+display 2 1920 0 1440 900 tree -
+tree -
+hidden 1 3 8 10
+effects 0
+
+> create-app 100 com.brave.Browser d=1 r=2
+grid 2,0 workspaces 4 zoom 0
+display 1 0 0 1920 1080* tree -
+display 2 1920 0 1440 900 tree -
+tree -
+hidden 1 3 8 10 12
+effects 1
+  hide 12
+
+> goto 4
+grid 3,0 workspaces 4 zoom 0
+display 1 0 0 1920 1080* tree -
+display 2 1920 0 1440 900 tree -
+tree -
+hidden 1 3 8 10 12
+effects 0
+
+> create-app 300 com.example.notes d=1
+grid 3,0 workspaces 4 zoom 0
+display 1 0 0 1920 1080* tree @13*
+display 2 1920 0 1440 900 tree -
+tree @13*
+frame 13 0 0 1920 1080
+hidden 1 3 8 10 12
+effects 2
+  frame 13 0 0 1920 1080
+  focus 13
+
+> goto 3
+grid 2,0 workspaces 5 zoom 0
+display 1 0 0 1920 1080* tree -
+display 2 1920 0 1440 900 tree -
+tree -
+hidden 1 3 8 10 12 13
+effects 1
+  hide 13
+
+> create-app 300 com.example.notes d=1
+grid 2,0 workspaces 5 zoom 0
+display 1 0 0 1920 1080* tree @14*
+display 2 1920 0 1440 900 tree -
+tree @14*
+frame 14 0 0 1920 1080
+hidden 1 3 8 10 12 13
+effects 2
+  frame 14 0 0 1920 1080
+  focus 14
+
+> create-app 400 - d=1
+grid 2,0 workspaces 5 zoom 0
+display 1 0 0 1920 1080* tree @h(14 15*)
+display 2 1920 0 1440 900 tree -
+tree @h(14 15*)
+frame 14 0 0 960 1080
+frame 15 960 0 960 1080
+hidden 1 3 8 10 12 13
+effects 3
+  frame 14 0 0 960 1080
+  frame 15 960 0 960 1080
+  focus 15
+
+> create-app 401 - d=1 r=2
+grid 2,0 workspaces 5 zoom 0
+display 1 0 0 1920 1080* tree @h(14 15*)
+display 2 1920 0 1440 900 tree -
+tree @h(14 15*)
+frame 14 0 0 960 1080
+frame 15 960 0 960 1080
+hidden 1 3 8 10 12 13 16
+effects 1
+  hide 16
+
+> create-app 400 - d=1 r=2
+grid 2,0 workspaces 5 zoom 0
+display 1 0 0 1920 1080* tree @h(14 15 17*)
+display 2 1920 0 1440 900 tree -
+tree @h(14 15 17*)
+frame 14 0 0 640 1080
+frame 15 640 0 640 1080
+frame 17 1280 0 640 1080
+hidden 1 3 8 10 12 13 16
+effects 4
+  frame 14 0 0 640 1080
+  frame 15 640 0 640 1080
+  frame 17 1280 0 640 1080
+  focus 17
+
+> goto 5
+grid 4,0 workspaces 5 zoom 0
+display 1 0 0 1920 1080* tree @h(h(3* 8) 10)
+display 2 1920 0 1440 900 tree -
+tree @h(h(3* 8) 10)
+frame 3 0 0 480 1080
+frame 8 480 0 480 1080
+frame 10 960 0 960 1080
+hidden 1 12 13 14 15 16 17
+effects 7
+  hide 14
+  hide 15
+  hide 17
+  frame 3 0 0 480 1080
+  frame 8 480 0 480 1080
+  frame 10 960 0 960 1080
+  focus 3
+
+> session-save boot-a
+grid 4,0 workspaces 5 zoom 0
+display 1 0 0 1920 1080* tree @h(h(3* 8) 10)
+display 2 1920 0 1440 900 tree -
+tree @h(h(3* 8) 10)
+frame 3 0 0 480 1080
+frame 8 480 0 480 1080
+frame 10 960 0 960 1080
+hidden 1 12 13 14 15 16 17
+session saved boot=boot-a windows=10
+effects 0
+
+> session-replay boot-a 1:200:com.mitchellh.ghostty,d=1 3:100:com.brave.Browser,d=1 8:200:com.mitchellh.ghostty,d=1 10:100:com.brave.Browser,d=1 12:100:com.brave.Browser,d=1 13:300:com.example.notes,d=1 14:300:com.example.notes,d=1 15:400:-,d=1 16:401:-,d=1 17:400:-,d=1 90:199:COM.BRAVE.BROWSER,d=1,r=2
+grid 4,0 workspaces 5 zoom 0
+display 1 0 0 1920 1080* tree @h(h(3 90* 8) 10)
+display 2 1920 0 1440 900 tree -
+tree @h(h(3 90* 8) 10)
+frame 3 0 0 320 1080
+frame 90 320 0 320 1080
+frame 8 640 0 320 1080
+frame 10 960 0 960 1080
+hidden 1 12 13 14 15 16 17
+session replayed mode=same-boot matched=1 3 8 10 12 13 14 15 16 17
+effects 12
+  hide 1
+  hide 12
+  hide 13
+  hide 14
+  hide 15
+  hide 16
+  hide 17
+  frame 3 0 0 320 1080
+  frame 90 320 0 320 1080
+  frame 8 640 0 320 1080
+  frame 10 960 0 960 1080
+  focus 90
+
+> session-replay boot-a 1:200:com.mitchellh.ghostty,d=1 8:200:com.mitchellh.ghostty,d=1 12:100:com.brave.Browser,d=1 13:300:com.example.notes,d=1 14:300:com.example.notes,d=1 15:400:-,d=1 16:401:-,d=1 17:400:-,d=1 91:199:com.brave.Browser,d=1,r=2
+grid 4,0 workspaces 5 zoom 0
+display 1 0 0 1920 1080* tree @8*
+display 2 1920 0 1440 900 tree -
+tree @8*
+frame 8 0 0 1920 1080
+hidden 1 12 13 14 15 16 17 91
+session replayed mode=same-boot matched=1 8 12 13 14 15 16 17
+effects 10
+  hide 1
+  hide 12
+  hide 13
+  hide 14
+  hide 15
+  hide 16
+  hide 17
+  hide 91
+  frame 8 0 0 1920 1080
+  focus 8
+
+> goto 2
+grid 1,0 workspaces 5 zoom 0
+display 1 0 0 1920 1080* tree @h(12 16 91*)
+display 2 1920 0 1440 900 tree -
+tree @h(12 16 91*)
+frame 12 0 0 640 1080
+frame 16 640 0 640 1080
+frame 91 1280 0 640 1080
+hidden 1 8 13 14 15 17
+effects 5
+  hide 8
+  frame 12 0 0 640 1080
+  frame 16 640 0 640 1080
+  frame 91 1280 0 640 1080
+  focus 91
+
+> goto 3
+grid 2,0 workspaces 5 zoom 0
+display 1 0 0 1920 1080* tree @h(14 15 17*)
+display 2 1920 0 1440 900 tree -
+tree @h(14 15 17*)
+frame 14 0 0 640 1080
+frame 15 640 0 640 1080
+frame 17 1280 0 640 1080
+hidden 1 8 12 13 16 91
+effects 7
+  hide 12
+  hide 16
+  hide 91
+  frame 14 0 0 640 1080
+  frame 15 640 0 640 1080
+  frame 17 1280 0 640 1080
+  focus 17
+
+> session-save boot-b
+grid 2,0 workspaces 5 zoom 0
+display 1 0 0 1920 1080* tree @h(14 15 17*)
+display 2 1920 0 1440 900 tree -
+tree @h(14 15 17*)
+frame 14 0 0 640 1080
+frame 15 640 0 640 1080
+frame 17 1280 0 640 1080
+hidden 1 8 12 13 16 91
+session saved boot=boot-b windows=9
+effects 0
+
+> session-replay boot-b 1:200:com.mitchellh.ghostty,d=1 8:200:com.mitchellh.ghostty,d=1 12:100:com.brave.Browser,d=1 13:300:com.example.notes,d=1 14:300:com.example.notes,d=1 15:400:-,d=1 16:401:-,d=1 17:400:-,d=1 91:199:com.brave.Browser,d=1 92:199:com.brave.Browser,d=1,r=2
+grid 2,0 workspaces 5 zoom 0
+display 1 0 0 1920 1080* tree @h(14 15 17*)
+display 2 1920 0 1440 900 tree -
+tree @h(14 15 17*)
+frame 14 0 0 640 1080
+frame 15 640 0 640 1080
+frame 17 1280 0 640 1080
+hidden 1 8 12 13 16 91 92
+session replayed mode=same-boot matched=1 8 12 13 14 15 16 17 91
+effects 11
+  hide 1
+  hide 8
+  hide 12
+  hide 13
+  hide 16
+  hide 91
+  hide 92
+  frame 14 0 0 640 1080
+  frame 15 640 0 640 1080
+  frame 17 1280 0 640 1080
+  focus 17
+
+> goto 2
+grid 1,0 workspaces 5 zoom 0
+display 1 0 0 1920 1080* tree @h(12 16 91 92*)
+display 2 1920 0 1440 900 tree -
+tree @h(12 16 91 92*)
+frame 12 0 0 480 1080
+frame 16 480 0 480 1080
+frame 91 960 0 480 1080
+frame 92 1440 0 480 1080
+hidden 1 8 13 14 15 17
+effects 8
+  hide 14
+  hide 15
+  hide 17
+  frame 12 0 0 480 1080
+  frame 16 480 0 480 1080
+  frame 91 960 0 480 1080
+  frame 92 1440 0 480 1080
+  focus 92

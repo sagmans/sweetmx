@@ -196,7 +196,12 @@ struct Fuzzer {
                 + CommandKind.allCases.flatMap { Array(repeating: .command($0), count: $0.weight) }
     }
 
+    /// Seed salt for the dedicated `placementWorkspace` property oracle so checking it leaves the
+    /// primary fuzzer input stream bit-for-bit identical for any given seed.
+    private static let placementOracleSalt: UInt64 = 0x51A7_E9C1_D00D_1523
+
     private var random: SeededGenerator
+    private var placementRandom: SeededGenerator
     private var state = WMState(screen: Fuzzer.screens[0])
     private var replay = ScreenReplay()
     private var live: [WindowID] = []
@@ -215,7 +220,10 @@ struct Fuzzer {
         guard blind.isEmpty else {
             throw SimulatorFailure(message: "the state check does not see: \(blind.map(\.rawValue).joined(separator: ", "))", status: EX_SOFTWARE)
         }
-        var fuzzer = Fuzzer(random: SeededGenerator(seed: seed))
+        var fuzzer = Fuzzer(
+            random: SeededGenerator(seed: seed),
+            placementRandom: SeededGenerator(seed: seed ^ placementOracleSalt)
+        )
         var part = -1
         for step in 1 ... steps {
             let wanted = (step - 1) * gapSettings.count / steps
@@ -260,7 +268,53 @@ struct Fuzzer {
         if let violation = state.violations(presentation: presentation).first {
             return "\(violation.rule.rawValue): \(violation.detail)"
         }
-        return replay.difference(from: presentation)
+        if let problem = replay.difference(from: presentation) {
+            return problem
+        }
+        return verifyPlacementWorkspace()
+    }
+
+    /// Verifies Model A invariants on `WMState.placementWorkspace` against an independent oracle
+    /// built from `state.grid.cell(at: currentCoord)` and `fullScreenWorkspace(of:)`.
+    private mutating func verifyPlacementWorkspace() -> String? {
+        let current = state.currentCoord
+        let ruleWorkspace = Coord(x: current.x == 0 ? 1 : 0, y: current.y)
+        var activeWindows = Set(state.grid.cell(at: current).windows)
+        for window in state.fullScreenWindows where state.fullScreenWorkspace(of: window) == current {
+            activeWindows.insert(window)
+        }
+
+        var subset: Set<WindowID> = []
+        let pool = live + fullScreen + [stranger]
+        let sampleCount = placementRandom.index(below: 4)
+        for _ in 0 ..< sampleCount where !pool.isEmpty {
+            subset.insert(pool[placementRandom.index(below: pool.count)])
+        }
+
+        if state.placementWorkspace(ruleWorkspace: nil, sameAppWindows: subset) != current {
+            return "placementWorkspace moved an unpinned window away from currentCoord"
+        }
+        if state.placementWorkspace(ruleWorkspace: current, sameAppWindows: subset) != current {
+            return "placementWorkspace moved a current-workspace pin away from currentCoord"
+        }
+        if state.placementWorkspace(ruleWorkspace: ruleWorkspace, sameAppWindows: []) != ruleWorkspace {
+            return "placementWorkspace ignored ruleWorkspace when sameAppWindows was empty"
+        }
+        let expectedSubset = subset.isDisjoint(with: activeWindows) ? ruleWorkspace : current
+        if state.placementWorkspace(ruleWorkspace: ruleWorkspace, sameAppWindows: subset) != expectedSubset {
+            return "placementWorkspace disagreed with active-workspace presence oracle"
+        }
+        if let activeSample = activeWindows.first,
+           state.placementWorkspace(ruleWorkspace: ruleWorkspace, sameAppWindows: [activeSample]) != current
+        {
+            return "placementWorkspace failed to keep window on active workspace holding a sibling"
+        }
+        if let inactiveSample = live.first(where: { !activeWindows.contains($0) }),
+           state.placementWorkspace(ruleWorkspace: ruleWorkspace, sameAppWindows: [inactiveSample]) != ruleWorkspace
+        {
+            return "placementWorkspace wrongly matched a sibling on an inactive workspace"
+        }
+        return nil
     }
 
     private mutating func nextInput() -> Input {
