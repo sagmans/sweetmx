@@ -25,9 +25,40 @@ When **Window Manager** is turned on:
   SweetMX, `SIGTERM`, fault signals, or next-launch crash rescue restores every
   managed window across all workspaces and zoomed views back onto a connected
   visible display. Even after `SIGKILL`, the next launch of SweetMX restores
-  hidden windows from `wm-rescue.json` before tiling starts (and even if tiling
-  starts off), clamping frames from disconnected monitors onto a connected
-  display and removing the rescue file once every window returns.
+  hidden windows from `wm-rescue.json` before tiling starts when tiling is off
+  (or replays directly into the saved layout without flashing hidden windows
+  onto Workspace 1 when tiling starts on), clamping frames from disconnected
+  monitors onto a connected display and removing the rescue file once every
+  window returns.
+- **Session persistence & replay:** SweetMX continuously saves your workspace
+  grid, per-display split trees and resize weights, zoom state, active
+  workspace, focus, disconnected-display evacuations, and native full-screen
+  slots to `~/Library/Application Support/SweetMX/wm-session.json` and replays
+  them automatically on the next launch—across normal quit/relaunch,
+  `make install` dev reinstalls, Homebrew/DMG upgrades, `SIGKILL` restarts, and
+  macOS reboots:
+  - **Same-boot matching:** Matches live windows by verified `(windowID,
+    processID)` and bundle compatibility so every window returns to its exact
+    split, workspace, display, and zoom state without flashing onto Workspace 1.
+  - **Restarted-app and cross-reboot fallback:** When an app restarts or macOS
+    reboots, matches windows deterministically by `(bundleIdentifier, ordinal)`
+    (never storing window titles or document paths). Any unmatched new window
+    falls back to `[[rules]]` or the restored active workspace.
+  - **Crash-recovery fidelity:** While tiling is active, `wm-session.json`
+    preserves true pre-tiling frames alongside `wm-rescue.json`, so relaunching
+    with tiling on after `SIGKILL` replays your layout and later turning tiling
+    off still returns every window to its original pre-tiling frame. If
+    Accessibility permission is missing or no display is connected at launch,
+    SweetMX leaves `wm-session.json` untouched until tiling can start cleanly.
+  - **Durable app settings & exit flushing:** All non-TOML feature settings
+    (launcher shortcuts, clipboard capture pause, App Uninstall toggle, Window
+    Manager toggle, gesture guidance state, and Launch at Login bundle-move
+    intent) mirror atomically to
+    `~/Library/Application Support/SweetMX/app-settings.json` while staying
+    compatible with `defaults write` / `defaults delete <key>` and launch
+    arguments. `SIGTERM`, `SIGINT`, and `SIGHUP` flush window layouts, app
+    settings, clipboard history, and recent apps unconditionally even when the
+    window manager is off.
 
 ## Multi-display, sleep/wake, and native full screen
 
@@ -349,7 +380,12 @@ Clipboard History, and the Window Manager:
   at 256 KiB, and parsed strictly.
 - **No shell execution or network access:** Config bindings and `[[rules]]`
   dispatch only built-in window manager actions.
-- **Hardened crash rescue:** `wm-rescue.json` lives in a `0700` user-owned
-  folder with `0600` file permissions, written atomically with `O_NOFOLLOW`,
-  cross-checked against WindowServer PIDs on startup, and deleted once every
-  window is restored.
+- **Hardened crash rescue, session, and settings storage:** `wm-rescue.json`,
+  `wm-session.json`, and `app-settings.json` all share a hardened POSIX store
+  inside a `0700` user-owned folder with `0600` file permissions, written
+  atomically with `O_NOFOLLOW` and `st_nlink == 1` checks, read non-blocking
+  under strict byte caps, and failed closed if a symlink, hardlink, wrong
+  owner, or unsafe permission is detected. Neither `wm-session.json` nor
+  `app-settings.json` stores window titles, document paths, clipboard content,
+  or personal data; `wm-rescue.json` is cross-checked against WindowServer PIDs
+  on startup and deleted once every window is restored.

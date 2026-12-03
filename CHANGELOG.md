@@ -38,8 +38,17 @@ Versioning](https://semver.org/spec/v2.0.0.html).
   - Daily-use safety: multi-display per-display workspaces, display connect,
     disconnect, and resolution handling, sleep/wake layout preservation,
     declarative per-app `[[rules]]` (`float` and `workspace`), native macOS
-    full-screen leave and return-to-slot, and next-launch crash rescue
-    (`wm-rescue.json`) across all workspaces even after `SIGKILL`
+    full-screen leave and return-to-slot, next-launch crash rescue
+    (`wm-rescue.json`) across all workspaces even after `SIGKILL`, and
+    versioned layout session persistence and deterministic replay
+    (`wm-session.json`) across restarts, reinstalls, upgrades, crashes, and
+    reboots
+- Durable app-level settings persistence
+  (`~/Library/Application Support/SweetMX/app-settings.json`, `0700`/`0600`,
+  bidirectional `UserDefaults` reconciliation, and Launch at Login replay on
+  bundle relocation) plus unconditional `SIGTERM`/`SIGINT`/`SIGHUP` flushing
+  for layouts, settings, clipboard history, and recent apps even when tiling is
+  off
 - Homebrew install from the tap `sagmans/tap`:
   `brew install --cask sagmans/tap/sweetmx`. Each release publishes its cask
   to the tap

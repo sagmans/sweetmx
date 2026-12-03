@@ -25,8 +25,9 @@ cask "@TOKEN@" do
   # before its bundle is removed.
   uninstall quit: "@BUNDLE_ID@"
 
-  # Clips, recent apps, and preferences are user data: they go only when the
-  # user asks with `--zap`, never on a plain uninstall or an upgrade.
+  # Clips, recent apps, saved settings, and window manager config/session files
+  # are user data: they go only when the user asks with `--zap`, never on a
+  # plain uninstall or an upgrade.
   zap trash: [
     "~/Library/Application Support/SweetMX",
     "~/Library/Preferences/@BUNDLE_ID@.plist",

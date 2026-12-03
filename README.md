@@ -18,8 +18,8 @@ brew install --cask sagmans/tap/sweetmx
 
 Then continue at step 3 below. To update, run `brew upgrade --cask sweetmx`.
 `brew uninstall --cask sweetmx` removes the app and keeps your clips, recent
-apps, and preferences. To remove that data too, run
-`brew uninstall --zap --cask sweetmx`.
+apps, saved settings, and window manager config and session. To remove that
+data too, run `brew uninstall --zap --cask sweetmx`.
 
 ### Release download
 
@@ -36,7 +36,8 @@ apps, and preferences. To remove that data too, run
 Releases are signed with a Developer ID and notarized by Apple. On the first
 open, macOS asks you to confirm an app from the internet; it shows no malware
 warning. To update a downloaded copy, download the new release and replace
-the app in Applications. Your clips, recent apps, and preferences stay.
+the app in Applications. Your clips, recent apps, saved settings, and window
+manager layout stay.
 
 If you used Bitekey or AppleBox, quit it and turn off its login item before
 step 3. The first launch of SweetMX copies your data; see
@@ -80,10 +81,12 @@ one at a time. Because their signatures differ, macOS asks for the paste
 permission again when you switch between them.
 
 To update, run `make install` again. It checks that the install can go ahead,
-then stops any running copy, replaces the bundle, and opens SweetMX again. A
-refused install leaves the running copy alone. The installer keeps saved clips,
-recent apps, and preferences. `make uninstall` moves the bundle to Trash and
-keeps that data.
+then sends a graceful stop signal to any running copy (flushing clips, recent
+apps, settings, and window layout even when tiling is off), replaces the bundle
+atomically, and opens SweetMX again. A refused install leaves the running copy
+alone. The installer keeps saved clips, recent apps, settings, and window
+manager config and layout. `make uninstall` moves the bundle to Trash and keeps
+that data.
 
 `make bundle` and `make install` need full Xcode, not only the Command Line
 Tools: they compile the app icon with Xcode's asset compiler. If you change
@@ -240,10 +243,11 @@ disk use of the running app. See [docs/PERFORMANCE.md](docs/PERFORMANCE.md).
   (`WindowManager/`, `WindowManagerMenu.swift`), observable models (`Models/`),
   panel shell (`Shell/`), uninstaller (`Uninstall/`), SwiftUI views (`UI/`),
   search and clipboard services, and system seams (`Protocols/`, `System/`)
-- `Sources/WMCore/` - Pure Foundation window manager model, layout math, TOML
-  config loader, and per-app rule validation
+- `Sources/WMCore/` - Pure Foundation window manager model, layout math,
+  versioned session snapshot and replay, TOML config loader, and per-app rules
 - `Sources/WMPlatform/` - Off-main-actor Accessibility window engine, multi-display
-  topology, Carbon hotkey registry, sleep/wake handling, and crash rescue
+  topology, Carbon hotkey registry, sleep/wake handling, hardened atomic
+  session/settings storage, and crash rescue
 
 ## Contributing
 

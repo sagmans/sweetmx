@@ -219,6 +219,7 @@ make wm-scenarios
 | `wm-sim --fuzz 0`, or a seed of `x`                | It prints the usage text and exits 64.                 |
 | `wm-sim --fuzz-config 0`                           | It prints the usage text and exits 64.                 |
 | `wm-sim --fuzz-gesture 0`                          | It prints the usage text and exits 64.                 |
+| `wm-sim --fuzz-session 0`                          | It prints the usage text and exits 64.                 |
 | Each file in `Tests/WMScenarios/`                  | The output equals its `.expected` file.                |
 | Each file in `Tests/WMScenarios/invalid/`          | It prints the one expected error, exits 65.            |
 | `wm-sim --check-defaults`                          | Every default binding parses and matches expected.     |
@@ -229,6 +230,7 @@ make wm-scenarios
 | Each file in `Tests/WMScenarios/gestures/`         | Replayed gesture output equals its `.expected` file.   |
 | Each file in `Tests/WMScenarios/gestures/invalid/` | It prints the expected error, exits 65.                |
 | `wm-sim --fuzz-gesture 10000`                      | Random/adversarial touch frames keep all latch rules.  |
+| `wm-sim --fuzz-session 10000`                      | Session round-trips and broken snapshots fail closed.  |
 | `wm-sim --fuzz 100000`                             | Every rule holds after each random input.              |
 | `wmctl` with no request                            | It prints the usage text and exits 64.                 |
 | `wmctl` with a request it does not know            | It prints the usage text and exits 64.                 |
@@ -246,31 +248,35 @@ a list of inputs. `wm-sim <file>` runs them with no real window and prints the
 screen after each line. The run fails when the output is not equal to the
 `.expected` file beside the scenario.
 
-| Scenario file              | Passes when                                                                   |
-| -------------------------- | ----------------------------------------------------------------------------- |
-| `three-way-split.scn`      | Three windows tile the screen exactly.                                        |
-| `zoom-in.scn`              | The zoomed window gets the full screen. The others are hidden.                |
-| `zoom-create.scn`          | The slot of the zoomed window holds three windows after zoom out.             |
-| `deep-zoom.scn`            | After 50 zoom levels and back, the first layout returns.                      |
-| `grid-walk.scn`            | After 1000 grid moves and a jump back, one workspace exists.                  |
-| `destroy-zoomed.scn`       | The view moves to the parent. The focus lands on a sibling.                   |
-| `zoom-out-at-root.scn`     | Nothing changes and no effect is made.                                        |
-| `tree-edits.scn`           | Split, move, resize and focus change the tree as the file says.               |
-| `workspaces.scn`           | A sent window is hidden. The view follows the system focus.                   |
-| `gaps.scn`                 | Windows keep the gaps from the screen edge and from each other.               |
-| `large-gaps.scn`           | A gap larger than a window leaves it on the screen with no area.              |
-| `zoom-split.scn`           | A split asked for on a zoomed window sets where the next opens.               |
-| `weight-drift.scn`         | After 600 rounds of resize and send, the windows keep their area.             |
-| `resize-floor.scn`         | A window at its smallest size stays there and can still grow.                 |
-| `minimum-size.scn`         | A window gets the size it accepts. Its neighbors share the rest.              |
-| `workspace-switch.scn`     | 20 switches keep frames exact, named jumps work, empty cells clean up.        |
-| `workspace-send.scn`       | Sent windows hide immediately and the source workspace re-tiles cleanly.      |
-| `focus-follow.scn`         | External focus switches workspaces, widens zoom, and cleans empty cells.      |
-| `zoom-multi-workspace.scn` | Zooming and creating on workspace 3 matches scenario 3 across all workspaces. |
-| `multi-display.scn`        | Synced multi-display workspaces, per-display trees, evacuation, reconnect.    |
-| `display-focus-move.scn`   | `focus display`, `move display`, spatial ties, cross-display drag events.     |
-| `display-fullscreen.scn`   | Native full-screen exit returns to original display or primary + reconnect.   |
-| `native-fullscreen.scn`    | Native full-screen leave expands siblings and exit returns to exact slot.     |
+| Scenario file                      | Passes when                                                                  |
+| ---------------------------------- | ---------------------------------------------------------------------------- |
+| `three-way-split.scn`              | Three windows tile the screen exactly.                                       |
+| `zoom-in.scn`                      | The zoomed window gets the full screen. The others are hidden.               |
+| `zoom-create.scn`                  | The slot of the zoomed window holds three windows after zoom out.            |
+| `deep-zoom.scn`                    | After 50 zoom levels and back, the first layout returns.                     |
+| `grid-walk.scn`                    | After 1000 grid moves and a jump back, one workspace exists.                 |
+| `destroy-zoomed.scn`               | The view moves to the parent. The focus lands on a sibling.                  |
+| `zoom-out-at-root.scn`             | Nothing changes and no effect is made.                                       |
+| `tree-edits.scn`                   | Split, move, resize and focus change the tree as the file says.              |
+| `workspaces.scn`                   | A sent window is hidden. The view follows the system focus.                  |
+| `gaps.scn`                         | Windows keep the gaps from the screen edge and from each other.              |
+| `large-gaps.scn`                   | A gap larger than a window leaves it on the screen with no area.             |
+| `zoom-split.scn`                   | A split asked for on a zoomed window sets where the next opens.              |
+| `weight-drift.scn`                 | After 600 rounds of resize and send, the windows keep their area.            |
+| `resize-floor.scn`                 | A window at its smallest size stays there and can still grow.                |
+| `minimum-size.scn`                 | A window gets the size it accepts. Its neighbors share the rest.             |
+| `workspace-switch.scn`             | 20 switches keep frames exact, named jumps work, empty cells clean up.       |
+| `workspace-send.scn`               | Sent windows hide immediately and the source workspace re-tiles cleanly.     |
+| `focus-follow.scn`                 | External focus switches workspaces, widens zoom, and cleans empty cells.     |
+| `zoom-multi-workspace.scn`         | Zooming and creating on workspace 3 matches scenario 3 across workspaces.    |
+| `multi-display.scn`                | Synced multi-display workspaces, per-display trees, evacuation, reconnect.   |
+| `display-focus-move.scn`           | `focus display`, `move display`, spatial ties, cross-display drag events.    |
+| `display-fullscreen.scn`           | Native full-screen exit returns to original display or primary + reconnect.  |
+| `native-fullscreen.scn`            | Native full-screen leave expands siblings and exit returns to exact slot.    |
+| `session-replay-same-boot.scn`     | Same-boot replay restores workspaces, zoom, weights, and focus identically.  |
+| `session-replay-reboot.scn`        | Cross-reboot replay falls back to bundle+ordinal and prunes closed windows.  |
+| `session-replay-restarted-app.scn` | Restarted process matches by bundle+ordinal without stealing live PID slots. |
+| `session-replay-fullscreen.scn`    | Full-screen enter/stay/exit while SweetMX was off keeps exact tree slots.    |
 
 The first seven are the proof that the window manager plan asks for. The run
 fails when one of them is missing.
@@ -314,6 +320,9 @@ One line is one input. A line that starts with `#` is a comment.
 | `send <x> <y>`                       | Send the focused window to the workspace at that cell.       |
 | `repeat <count> <input> ; <input>`   | Run the inputs that many times, then print one result.       |
 | `gaps <inner> <outer>`               | Set the gaps. Only as the first line that does something.    |
+| `app <window> <pid> <bundle \| ->`   | Attach process ID and bundle metadata to a scenario window.  |
+| `session-save <boot \| ->`           | Capture a validated `WMSessionSnapshot` for the given boot.  |
+| `session-replay <boot \| -> ...`     | Replay the saved snapshot against the listed live windows.   |
 
 A direction is `left`, `right`, `up` or `down`. Each result block has these
 lines:
@@ -367,6 +376,8 @@ larger than its frame and overlap a neighbor.
 - The synced active workspace cell exists, no inactive workspace is empty, and
   no empty display tree is stored.
 - Native full-screen slots never duplicate a tree window or leak into presentation.
+- `nodeIDs.next` stays strictly greater than every `NodeID` in the grid and
+  full-screen slots.
 - Visible frames never overlap on a display.
 - Visible frames stay on their display. With no gaps, they cover all of it.
 - A size limit names a window in the tree or full-screen slot. While a display's
