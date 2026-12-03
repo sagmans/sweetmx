@@ -15,8 +15,9 @@
 #   letter explicitly in [workspaces] and [bindings].
 # - Numbered send shortcuts default to Cmd+Opt+1..0 so they never clash with
 #   macOS Screenshot shortcuts (Cmd+Shift+3/4/5).
-# - SweetMX reserves your active App Search (default Cmd+Space) and Clipboard
-#   History (default Opt+Space) shortcuts; binding either here is rejected.
+# - SweetMX reserves your active App Search (default Cmd+Space), Clipboard
+#   History (default Opt+Space), and Quick Scratchpad (default Opt+Cmd+.)
+#   shortcuts; binding any of them here is rejected.
 
 [gaps]
 # Space between neighboring windows and around the display edge, in points.

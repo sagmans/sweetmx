@@ -1,8 +1,8 @@
 // Hardened atomic persistence for SweetMX app-level feature settings.
 //
-// Stores all non-TOML feature configuration (App Search & Clipboard History shortcuts, clipboard
-// capture pause, App Uninstall toggle, Window Manager toggle, trackpad gesture guidance state, and
-// Launch at Login intent) in `~/Library/Application Support/SweetMX/app-settings.json` (`0700` dir,
+// Stores all non-TOML feature configuration (App Search, Clipboard History, and Quick Scratchpad
+// shortcuts, Quick Scratchpad panel geometry, clipboard capture pause, App Uninstall toggle,
+// Window Manager toggle, trackpad gesture guidance state, and Launch at Login intent) in `~/Library/Application Support/SweetMX/app-settings.json` (`0700` dir,
 // `0600` file via `WMPlatform.PrivateFileStore`). Observes `UserDefaults.didChangeNotification` so
 // settings mirror automatically without subsystem callbacks while staying bidirectionally
 // compatible with `defaults write`, `defaults delete <key>`, launch arguments, and
@@ -12,6 +12,51 @@ import CryptoKit
 import Foundation
 import OSLog
 import WMPlatform
+
+/// Normalized screen-relative anchor and size of the floating Quick Scratchpad panel.
+///
+/// Storing relative `[0, 1]` coordinates beside point dimensions lets SweetMX reopen or summon the
+/// scratchpad onto any connected display while staying inside that display's visible bounds.
+struct ScratchpadFrame: Codable, Equatable, Sendable {
+    static let preferenceKey = "Scratchpad.frame"
+
+    enum Limit {
+        static let anchorRange: ClosedRange<Double> = 0 ... 1
+        static let widthRange: ClosedRange<Double> = 320 ... 960
+        static let heightRange: ClosedRange<Double> = 260 ... 960
+    }
+
+    let relX: Double
+    let relY: Double
+    let width: Double
+    let height: Double
+
+    /// Validates finite bounds so corrupted defaults or settings cannot place the panel off-screen
+    /// or collapse it below usable dimensions.
+    var isValid: Bool {
+        relX.isFinite && relY.isFinite && width.isFinite && height.isFinite
+            && Limit.anchorRange.contains(relX)
+            && Limit.anchorRange.contains(relY)
+            && Limit.widthRange.contains(width)
+            && Limit.heightRange.contains(height)
+    }
+
+    /// Encodes a validated frame for `UserDefaults` storage.
+    func encodedData() -> Data? {
+        guard isValid else { return nil }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        return try? encoder.encode(self)
+    }
+
+    /// Decodes and validates a stored frame from `UserDefaults` data.
+    static func decode(from data: Data) -> ScratchpadFrame? {
+        guard let frame = try? JSONDecoder().decode(ScratchpadFrame.self, from: data),
+              frame.isValid
+        else { return nil }
+        return frame
+    }
+}
 
 /// Versioned, non-PII representation of SweetMX's app-level feature settings.
 struct AppSettingsSnapshot: Codable, Equatable, Sendable {
@@ -33,6 +78,8 @@ struct AppSettingsSnapshot: Codable, Equatable, Sendable {
         version: currentVersion,
         applicationShortcut: nil,
         clipboardShortcut: nil,
+        scratchpadShortcut: nil,
+        scratchpadFrame: nil,
         clipboardCapturePaused: nil,
         uninstallEnabled: nil,
         windowManagerTiling: nil,
@@ -44,6 +91,8 @@ struct AppSettingsSnapshot: Codable, Equatable, Sendable {
     let version: Int
     var applicationShortcut: String?
     var clipboardShortcut: String?
+    var scratchpadShortcut: String?
+    var scratchpadFrame: ScratchpadFrame?
     var clipboardCapturePaused: Bool?
     var uninstallEnabled: Bool?
     var windowManagerTiling: Bool?
@@ -55,13 +104,11 @@ struct AppSettingsSnapshot: Codable, Equatable, Sendable {
 
     var isValid: Bool {
         guard version == Self.currentVersion else { return false }
-        if let app = applicationShortcut, HotkeyPreset(rawValue: app) == nil {
-            return false
-        }
-        if let clip = clipboardShortcut, HotkeyPreset(rawValue: clip) == nil {
-            return false
-        }
-        if let app = applicationShortcut, let clip = clipboardShortcut, app == clip {
+        let shortcuts = [applicationShortcut, clipboardShortcut, scratchpadShortcut].compactMap(\.self)
+        guard shortcuts.allSatisfy({ HotkeyPreset(rawValue: $0) != nil }),
+              Set(shortcuts).count == shortcuts.count
+        else { return false }
+        if let frame = scratchpadFrame, !frame.isValid {
             return false
         }
         if let digest = launchAtLoginBundleDigest, !Self.isValidDigest(digest) {
@@ -73,6 +120,8 @@ struct AppSettingsSnapshot: Codable, Equatable, Sendable {
     var hasAnySetting: Bool {
         applicationShortcut != nil
             || clipboardShortcut != nil
+            || scratchpadShortcut != nil
+            || scratchpadFrame != nil
             || clipboardCapturePaused != nil
             || uninstallEnabled != nil
             || windowManagerTiling != nil
@@ -127,6 +176,8 @@ final class AppSettingsStore {
     private enum DefaultsKey {
         static let applicationShortcut = HotkeyManager.preferenceKey(for: .application)
         static let clipboardShortcut = HotkeyManager.preferenceKey(for: .clipboard)
+        static let scratchpadShortcut = HotkeyManager.preferenceKey(for: .scratchpad)
+        static let scratchpadFrame = ScratchpadFrame.preferenceKey
         static let clipboardCapturePaused = ClipboardManager.capturePausedKey
         static let uninstallEnabled = UninstallSettings.preferenceKey
         static let windowManagerTiling = WindowManagerController.preferenceKey
@@ -267,35 +318,22 @@ final class AppSettingsStore {
         next.launchAtLogin = base.launchAtLogin
         next.launchAtLoginBundleDigest = base.launchAtLoginBundleDigest
 
-        next.applicationShortcut = syncValue(
-            key: DefaultsKey.applicationShortcut,
-            fromDisk: base.applicationShortcut,
-            context: &context,
-            read: persistentHotkey(forKey:),
-            write: { preferences.set($0, forKey: $1) }
-        )
+        let shortcuts = syncShortcuts(base: base, context: &context)
+        next.applicationShortcut = shortcuts.application
+        next.clipboardShortcut = shortcuts.clipboard
+        next.scratchpadShortcut = shortcuts.scratchpad
 
-        let clipboardArgOverridden = isOverriddenByArguments(DefaultsKey.clipboardShortcut)
-        let diskClipboard = (!clipboardArgOverridden && base.clipboardShortcut == next.applicationShortcut)
-            ? nil
-            : base.clipboardShortcut
-        let resolvedClipboard = syncValue(
-            key: DefaultsKey.clipboardShortcut,
-            fromDisk: diskClipboard,
+        next.scratchpadFrame = syncValue(
+            key: DefaultsKey.scratchpadFrame,
+            fromDisk: base.scratchpadFrame,
             context: &context,
-            read: persistentHotkey(forKey:),
-            write: { preferences.set($0, forKey: $1) }
-        )
-        if let app = next.applicationShortcut, app == resolvedClipboard {
-            if clipboardArgOverridden {
-                next.applicationShortcut = base.applicationShortcut == resolvedClipboard ? nil : base.applicationShortcut
-                next.clipboardShortcut = resolvedClipboard
-            } else {
-                next.clipboardShortcut = nil
+            read: persistentScratchpadFrame(forKey:),
+            write: { frame, key in
+                if let data = frame.encodedData() {
+                    preferences.set(data, forKey: key)
+                }
             }
-        } else {
-            next.clipboardShortcut = resolvedClipboard
-        }
+        )
 
         next.clipboardCapturePaused = syncValue(
             key: DefaultsKey.clipboardCapturePaused,
@@ -326,6 +364,49 @@ final class AppSettingsStore {
             write: { preferences.set($0, forKey: $1) }
         )
         return next
+    }
+
+    /// Reconciles all three global shortcut slots while preserving argument-overridden disk
+    /// bindings and guaranteeing pairwise distinctness so saves never fail snapshot validation.
+    private func syncShortcuts(
+        base: AppSettingsSnapshot,
+        context: inout SyncContext
+    ) -> (application: String?, clipboard: String?, scratchpad: String?) {
+        let slots: [(key: String, disk: String?)] = [
+            (DefaultsKey.applicationShortcut, base.applicationShortcut),
+            (DefaultsKey.clipboardShortcut, base.clipboardShortcut),
+            (DefaultsKey.scratchpadShortcut, base.scratchpadShortcut),
+        ]
+        var resolved = [String?](repeating: nil, count: slots.count)
+        var claimed = Set<String>()
+        var argClaimed = Set<String>()
+
+        for (index, slot) in slots.enumerated() where isOverriddenByArguments(slot.key) {
+            if context.replayFromDisk, slot.disk != nil {
+                context.deferredReplay = true
+            }
+            if let disk = slot.disk, claimed.insert(disk).inserted {
+                resolved[index] = disk
+                argClaimed.insert(disk)
+            }
+        }
+
+        for (index, slot) in slots.enumerated() where !isOverriddenByArguments(slot.key) {
+            let disk = slot.disk.flatMap { claimed.contains($0) ? nil : $0 }
+            let value = syncValue(
+                key: slot.key,
+                fromDisk: disk,
+                context: &context,
+                read: persistentHotkey(forKey:),
+                write: { preferences.set($0, forKey: $1) }
+            )
+            if let value, claimed.insert(value).inserted {
+                resolved[index] = value
+            } else if let value, argClaimed.contains(value), let disk, claimed.insert(disk).inserted {
+                resolved[index] = disk
+            }
+        }
+        return (resolved[0], resolved[1], resolved[2])
     }
 
     private func syncValue<Value>(
@@ -360,6 +441,11 @@ final class AppSettingsStore {
               HotkeyPreset(rawValue: raw) != nil
         else { return nil }
         return raw
+    }
+
+    private func persistentScratchpadFrame(forKey key: String) -> ScratchpadFrame? {
+        guard let data = preferences.data(forKey: key) else { return nil }
+        return ScratchpadFrame.decode(from: data)
     }
 
     private func persistentBool(forKey key: String) -> Bool? {

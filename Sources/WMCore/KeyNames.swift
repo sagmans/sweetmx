@@ -96,8 +96,11 @@ public enum KeyNames {
     // Shared named keys referenced directly by SweetMX's launcher shortcut presets.
     public static let space = KeyName("space", code: 0x31)
     public static let v = KeyName("v", code: 0x09)
+    public static let n = KeyName("n", code: 0x2D)
+    public static let period = KeyName(".", code: 0x2F)
     public static let f1 = KeyName("f1", code: 0x7A, functionKey: true)
     public static let f2 = KeyName("f2", code: 0x78, functionKey: true)
+    public static let f3 = KeyName("f3", code: 0x63, functionKey: true)
 
     /// Every allowed canonical key in the fixed ANSI virtual key table (`HIToolbox/Events.h`).
     public static let all: [KeyName] = [
@@ -110,7 +113,7 @@ public enum KeyNames {
         KeyName("y", code: 0x10), KeyName("t", code: 0x11), KeyName("o", code: 0x1F),
         KeyName("u", code: 0x20), KeyName("i", code: 0x22), KeyName("p", code: 0x23),
         KeyName("l", code: 0x25), KeyName("j", code: 0x26), KeyName("k", code: 0x28),
-        KeyName("n", code: 0x2D), KeyName("m", code: 0x2E),
+        n, KeyName("m", code: 0x2E),
         // Digits (kVK_ANSI_0 .. kVK_ANSI_9)
         KeyName("1", code: 0x12), KeyName("2", code: 0x13), KeyName("3", code: 0x14),
         KeyName("4", code: 0x15), KeyName("5", code: 0x17), KeyName("6", code: 0x16),
@@ -120,7 +123,7 @@ public enum KeyNames {
         KeyName("=", code: 0x18), KeyName("-", code: 0x1B), KeyName("]", code: 0x1E),
         KeyName("[", code: 0x21), KeyName("'", code: 0x27), KeyName(";", code: 0x29),
         KeyName("\\", code: 0x2A), KeyName(",", code: 0x2B), KeyName("/", code: 0x2C),
-        KeyName(".", code: 0x2F), KeyName("`", code: 0x32),
+        period, KeyName("`", code: 0x32),
         // Navigation and editing keys
         KeyName("return", code: 0x24), KeyName("tab", code: 0x30), space,
         KeyName("backspace", code: 0x33), KeyName("escape", code: 0x35),
@@ -128,7 +131,7 @@ public enum KeyNames {
         KeyName("down", code: 0x7D), KeyName("up", code: 0x7E),
         // Function keys (kVK_F1 .. kVK_F20)
         f1, f2,
-        KeyName("f3", code: 0x63, functionKey: true), KeyName("f4", code: 0x76, functionKey: true),
+        f3, KeyName("f4", code: 0x76, functionKey: true),
         KeyName("f5", code: 0x60, functionKey: true), KeyName("f6", code: 0x61, functionKey: true),
         KeyName("f7", code: 0x62, functionKey: true), KeyName("f8", code: 0x64, functionKey: true),
         KeyName("f9", code: 0x65, functionKey: true), KeyName("f10", code: 0x6D, functionKey: true),
@@ -248,7 +251,7 @@ public struct KeyChord: Hashable, Sendable {
     }
 }
 
-/// A global shortcut owned by another part of SweetMX (App Search or Clipboard History).
+/// A global shortcut owned by another part of SweetMX (App Search, Clipboard History, or Quick Scratchpad).
 ///
 /// Shared between `HotkeyManager` (and future custom launcher shortcuts) and the window manager
 /// config validator so both enforce one conflict rule.
@@ -260,6 +263,7 @@ public struct ReservedShortcut: Equatable, Sendable {
     public static let defaults: [ReservedShortcut] = [
         ReservedShortcut(chord: KeyChord(key: KeyNames.space, modifiers: .command), owner: "App Search"),
         ReservedShortcut(chord: KeyChord(key: KeyNames.space, modifiers: .option), owner: "Clipboard History"),
+        ReservedShortcut(chord: KeyChord(key: KeyNames.period, modifiers: [.command, .option]), owner: "Quick Scratchpad"),
     ]
 
     public init(chord: KeyChord, owner: String) {

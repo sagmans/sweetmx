@@ -6,17 +6,30 @@ import WMCore
 enum HotkeyMode: String, CaseIterable {
     case application
     case clipboard
+    case scratchpad
 
     var defaultPreset: HotkeyPreset {
-        self == .application ? .commandSpace : .optionSpace
+        switch self {
+        case .application: .commandSpace
+        case .clipboard: .optionSpace
+        case .scratchpad: .commandOptionPeriod
+        }
     }
 
     var fallbackPreset: HotkeyPreset {
-        self == .application ? .commandF1 : .commandF2
+        switch self {
+        case .application: .commandF1
+        case .clipboard: .commandF2
+        case .scratchpad: .commandF3
+        }
     }
 
     var displayName: String {
-        self == .application ? "App Search" : "Clipboard History"
+        switch self {
+        case .application: "App Search"
+        case .clipboard: "Clipboard History"
+        case .scratchpad: "Quick Scratchpad"
+        }
     }
 }
 
@@ -30,10 +43,17 @@ enum HotkeyPreset: String, CaseIterable {
     case optionShiftSpace
     case controlOptionSpace
     case controlShiftSpace
+    case commandOptionPeriod
+    case commandPeriod
+    case commandShiftPeriod
+    case controlOptionPeriod
+    case optionN
     case commandF1
     case commandF2
+    case commandF3
     case controlOptionF1
     case controlOptionF2
+    case controlOptionF3
 
     /// Shared `WMCore.KeyChord` representation so launcher shortcuts and window manager bindings
     /// enforce the exact same conflict rule and menu symbol formatting.
@@ -47,10 +67,17 @@ enum HotkeyPreset: String, CaseIterable {
         case .optionShiftSpace: KeyChord(key: KeyNames.space, modifiers: [.option, .shift])
         case .controlOptionSpace: KeyChord(key: KeyNames.space, modifiers: [.control, .option])
         case .controlShiftSpace: KeyChord(key: KeyNames.space, modifiers: [.control, .shift])
+        case .commandOptionPeriod: KeyChord(key: KeyNames.period, modifiers: [.command, .option])
+        case .commandPeriod: KeyChord(key: KeyNames.period, modifiers: .command)
+        case .commandShiftPeriod: KeyChord(key: KeyNames.period, modifiers: [.command, .shift])
+        case .controlOptionPeriod: KeyChord(key: KeyNames.period, modifiers: [.control, .option])
+        case .optionN: KeyChord(key: KeyNames.n, modifiers: .option)
         case .commandF1: KeyChord(key: KeyNames.f1, modifiers: .command)
         case .commandF2: KeyChord(key: KeyNames.f2, modifiers: .command)
+        case .commandF3: KeyChord(key: KeyNames.f3, modifiers: .command)
         case .controlOptionF1: KeyChord(key: KeyNames.f1, modifiers: [.control, .option])
         case .controlOptionF2: KeyChord(key: KeyNames.f2, modifiers: [.control, .option])
+        case .controlOptionF3: KeyChord(key: KeyNames.f3, modifiers: [.control, .option])
         }
     }
 }
@@ -99,8 +126,8 @@ final class HotkeyManager {
         active[mode]?.preset
     }
 
-    /// Shortcuts currently reserved by App Search and Clipboard History so the window manager config
-    /// loader rejects any colliding binding with the exact owner name.
+    /// Shortcuts currently reserved by App Search, Clipboard History, and Quick Scratchpad so the
+    /// window manager config loader rejects any colliding binding with the exact owner name.
     func reservedShortcuts() -> [ReservedShortcut] {
         HotkeyMode.allCases.map { mode in
             let preset = activePreset(for: mode) ?? preferredPreset(for: mode)

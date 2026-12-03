@@ -1,0 +1,1 @@
+wm-sim: Tests/WMScenarios/config/invalid/conflict-scratchpad.toml:3: key binding 'Opt+Cmd+.' conflicts with Quick Scratchpad

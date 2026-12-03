@@ -1,0 +1,3 @@
+# Binding Opt+Cmd+. while Quick Scratchpad owns it must name the conflict.
+[bindings]
+"Cmd+Opt+." = "zoom in"
