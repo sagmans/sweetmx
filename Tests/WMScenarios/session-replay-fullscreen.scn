@@ -1,0 +1,21 @@
+# Native full-screen transitions across session save and replay:
+# 1. Window staying full screen across restart stays in fullScreenSlots.
+# 2. Tiled window entering full screen while SweetMX is off moves to fullScreenSlots.
+# 3. Full-screen window exiting full screen while SweetMX is off returns to its exact slot.
+create
+create
+create
+fullscreen-enter 2
+create
+send 1 0
+app 1 100 com.example.editor
+app 2 200 com.example.video
+app 3 300 com.example.term
+app 4 400 com.example.browser
+session-save boot-a
+
+# Window 2 remains full screen; window 3 entered full screen while SweetMX was off.
+session-replay boot-a 1:100:com.example.editor 2:200:com.example.video,fs 3:300:com.example.term,fs 4:400:com.example.browser
+
+# Window 2 exited native full screen while SweetMX was off -> returns to exact middle slot.
+session-replay boot-a 1:100:com.example.editor 2:200:com.example.video 3:300:com.example.term 4:400:com.example.browser

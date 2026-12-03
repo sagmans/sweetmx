@@ -19,6 +19,7 @@ private enum Invocation {
     static let fuzzFlag = "--fuzz"
     static let fuzzConfigFlag = "--fuzz-config"
     static let fuzzGestureFlag = "--fuzz-gesture"
+    static let fuzzSessionFlag = "--fuzz-session"
     static let checkConfigFlag = "--check-config"
     static let checkDefaultsFlag = "--check-defaults"
     static let replayGestureFlag = "--replay-gesture"
@@ -28,7 +29,7 @@ private enum Invocation {
     static let usage = "usage: \(toolName) \(versionFlag) | <scenario-file> | \(checkConfigFlag) <config-file> "
         + "| \(checkDefaultsFlag) | \(replayGestureFlag) <recording-file> "
         + "| \(fuzzFlag) <steps> [\(seedFlag) <number>] | \(fuzzConfigFlag) <steps> [\(seedFlag) <number>] "
-        + "| \(fuzzGestureFlag) <steps> [\(seedFlag) <number>]"
+        + "| \(fuzzGestureFlag) <steps> [\(seedFlag) <number>] | \(fuzzSessionFlag) <steps> [\(seedFlag) <number>]"
 
     case version
     case scenario(path: String)
@@ -38,6 +39,7 @@ private enum Invocation {
     case fuzz(steps: Int, seed: UInt64)
     case fuzzConfig(steps: Int, seed: UInt64)
     case fuzzGesture(steps: Int, seed: UInt64)
+    case fuzzSession(steps: Int, seed: UInt64)
 
     /// Anything but a known form is nil and fails with the usage text: a scenario check must never
     /// pass because the tool ignored an argument it did not understand.
@@ -57,6 +59,8 @@ private enum Invocation {
             parseFuzz(arguments, stepCount: ConfigCheck.stepCount).map { .fuzzConfig(steps: $0.steps, seed: $0.seed) }
         case fuzzGestureFlag:
             parseFuzz(arguments, stepCount: GestureCheck.stepCount).map { .fuzzGesture(steps: $0.steps, seed: $0.seed) }
+        case fuzzSessionFlag:
+            parseFuzz(arguments, stepCount: SessionCheck.stepCount).map { .fuzzSession(steps: $0.steps, seed: $0.seed) }
         case let path? where arguments.count == 1 && !path.hasPrefix(flagPrefix) && !path.isEmpty:
             .scenario(path: path)
         default:
@@ -86,6 +90,7 @@ private enum Invocation {
         case let .fuzz(steps, seed): try Fuzzer.run(steps: steps, seed: seed)
         case let .fuzzConfig(steps, seed): try ConfigCheck.fuzz(steps: steps, seed: seed)
         case let .fuzzGesture(steps, seed): try GestureCheck.fuzz(steps: steps, seed: seed)
+        case let .fuzzSession(steps, seed): try SessionCheck.fuzz(steps: steps, seed: seed)
         }
     }
 }

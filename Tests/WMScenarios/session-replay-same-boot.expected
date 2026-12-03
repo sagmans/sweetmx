@@ -1,0 +1,418 @@
+> displays 1 0 0 1920 1080 2 1920 0 1440 900
+grid 0,0 workspaces 1 zoom 0
+display 1 0 0 1920 1080* tree -
+display 2 1920 0 1440 900 tree -
+tree -
+hidden -
+effects 0
+
+> create-on 1
+grid 0,0 workspaces 1 zoom 0
+display 1 0 0 1920 1080* tree @1*
+display 2 1920 0 1440 900 tree -
+tree @1*
+frame 1 0 0 1920 1080
+hidden -
+effects 2
+  frame 1 0 0 1920 1080
+  focus 1
+
+> create-on 1
+grid 0,0 workspaces 1 zoom 0
+display 1 0 0 1920 1080* tree @h(1 2*)
+display 2 1920 0 1440 900 tree -
+tree @h(1 2*)
+frame 1 0 0 960 1080
+frame 2 960 0 960 1080
+hidden -
+effects 3
+  frame 1 0 0 960 1080
+  frame 2 960 0 960 1080
+  focus 2
+
+> split vertical
+grid 0,0 workspaces 1 zoom 0
+display 1 0 0 1920 1080* tree @h(1 v(2*))
+display 2 1920 0 1440 900 tree -
+tree @h(1 v(2*))
+frame 1 0 0 960 1080
+frame 2 960 0 960 1080
+hidden -
+effects 0
+
+> create-on 1
+grid 0,0 workspaces 1 zoom 0
+display 1 0 0 1920 1080* tree @h(1 v(2 3*))
+display 2 1920 0 1440 900 tree -
+tree @h(1 v(2 3*))
+frame 1 0 0 960 1080
+frame 2 960 0 960 540
+frame 3 960 540 960 540
+hidden -
+effects 3
+  frame 2 960 0 960 540
+  frame 3 960 540 960 540
+  focus 3
+
+> resize left 0.2
+grid 0,0 workspaces 1 zoom 0
+display 1 0 0 1920 1080* tree @h(1 v(2 3*))
+display 2 1920 0 1440 900 tree -
+tree @h(1 v(2 3*))
+frame 1 0 0 576 1080
+frame 2 576 0 1344 540
+frame 3 576 540 1344 540
+hidden -
+effects 3
+  frame 1 0 0 576 1080
+  frame 2 576 0 1344 540
+  frame 3 576 540 1344 540
+
+> min 1 400 200
+grid 0,0 workspaces 1 zoom 0
+display 1 0 0 1920 1080* tree @h(1 v(2 3*))
+display 2 1920 0 1440 900 tree -
+tree @h(1 v(2 3*))
+frame 1 0 0 576 1080
+frame 2 576 0 1344 540
+frame 3 576 540 1344 540
+hidden -
+effects 0
+
+> create-on 2
+grid 0,0 workspaces 1 zoom 0
+display 1 0 0 1920 1080* tree @h(1 v(2 3*))
+display 2 1920 0 1440 900 tree @4*
+tree @h(1 v(2 3*))
+frame 1 0 0 576 1080
+frame 2 576 0 1344 540
+frame 3 576 540 1344 540
+frame 4 1920 0 1440 900
+hidden -
+effects 1
+  frame 4 1920 0 1440 900
+
+> create-on 1
+grid 0,0 workspaces 1 zoom 0
+display 1 0 0 1920 1080* tree @h(1 v(2 3 5*))
+display 2 1920 0 1440 900 tree @4*
+tree @h(1 v(2 3 5*))
+frame 1 0 0 576 1080
+frame 2 576 0 1344 360
+frame 3 576 360 1344 360
+frame 5 576 720 1344 360
+frame 4 1920 0 1440 900
+hidden -
+effects 4
+  frame 2 576 0 1344 360
+  frame 3 576 360 1344 360
+  frame 5 576 720 1344 360
+  focus 5
+
+> send 1 0
+grid 0,0 workspaces 2 zoom 0
+display 1 0 0 1920 1080* tree @h(1 v(2 3*))
+display 2 1920 0 1440 900 tree @4*
+tree @h(1 v(2 3*))
+frame 1 0 0 576 1080
+frame 2 576 0 1344 540
+frame 3 576 540 1344 540
+frame 4 1920 0 1440 900
+hidden 5
+effects 4
+  hide 5
+  frame 2 576 0 1344 540
+  frame 3 576 540 1344 540
+  focus 3
+
+> create-on 1
+grid 0,0 workspaces 2 zoom 0
+display 1 0 0 1920 1080* tree @h(1 v(2 3 6*))
+display 2 1920 0 1440 900 tree @4*
+tree @h(1 v(2 3 6*))
+frame 1 0 0 576 1080
+frame 2 576 0 1344 360
+frame 3 576 360 1344 360
+frame 6 576 720 1344 360
+frame 4 1920 0 1440 900
+hidden 5
+effects 4
+  frame 2 576 0 1344 360
+  frame 3 576 360 1344 360
+  frame 6 576 720 1344 360
+  focus 6
+
+> send 1 0
+grid 0,0 workspaces 2 zoom 0
+display 1 0 0 1920 1080* tree @h(1 v(2 3*))
+display 2 1920 0 1440 900 tree @4*
+tree @h(1 v(2 3*))
+frame 1 0 0 576 1080
+frame 2 576 0 1344 540
+frame 3 576 540 1344 540
+frame 4 1920 0 1440 900
+hidden 5 6
+effects 4
+  hide 6
+  frame 2 576 0 1344 540
+  frame 3 576 540 1344 540
+  focus 3
+
+> create-on 2
+grid 0,0 workspaces 2 zoom 0
+display 1 0 0 1920 1080* tree @h(1 v(2 3*))
+display 2 1920 0 1440 900 tree @h(4 7*)
+tree @h(1 v(2 3*))
+frame 1 0 0 576 1080
+frame 2 576 0 1344 540
+frame 3 576 540 1344 540
+frame 4 1920 0 720 900
+frame 7 2640 0 720 900
+hidden 5 6
+effects 2
+  frame 4 1920 0 720 900
+  frame 7 2640 0 720 900
+
+> focus display next
+grid 0,0 workspaces 2 zoom 0
+display 1 0 0 1920 1080 tree @h(1 v(2 3*))
+display 2 1920 0 1440 900* tree @h(4 7*)
+tree @h(4 7*)
+frame 1 0 0 576 1080
+frame 2 576 0 1344 540
+frame 3 576 540 1344 540
+frame 4 1920 0 720 900
+frame 7 2640 0 720 900
+hidden 5 6
+effects 1
+  focus 7
+
+> send 1 0
+grid 0,0 workspaces 2 zoom 0
+display 1 0 0 1920 1080 tree @h(1 v(2 3*))
+display 2 1920 0 1440 900* tree @4*
+tree @4*
+frame 1 0 0 576 1080
+frame 2 576 0 1344 540
+frame 3 576 540 1344 540
+frame 4 1920 0 1440 900
+hidden 5 6 7
+effects 3
+  hide 7
+  frame 4 1920 0 1440 900
+  focus 4
+
+> goto 1 0
+grid 1,0 workspaces 2 zoom 0
+display 1 0 0 1920 1080 tree @h(5 6*)
+display 2 1920 0 1440 900* tree @7*
+tree @7*
+frame 5 0 0 960 1080
+frame 6 960 0 960 1080
+frame 7 1920 0 1440 900
+hidden 1 2 3 4
+effects 8
+  hide 1
+  hide 2
+  hide 3
+  hide 4
+  frame 5 0 0 960 1080
+  frame 6 960 0 960 1080
+  frame 7 1920 0 1440 900
+  focus 7
+
+> focus display prev
+grid 1,0 workspaces 2 zoom 0
+display 1 0 0 1920 1080* tree @h(5 6*)
+display 2 1920 0 1440 900 tree @7*
+tree @h(5 6*)
+frame 5 0 0 960 1080
+frame 6 960 0 960 1080
+frame 7 1920 0 1440 900
+hidden 1 2 3 4
+effects 1
+  focus 6
+
+> zoom in
+grid 1,0 workspaces 2 zoom 1
+display 1 0 0 1920 1080* tree h(5 @6*)
+display 2 1920 0 1440 900 tree @7*
+tree h(5 @6*)
+frame 6 0 0 1920 1080
+frame 7 1920 0 1440 900
+hidden 1 2 3 4 5
+effects 2
+  hide 5
+  frame 6 0 0 1920 1080
+
+> app 1 100 com.example.editor
+grid 1,0 workspaces 2 zoom 1
+display 1 0 0 1920 1080* tree h(5 @6*)
+display 2 1920 0 1440 900 tree @7*
+tree h(5 @6*)
+frame 6 0 0 1920 1080
+frame 7 1920 0 1440 900
+hidden 1 2 3 4 5
+effects 0
+
+> app 2 100 com.example.editor
+grid 1,0 workspaces 2 zoom 1
+display 1 0 0 1920 1080* tree h(5 @6*)
+display 2 1920 0 1440 900 tree @7*
+tree h(5 @6*)
+frame 6 0 0 1920 1080
+frame 7 1920 0 1440 900
+hidden 1 2 3 4 5
+effects 0
+
+> app 3 200 com.example.term
+grid 1,0 workspaces 2 zoom 1
+display 1 0 0 1920 1080* tree h(5 @6*)
+display 2 1920 0 1440 900 tree @7*
+tree h(5 @6*)
+frame 6 0 0 1920 1080
+frame 7 1920 0 1440 900
+hidden 1 2 3 4 5
+effects 0
+
+> app 4 300 com.example.browser
+grid 1,0 workspaces 2 zoom 1
+display 1 0 0 1920 1080* tree h(5 @6*)
+display 2 1920 0 1440 900 tree @7*
+tree h(5 @6*)
+frame 6 0 0 1920 1080
+frame 7 1920 0 1440 900
+hidden 1 2 3 4 5
+effects 0
+
+> app 5 400 com.example.notes
+grid 1,0 workspaces 2 zoom 1
+display 1 0 0 1920 1080* tree h(5 @6*)
+display 2 1920 0 1440 900 tree @7*
+tree h(5 @6*)
+frame 6 0 0 1920 1080
+frame 7 1920 0 1440 900
+hidden 1 2 3 4 5
+effects 0
+
+> app 6 400 com.example.notes
+grid 1,0 workspaces 2 zoom 1
+display 1 0 0 1920 1080* tree h(5 @6*)
+display 2 1920 0 1440 900 tree @7*
+tree h(5 @6*)
+frame 6 0 0 1920 1080
+frame 7 1920 0 1440 900
+hidden 1 2 3 4 5
+effects 0
+
+> app 7 500 com.example.mail
+grid 1,0 workspaces 2 zoom 1
+display 1 0 0 1920 1080* tree h(5 @6*)
+display 2 1920 0 1440 900 tree @7*
+tree h(5 @6*)
+frame 6 0 0 1920 1080
+frame 7 1920 0 1440 900
+hidden 1 2 3 4 5
+effects 0
+
+> session-save boot-a
+grid 1,0 workspaces 2 zoom 1
+display 1 0 0 1920 1080* tree h(5 @6*)
+display 2 1920 0 1440 900 tree @7*
+tree h(5 @6*)
+frame 6 0 0 1920 1080
+frame 7 1920 0 1440 900
+hidden 1 2 3 4 5
+session saved boot=boot-a windows=7
+effects 0
+
+> session-replay boot-a 1:100:com.example.editor,d=1 2:100:com.example.editor,d=1 3:200:com.example.term,d=1 4:300:com.example.browser,d=2 5:400:com.example.notes,d=1 6:400:com.example.notes,d=1 7:500:com.example.mail,d=2
+grid 1,0 workspaces 2 zoom 1
+display 1 0 0 1920 1080* tree h(5 @6*)
+display 2 1920 0 1440 900 tree @7*
+tree h(5 @6*)
+frame 6 0 0 1920 1080
+frame 7 1920 0 1440 900
+hidden 1 2 3 4 5
+session replayed mode=same-boot matched=1 2 3 4 5 6 7
+effects 8
+  hide 1
+  hide 2
+  hide 3
+  hide 4
+  hide 5
+  frame 6 0 0 1920 1080
+  frame 7 1920 0 1440 900
+  focus 6
+
+> goto 0 0
+grid 0,0 workspaces 2 zoom 0
+display 1 0 0 1920 1080* tree @h(1 v(2 3*))
+display 2 1920 0 1440 900 tree @4*
+tree @h(1 v(2 3*))
+frame 1 0 0 576 1080
+frame 2 576 0 1344 540
+frame 3 576 540 1344 540
+frame 4 1920 0 1440 900
+hidden 5 6 7
+effects 7
+  hide 6
+  hide 7
+  frame 1 0 0 576 1080
+  frame 2 576 0 1344 540
+  frame 3 576 540 1344 540
+  frame 4 1920 0 1440 900
+  focus 3
+
+> session-replay boot-a 1:100:com.example.editor,d=1 2:100:com.example.editor,d=1 4:300:com.example.browser,d=2 5:400:com.example.notes,d=1 6:400:com.example.notes,d=1 7:500:com.example.mail,d=2 8:600:com.example.chat,d=1 9:700:com.example.docs,d=1,r=W
+grid 1,0 workspaces 3 zoom 1
+display 1 0 0 1920 1080* tree h(5 @v(6 8*))
+display 2 1920 0 1440 900 tree @7*
+tree h(5 @v(6 8*))
+frame 6 0 0 1920 540
+frame 8 0 540 1920 540
+frame 7 1920 0 1440 900
+hidden 1 2 4 5 9
+session replayed mode=same-boot matched=1 2 4 5 6 7
+effects 9
+  hide 1
+  hide 2
+  hide 4
+  hide 5
+  hide 9
+  frame 6 0 0 1920 540
+  frame 8 0 540 1920 540
+  frame 7 1920 0 1440 900
+  focus 8
+
+> goto 0 0
+grid 0,0 workspaces 3 zoom 0
+display 1 0 0 1920 1080* tree @h(1 2*)
+display 2 1920 0 1440 900 tree @4*
+tree @h(1 2*)
+frame 1 0 0 576 1080
+frame 2 576 0 1344 1080
+frame 4 1920 0 1440 900
+hidden 5 6 7 8 9
+effects 7
+  hide 6
+  hide 7
+  hide 8
+  frame 1 0 0 576 1080
+  frame 2 576 0 1344 1080
+  frame 4 1920 0 1440 900
+  focus 2
+
+> goto W
+grid 12,1 workspaces 3 zoom 0
+display 1 0 0 1920 1080* tree @9*
+display 2 1920 0 1440 900 tree -
+tree @9*
+frame 9 0 0 1920 1080
+hidden 1 2 4 5 6 7 8
+effects 5
+  hide 1
+  hide 2
+  hide 4
+  frame 9 0 0 1920 1080
+  focus 9

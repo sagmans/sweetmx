@@ -1,0 +1,31 @@
+# Same-boot restarted app fallback and disconnected-display evacuation/reconnect.
+# - com.example.editor (pid 100) stays alive, closes window 1, opens new window 7
+#   in the same pid 100: window 7 must NOT steal window 1's slot on (0,0).
+# - com.example.term (pid 200 -> 250) restarted cleanly: its 2 windows match via
+#   non-PII (bundleIdentifier, ordinal) fallback across workspaces.
+# - Display 2 is disconnected during replay (windows evacuated to display 1) and
+#   reconnecting display 2 later restores them back to display 2.
+displays 1 0 0 1920 1080 2 1920 0 1440 900
+create-on 1
+create-on 1
+create-on 2
+create-on 1
+send 1 0
+create-on 2
+send 1 0
+goto 1 0
+app 1 100 com.example.editor
+app 2 100 com.example.editor
+app 3 200 com.example.term
+app 4 200 com.example.term
+app 5 300 com.example.browser
+session-save boot-a
+
+# External monitor 2 is unplugged before relaunch.
+displays 1 0 0 1920 1080
+session-replay boot-a 2:100:com.example.editor,d=1 7:100:com.example.editor,d=1 30:250:com.example.term,d=1 31:250:com.example.term,d=1 5:300:com.example.browser,d=1
+goto 0 0
+
+# Reconnecting display 2 returns evacuated windows (30 and 5) back to display 2.
+displays 1 0 0 1920 1080 2 1920 0 1440 900
+goto 1 0

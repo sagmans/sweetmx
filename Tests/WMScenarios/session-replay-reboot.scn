@@ -1,0 +1,26 @@
+# Cross-reboot session replay: boot session UUID changes (boot-a -> boot-b).
+# Stale windowIDs and processIDs are never trusted (even when reused by a
+# different app); deterministic non-PII (bundleIdentifier, ordinal) matching
+# preserves workspaces, nested splits, resize weights, and zoom depth.
+create
+create
+split vertical
+create
+resize left 0.25
+create
+send 1 0
+goto 1 0
+create
+zoom in
+app 1 100 com.example.editor
+app 2 100 com.example.editor
+app 3 200 com.example.term
+app 4 300 com.example.browser
+app 5 300 com.example.browser
+session-save boot-a
+
+# Cross-reboot with completely reused/swapped WIDs (old WID 1 now belongs to
+# browser, not editor) plus one extra window routed via rule and one missing window.
+session-replay boot-b 1:900:com.example.browser 2:900:com.example.browser 10:910:com.example.editor 11:910:com.example.editor 12:920:com.example.term 13:930:com.example.mail,r=W
+goto 0 0
+goto W

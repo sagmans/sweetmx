@@ -28,6 +28,12 @@ struct ScenarioLine: Equatable {
         /// The same steps many times with one result block, for scenarios about long runs.
         case repeated([ScenarioStep], times: Int)
         case gaps(Gaps)
+        /// Attaches non-PII `(processID, bundleIdentifier)` metadata to a window for session capture.
+        case setApp(window: WindowID, processID: Int32, bundleIdentifier: String?)
+        /// Captures `WMSessionSnapshot` and verifies JSON encode/decode round-trip.
+        case sessionSave(bootSessionID: String?)
+        /// Replays the most recently saved snapshot against live window descriptors.
+        case sessionReplay(bootSessionID: String?, liveWindows: [SessionLiveWindow])
     }
 
     let text: String
@@ -51,6 +57,10 @@ enum ScenarioParser {
     private static let commentPrefix = "#"
     private static let repeatKeyword = "repeat"
     private static let gapsKeyword = "gaps"
+    private static let appKeyword = "app"
+    private static let sessionSaveKeyword = "session-save"
+    private static let sessionReplayKeyword = "session-replay"
+    private static let noneToken = "-"
     private static let stepSeparator = ";"
 
     /// The words for what the platform layer reports. They are scenario words only: no user can
@@ -144,9 +154,118 @@ enum ScenarioParser {
                 throw TextSyntaxError(message: "a repeat count is from 1 to \(Limit.repeats)")
             }
             return try .repeated(stepList(words.rest), times: times)
+        case appKeyword:
+            _ = try words.next("a keyword")
+            let window = try words.window()
+            let pid = try parseProcessID(&words)
+            let rawBundle = try words.next("a bundle identifier or '-'")
+            try words.end()
+            let bundle = try parseBundleIdentifier(String(rawBundle))
+            return .setApp(window: window, processID: pid, bundleIdentifier: bundle)
+        case sessionSaveKeyword:
+            _ = try words.next("a keyword")
+            let bootID = try parseOptionalBootID(&words)
+            try words.end()
+            return .sessionSave(bootSessionID: bootID)
+        case sessionReplayKeyword:
+            _ = try words.next("a keyword")
+            let bootID = try parseOptionalBootID(&words)
+            let live = try parseLiveWindows(&words)
+            return .sessionReplay(bootSessionID: bootID, liveWindows: live)
         default:
             return try .steps([step(&words)])
         }
+    }
+
+    private static func parseProcessID(_ words: inout Words) throws(TextSyntaxError) -> Int32 {
+        let raw = try words.integer()
+        guard raw > 0, let pid = Int32(exactly: raw) else {
+            throw TextSyntaxError(message: "expected a positive process id, not '\(raw)'")
+        }
+        return pid
+    }
+
+    private static func parseBundleIdentifier(_ raw: String) throws(TextSyntaxError) -> String? {
+        if raw == noneToken {
+            return nil
+        }
+        guard SessionValidation.isValidBundleIdentifier(raw) else {
+            throw TextSyntaxError(message: "invalid bundle identifier '\(raw)'")
+        }
+        return raw
+    }
+
+    private static func parseOptionalBootID(_ words: inout Words) throws(TextSyntaxError) -> String? {
+        let raw = try String(words.next("a boot session id or '-'"))
+        if raw == noneToken {
+            return nil
+        }
+        guard SessionValidation.isValidBootSessionID(raw) else {
+            throw TextSyntaxError(message: "invalid boot session id '\(raw)'")
+        }
+        return raw
+    }
+
+    /// Parses `<wid>:<pid>:<bundle|->[,d=<display>][,r=<workspace>][,fs]` tokens and assigns
+    /// deterministic 0-based per-app ordinals in discovery order.
+    private static func parseLiveWindows(_ words: inout Words) throws(TextSyntaxError) -> [SessionLiveWindow] {
+        var result: [SessionLiveWindow] = []
+        var bundleOrdinals: [String: Int] = [:]
+        while !words.rest.isEmpty {
+            guard result.count < Limit.windows else {
+                throw TextSyntaxError(message: "a session-replay lists at most \(Limit.windows) windows")
+            }
+            let token = try String(words.next("a live window spec"))
+            let commaParts = token.split(separator: ",", omittingEmptySubsequences: false).map(String.init)
+            let coreParts = commaParts[0].split(separator: ":", omittingEmptySubsequences: false).map(String.init)
+            guard coreParts.count == 3,
+                  let rawWID = UInt32(coreParts[0]), rawWID > 0,
+                  let rawPID = Int32(coreParts[1]), rawPID > 0
+            else {
+                throw TextSyntaxError(message: "invalid live window spec '\(token)'")
+            }
+            let bundle = try parseBundleIdentifier(coreParts[2])
+            var display: DisplayID?
+            var ruleWorkspace: Coord?
+            var isFullScreen = false
+
+            for modifier in commaParts.dropFirst() {
+                if modifier == "fs" {
+                    isFullScreen = true
+                } else if modifier.hasPrefix("d="),
+                          let rawDisplay = UInt32(modifier.dropFirst(2)), rawDisplay > 0
+                {
+                    display = DisplayID(rawDisplay)
+                } else if modifier.hasPrefix("r=") {
+                    let name = String(modifier.dropFirst(2))
+                    guard let coord = WorkspaceMap.defaults.coord(for: name) else {
+                        throw TextSyntaxError(message: "unknown workspace '\(name)' in '\(token)'")
+                    }
+                    ruleWorkspace = coord
+                } else {
+                    throw TextSyntaxError(message: "unknown live window modifier '\(modifier)'")
+                }
+            }
+
+            let ordinal: Int
+            if let bundle {
+                let key = bundle.lowercased()
+                ordinal = bundleOrdinals[key, default: 0]
+                bundleOrdinals[key] = ordinal + 1
+            } else {
+                ordinal = 0
+            }
+            result.append(SessionLiveWindow(
+                id: WindowID(rawWID),
+                processID: rawPID,
+                bundleIdentifier: bundle,
+                ordinal: ordinal,
+                display: display,
+                ruleWorkspace: ruleWorkspace,
+                isFullScreen: isFullScreen
+            ))
+        }
+        return result
     }
 
     private static func stepList(_ words: ArraySlice<Substring>) throws(TextSyntaxError) -> [ScenarioStep] {
@@ -181,6 +300,12 @@ enum ScenarioParser {
             // Scenario files set initial gaps once at the top so later lines exercise layout steps
             // against a fixed starting geometry; runtime reloads use `WindowEvent.gapsChanged`.
             guard isFirst else { throw TextSyntaxError(message: "gaps must be the first line that does something") }
+            return
+        case .setApp, .sessionSave, .sessionReplay:
+            totals.steps += 1
+            guard totals.steps <= Limit.totalSteps else {
+                throw TextSyntaxError(message: "a scenario runs at most \(Limit.totalSteps) steps")
+            }
             return
         case let .steps(list): (steps, times) = (list, 1)
         case let .repeated(list, count): (steps, times) = (list, count)

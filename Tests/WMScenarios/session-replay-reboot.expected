@@ -1,0 +1,194 @@
+> create
+grid 0,0 workspaces 1 zoom 0
+tree @1*
+frame 1 0 0 1920 1080
+hidden -
+effects 2
+  frame 1 0 0 1920 1080
+  focus 1
+
+> create
+grid 0,0 workspaces 1 zoom 0
+tree @h(1 2*)
+frame 1 0 0 960 1080
+frame 2 960 0 960 1080
+hidden -
+effects 3
+  frame 1 0 0 960 1080
+  frame 2 960 0 960 1080
+  focus 2
+
+> split vertical
+grid 0,0 workspaces 1 zoom 0
+tree @h(1 v(2*))
+frame 1 0 0 960 1080
+frame 2 960 0 960 1080
+hidden -
+effects 0
+
+> create
+grid 0,0 workspaces 1 zoom 0
+tree @h(1 v(2 3*))
+frame 1 0 0 960 1080
+frame 2 960 0 960 540
+frame 3 960 540 960 540
+hidden -
+effects 3
+  frame 2 960 0 960 540
+  frame 3 960 540 960 540
+  focus 3
+
+> resize left 0.25
+grid 0,0 workspaces 1 zoom 0
+tree @h(1 v(2 3*))
+frame 1 0 0 480 1080
+frame 2 480 0 1440 540
+frame 3 480 540 1440 540
+hidden -
+effects 3
+  frame 1 0 0 480 1080
+  frame 2 480 0 1440 540
+  frame 3 480 540 1440 540
+
+> create
+grid 0,0 workspaces 1 zoom 0
+tree @h(1 v(2 3 4*))
+frame 1 0 0 480 1080
+frame 2 480 0 1440 360
+frame 3 480 360 1440 360
+frame 4 480 720 1440 360
+hidden -
+effects 4
+  frame 2 480 0 1440 360
+  frame 3 480 360 1440 360
+  frame 4 480 720 1440 360
+  focus 4
+
+> send 1 0
+grid 0,0 workspaces 2 zoom 0
+tree @h(1 v(2 3*))
+frame 1 0 0 480 1080
+frame 2 480 0 1440 540
+frame 3 480 540 1440 540
+hidden 4
+effects 4
+  hide 4
+  frame 2 480 0 1440 540
+  frame 3 480 540 1440 540
+  focus 3
+
+> goto 1 0
+grid 1,0 workspaces 2 zoom 0
+tree @4*
+frame 4 0 0 1920 1080
+hidden 1 2 3
+effects 5
+  hide 1
+  hide 2
+  hide 3
+  frame 4 0 0 1920 1080
+  focus 4
+
+> create
+grid 1,0 workspaces 2 zoom 0
+tree @h(4 5*)
+frame 4 0 0 960 1080
+frame 5 960 0 960 1080
+hidden 1 2 3
+effects 3
+  frame 4 0 0 960 1080
+  frame 5 960 0 960 1080
+  focus 5
+
+> zoom in
+grid 1,0 workspaces 2 zoom 1
+tree h(4 @5*)
+frame 5 0 0 1920 1080
+hidden 1 2 3 4
+effects 2
+  hide 4
+  frame 5 0 0 1920 1080
+
+> app 1 100 com.example.editor
+grid 1,0 workspaces 2 zoom 1
+tree h(4 @5*)
+frame 5 0 0 1920 1080
+hidden 1 2 3 4
+effects 0
+
+> app 2 100 com.example.editor
+grid 1,0 workspaces 2 zoom 1
+tree h(4 @5*)
+frame 5 0 0 1920 1080
+hidden 1 2 3 4
+effects 0
+
+> app 3 200 com.example.term
+grid 1,0 workspaces 2 zoom 1
+tree h(4 @5*)
+frame 5 0 0 1920 1080
+hidden 1 2 3 4
+effects 0
+
+> app 4 300 com.example.browser
+grid 1,0 workspaces 2 zoom 1
+tree h(4 @5*)
+frame 5 0 0 1920 1080
+hidden 1 2 3 4
+effects 0
+
+> app 5 300 com.example.browser
+grid 1,0 workspaces 2 zoom 1
+tree h(4 @5*)
+frame 5 0 0 1920 1080
+hidden 1 2 3 4
+effects 0
+
+> session-save boot-a
+grid 1,0 workspaces 2 zoom 1
+tree h(4 @5*)
+frame 5 0 0 1920 1080
+hidden 1 2 3 4
+session saved boot=boot-a windows=5
+effects 0
+
+> session-replay boot-b 1:900:com.example.browser 2:900:com.example.browser 10:910:com.example.editor 11:910:com.example.editor 12:920:com.example.term 13:930:com.example.mail,r=W
+grid 1,0 workspaces 3 zoom 1
+tree h(1 @2*)
+frame 2 0 0 1920 1080
+hidden 1 10 11 12 13
+session replayed mode=cross-reboot matched=1 2 10 11 12
+effects 7
+  hide 1
+  hide 10
+  hide 11
+  hide 12
+  hide 13
+  frame 2 0 0 1920 1080
+  focus 2
+
+> goto 0 0
+grid 0,0 workspaces 3 zoom 0
+tree @h(10 v(11 12*))
+frame 10 0 0 480 1080
+frame 11 480 0 1440 540
+frame 12 480 540 1440 540
+hidden 1 2 13
+effects 5
+  hide 2
+  frame 10 0 0 480 1080
+  frame 11 480 0 1440 540
+  frame 12 480 540 1440 540
+  focus 12
+
+> goto W
+grid 12,1 workspaces 3 zoom 0
+tree @13*
+frame 13 0 0 1920 1080
+hidden 1 2 10 11 12
+effects 5
+  hide 10
+  hide 11
+  hide 12
+  frame 13 0 0 1920 1080
+  focus 13

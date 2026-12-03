@@ -50,7 +50,7 @@ readonly GESTURE_SUFFIX=.jsonl
 readonly EXPECTED_SUFFIX=.expected
 # The scenarios that the window manager plan names as proof of the model. The
 # run fails when one is missing, so deleting a file cannot make it pass.
-readonly REQUIRED_SCENARIOS=(three-way-split zoom-in zoom-create deep-zoom grid-walk destroy-zoomed zoom-out-at-root workspace-switch workspace-send focus-follow zoom-multi-workspace multi-display display-focus-move display-fullscreen native-fullscreen)
+readonly REQUIRED_SCENARIOS=(three-way-split zoom-in zoom-create deep-zoom grid-walk destroy-zoomed zoom-out-at-root workspace-switch workspace-send focus-follow zoom-multi-workspace multi-display display-focus-move display-fullscreen native-fullscreen session-replay-same-boot session-replay-reboot session-replay-restarted-app session-replay-fullscreen)
 # Config error cases required by the window manager plan (P3/P5/P6) and parser hardening.
 readonly REQUIRED_INVALID_CONFIGS=(unknown-command bad-display-target duplicate-key duplicate-key-alias conflict-app-search conflict-clipboard unknown-key raw-keycode int-min-coord trailing-text control-escape custom-workspaces-no-bindings rule-unknown-workspace rule-duplicate-app rule-conflict-float-workspace rule-missing-action rule-invalid-app-id rule-unknown-key rule-missing-app-id rule-table-not-array array-table-non-rule unknown-gesture duplicate-gesture duplicate-gesture-alias gesture-with-modifier)
 # Real S1 MacBook trackpad recordings (01-20) plus negative/behavioral streams (21-28).
@@ -62,6 +62,8 @@ readonly CONFIG_FUZZ_STEPS=10000
 readonly CONFIG_FUZZ_LINE="^config fuzz ok: steps=${CONFIG_FUZZ_STEPS} seed=[0-9]+ accepted=[1-9][0-9]* rejected=[1-9][0-9]*\$"
 readonly GESTURE_FUZZ_STEPS=10000
 readonly GESTURE_FUZZ_LINE="^gesture fuzz ok: steps=${GESTURE_FUZZ_STEPS} seed=[0-9]+ gestures=[1-9][0-9]* resets=[1-9][0-9]*\$"
+readonly SESSION_FUZZ_STEPS=10000
+readonly SESSION_FUZZ_LINE="^session fuzz ok: steps=${SESSION_FUZZ_STEPS} seed=[0-9]+ accepted=[1-9][0-9]* rejected=[1-9][0-9]* replays=[1-9][0-9]*\$"
 
 if ! command -v timeout >/dev/null 2>&1; then
 	printf '❌ wm-scenarios: timeout is not installed\n' >&2
@@ -198,6 +200,7 @@ scenario "$SIMULATOR rejects a property run of no steps" "$RUN_SECONDS" "$EXIT_U
 scenario "$SIMULATOR rejects a seed that is not a number" "$RUN_SECONDS" "$EXIT_USAGE" "$EMPTY" "$USAGE_LINE" "$SIMULATOR" --fuzz 10 --seed x
 scenario "$SIMULATOR rejects a config fuzz run of no steps" "$RUN_SECONDS" "$EXIT_USAGE" "$EMPTY" "$USAGE_LINE" "$SIMULATOR" --fuzz-config 0
 scenario "$SIMULATOR rejects a gesture fuzz run of no steps" "$RUN_SECONDS" "$EXIT_USAGE" "$EMPTY" "$USAGE_LINE" "$SIMULATOR" --fuzz-gesture 0
+scenario "$SIMULATOR rejects a session fuzz run of no steps" "$RUN_SECONDS" "$EXIT_USAGE" "$EMPTY" "$USAGE_LINE" "$SIMULATOR" --fuzz-session 0
 
 for name in "${REQUIRED_SCENARIOS[@]}"; do
 	[[ -f "$SCENARIO_DIR/$name$SCENARIO_SUFFIX" ]] || fail "required scenario $name is missing"
@@ -224,6 +227,7 @@ done
 check_folder "$GESTURE_DIR" "$GESTURE_SUFFIX" "$EXIT_OK" stdout --replay-gesture
 check_folder "$INVALID_GESTURE_DIR" "$GESTURE_SUFFIX" "$EXIT_DATA" stderr --replay-gesture
 scenario "$SIMULATOR --fuzz-gesture $GESTURE_FUZZ_STEPS keeps every gesture rule" "$RUN_SECONDS" "$EXIT_OK" "$GESTURE_FUZZ_LINE" "$EMPTY" "$SIMULATOR" --fuzz-gesture "$GESTURE_FUZZ_STEPS"
+scenario "$SIMULATOR --fuzz-session $SESSION_FUZZ_STEPS keeps every session rule" "$RUN_SECONDS" "$EXIT_OK" "$SESSION_FUZZ_LINE" "$EMPTY" "$SIMULATOR" --fuzz-session "$SESSION_FUZZ_STEPS"
 
 # Random inputs with the rules of a sound state checked after each one. The
 # seed is fixed, so the run is the same on every machine and a failure can be

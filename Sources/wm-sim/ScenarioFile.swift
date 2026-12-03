@@ -22,7 +22,12 @@ enum ScenarioFile {
         var simulation = Simulation(state: WMState(screen: defaultScreen))
         // One empty line between blocks and none after the last: the result is committed as an
         // expected file, and the commit check refuses a file that ends in an empty line.
-        return lines.map { simulation.run($0) }.joined(separator: "\n")
+        var blocks: [String] = []
+        blocks.reserveCapacity(lines.count)
+        for line in lines {
+            try blocks.append(simulation.run(line))
+        }
+        return blocks.joined(separator: "\n")
     }
 
     /// Reads at most `limit` plus one byte from a regular file so a huge file or FIFO is refused
@@ -56,17 +61,19 @@ enum ScenarioFile {
 }
 
 /// The model plus the one thing a scenario needs that the model does not hold: the number of the
-/// next window to open.
+/// next window to open, plus optional simulated app metadata and saved session snapshot.
 struct Simulation {
     private(set) var state: WMState
     private var windowsOpened: UInt32 = 0
+    private var appMetadata: [WindowID: (processID: Int32, bundleIdentifier: String?)] = [:]
+    private var savedSession: WMSessionSnapshot?
 
     init(state: WMState) {
         self.state = state
     }
 
     /// Runs one line and returns its result block.
-    mutating func run(_ line: ScenarioLine) -> String {
+    mutating func run(_ line: ScenarioLine) throws(SimulatorFailure) -> String {
         var report = ["> \(line.text)"]
         switch line.action {
         case let .gaps(gaps):
@@ -81,8 +88,88 @@ struct Simulation {
             // checks. The state after the run is what the scenario is about.
             let count = (0 ..< times).reduce(0) { total, _ in total + apply(steps).count }
             report += StateText.lines(state) + ["effects \(count)"]
+        case let .setApp(window, processID, bundleIdentifier):
+            appMetadata[window] = (processID: processID, bundleIdentifier: bundleIdentifier)
+            report += StateText.lines(state) + ["effects 0"]
+        case let .sessionSave(bootSessionID):
+            let metadata = buildCaptureMetadata()
+            let captured = WMSessionSnapshot.capture(
+                from: state,
+                windows: metadata,
+                bootSessionID: bootSessionID,
+                cleanShutdown: true
+            )
+            guard let encoded = captured.encode(), let decoded = WMSessionSnapshot.decode(from: encoded) else {
+                throw SimulatorFailure(message: "session-save produced an invalid snapshot", status: EX_SOFTWARE)
+            }
+            savedSession = decoded
+            let bootLabel = bootSessionID ?? "-"
+            report += StateText.lines(state)
+                + ["session saved boot=\(bootLabel) windows=\(decoded.windows.count)", "effects 0"]
+        case let .sessionReplay(bootSessionID, liveWindows):
+            guard let savedSession else {
+                throw SimulatorFailure(message: "session-replay requires an earlier session-save", status: EX_DATAERR)
+            }
+            guard let result = WMState.replaying(
+                savedSession,
+                displays: state.orderedDisplays,
+                gaps: state.gaps,
+                currentBootSessionID: bootSessionID,
+                liveWindows: liveWindows
+            ) else {
+                throw SimulatorFailure(message: "session-replay failed closed on valid scenario", status: EX_SOFTWARE)
+            }
+            if let violation = result.state.violations().first {
+                throw SimulatorFailure(
+                    message: "session-replay violated \(violation.rule.rawValue): \(violation.detail)",
+                    status: EX_SOFTWARE
+                )
+            }
+            let empty = WMState(displays: state.orderedDisplays, gaps: state.gaps) ?? WMState(screen: state.screen, gaps: state.gaps)
+            let effects = Presentation(of: empty).effects(to: Presentation(of: result.state))
+            state = result.state
+            appMetadata = Dictionary(
+                uniqueKeysWithValues: liveWindows.map { ($0.id, (processID: $0.processID, bundleIdentifier: $0.bundleIdentifier)) }
+            )
+            let matchedIDs = result.matchedWindows.keys.sorted().map { String($0.rawValue) }
+            let matchedText = matchedIDs.isEmpty ? "-" : matchedIDs.joined(separator: " ")
+            let mode = result.isSameBoot ? "same-boot" : "cross-reboot"
+            report += StateText.lines(state)
+                + ["session replayed mode=\(mode) matched=\(matchedText)"]
+                + ["effects \(effects.count)"]
+                + effects.map { "  \(StateText.effect($0))" }
         }
         return report.joined(separator: "\n") + "\n"
+    }
+
+    private func buildCaptureMetadata() -> [SessionWindowMetadata] {
+        var managed: [WindowID] = []
+        for coord in state.grid.cells.keys.sorted() {
+            guard let cell = state.grid.cells[coord] else { continue }
+            for display in cell.displays.keys.sorted() {
+                managed.append(contentsOf: cell.tree(for: display).windows)
+            }
+        }
+        managed.append(contentsOf: state.fullScreenWindows)
+        var ordinals: [String: Int] = [:]
+        return managed.map { id in
+            let info = appMetadata[id] ?? (processID: Int32(id.rawValue), bundleIdentifier: nil)
+            let ordinal: Int
+            if let bundle = info.bundleIdentifier {
+                let key = bundle.lowercased()
+                ordinal = ordinals[key, default: 0]
+                ordinals[key] = ordinal + 1
+            } else {
+                ordinal = 0
+            }
+            return SessionWindowMetadata(
+                windowID: id,
+                processID: info.processID,
+                bundleIdentifier: info.bundleIdentifier,
+                ordinal: ordinal,
+                originalFrame: nil
+            )
+        }
     }
 
     private mutating func apply(_ steps: [ScenarioStep]) -> [Effect] {

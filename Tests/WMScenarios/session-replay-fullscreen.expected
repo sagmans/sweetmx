@@ -1,0 +1,143 @@
+> create
+grid 0,0 workspaces 1 zoom 0
+tree @1*
+frame 1 0 0 1920 1080
+hidden -
+effects 2
+  frame 1 0 0 1920 1080
+  focus 1
+
+> create
+grid 0,0 workspaces 1 zoom 0
+tree @h(1 2*)
+frame 1 0 0 960 1080
+frame 2 960 0 960 1080
+hidden -
+effects 3
+  frame 1 0 0 960 1080
+  frame 2 960 0 960 1080
+  focus 2
+
+> create
+grid 0,0 workspaces 1 zoom 0
+tree @h(1 2 3*)
+frame 1 0 0 640 1080
+frame 2 640 0 640 1080
+frame 3 1280 0 640 1080
+hidden -
+effects 4
+  frame 1 0 0 640 1080
+  frame 2 640 0 640 1080
+  frame 3 1280 0 640 1080
+  focus 3
+
+> fullscreen-enter 2
+grid 0,0 workspaces 1 zoom 0
+tree @h(1 3*)
+frame 1 0 0 960 1080
+frame 3 960 0 960 1080
+hidden -
+fullscreen 2
+effects 2
+  frame 1 0 0 960 1080
+  frame 3 960 0 960 1080
+
+> create
+grid 0,0 workspaces 1 zoom 0
+tree @h(1 3 4*)
+frame 1 0 0 640 1080
+frame 3 640 0 640 1080
+frame 4 1280 0 640 1080
+hidden -
+fullscreen 2
+effects 4
+  frame 1 0 0 640 1080
+  frame 3 640 0 640 1080
+  frame 4 1280 0 640 1080
+  focus 4
+
+> send 1 0
+grid 0,0 workspaces 2 zoom 0
+tree @h(1 3*)
+frame 1 0 0 960 1080
+frame 3 960 0 960 1080
+hidden 4
+fullscreen 2
+effects 4
+  hide 4
+  frame 1 0 0 960 1080
+  frame 3 960 0 960 1080
+  focus 3
+
+> app 1 100 com.example.editor
+grid 0,0 workspaces 2 zoom 0
+tree @h(1 3*)
+frame 1 0 0 960 1080
+frame 3 960 0 960 1080
+hidden 4
+fullscreen 2
+effects 0
+
+> app 2 200 com.example.video
+grid 0,0 workspaces 2 zoom 0
+tree @h(1 3*)
+frame 1 0 0 960 1080
+frame 3 960 0 960 1080
+hidden 4
+fullscreen 2
+effects 0
+
+> app 3 300 com.example.term
+grid 0,0 workspaces 2 zoom 0
+tree @h(1 3*)
+frame 1 0 0 960 1080
+frame 3 960 0 960 1080
+hidden 4
+fullscreen 2
+effects 0
+
+> app 4 400 com.example.browser
+grid 0,0 workspaces 2 zoom 0
+tree @h(1 3*)
+frame 1 0 0 960 1080
+frame 3 960 0 960 1080
+hidden 4
+fullscreen 2
+effects 0
+
+> session-save boot-a
+grid 0,0 workspaces 2 zoom 0
+tree @h(1 3*)
+frame 1 0 0 960 1080
+frame 3 960 0 960 1080
+hidden 4
+fullscreen 2
+session saved boot=boot-a windows=4
+effects 0
+
+> session-replay boot-a 1:100:com.example.editor 2:200:com.example.video,fs 3:300:com.example.term,fs 4:400:com.example.browser
+grid 0,0 workspaces 2 zoom 0
+tree @1*
+frame 1 0 0 1920 1080
+hidden 4
+fullscreen 2 3
+session replayed mode=same-boot matched=1 2 3 4
+effects 3
+  hide 4
+  frame 1 0 0 1920 1080
+  focus 1
+
+> session-replay boot-a 1:100:com.example.editor 2:200:com.example.video 3:300:com.example.term 4:400:com.example.browser
+grid 0,0 workspaces 2 zoom 0
+tree @h(1 2* 3)
+frame 1 0 0 640 1080
+frame 2 640 0 640 1080
+frame 3 1280 0 640 1080
+hidden 4
+session replayed mode=same-boot matched=1 2 3 4
+effects 5
+  hide 4
+  frame 1 0 0 640 1080
+  frame 2 640 0 640 1080
+  frame 3 1280 0 640 1080
+  focus 2

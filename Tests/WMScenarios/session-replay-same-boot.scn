@@ -1,0 +1,40 @@
+# Same-boot session replay across multiple displays, workspaces, nested splits,
+# custom resize weights, zoom depth, minimum size limits, closed windows, and
+# newly opened windows placed via rules or the restored active workspace.
+displays 1 0 0 1920 1080 2 1920 0 1440 900
+create-on 1
+create-on 1
+split vertical
+create-on 1
+resize left 0.2
+min 1 400 200
+create-on 2
+create-on 1
+send 1 0
+create-on 1
+send 1 0
+create-on 2
+focus display next
+send 1 0
+goto 1 0
+focus display prev
+zoom in
+app 1 100 com.example.editor
+app 2 100 com.example.editor
+app 3 200 com.example.term
+app 4 300 com.example.browser
+app 5 400 com.example.notes
+app 6 400 com.example.notes
+app 7 500 com.example.mail
+session-save boot-a
+
+# Exact same-boot replay: preserves active workspace (1,0), zoom on display 1,
+# display 2 window 7, and switching back to (0,0) preserves nested split + weight + min size.
+session-replay boot-a 1:100:com.example.editor,d=1 2:100:com.example.editor,d=1 3:200:com.example.term,d=1 4:300:com.example.browser,d=2 5:400:com.example.notes,d=1 6:400:com.example.notes,d=1 7:500:com.example.mail,d=2
+goto 0 0
+
+# Partial same-boot replay: window 3 closed, new window 8 opens on active (1,0),
+# and new window 9 is routed to workspace W by app rule.
+session-replay boot-a 1:100:com.example.editor,d=1 2:100:com.example.editor,d=1 4:300:com.example.browser,d=2 5:400:com.example.notes,d=1 6:400:com.example.notes,d=1 7:500:com.example.mail,d=2 8:600:com.example.chat,d=1 9:700:com.example.docs,d=1,r=W
+goto 0 0
+goto W

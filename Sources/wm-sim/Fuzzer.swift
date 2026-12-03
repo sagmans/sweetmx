@@ -143,6 +143,8 @@ struct Fuzzer {
     private static let displayIDs = (UInt32(1) ... UInt32(20)).map(DisplayID.init)
     private static let emptyDisplayListOdds = 2
     private static let irregularDisplayFrameOdds = 5
+    /// Check full JSON session snapshot round-trip and replay every N fuzz steps.
+    private static let sessionRoundTripInterval = 200
     private static let multiDisplayRects = [
         Rect(x: 0, y: 0, width: 1920, height: 1080),
         Rect(x: 1920, y: 0, width: 1440, height: 900),
@@ -226,6 +228,12 @@ struct Fuzzer {
                 // The step count is part of the replay: it decides where each gap setting starts.
                 let place = "step \(step) of \(steps), seed \(seed), gaps \(fuzzer.state.gaps.inner) \(fuzzer.state.gaps.outer)"
                 throw SimulatorFailure(message: "fuzz failed at \(place): \(problem); input \(input)", status: EX_SOFTWARE)
+            }
+            if step % sessionRoundTripInterval == 0,
+               let problem = SessionCheck.verifyRoundTrip(state: fuzzer.state, generator: &fuzzer.random)
+            {
+                let place = "step \(step) of \(steps), seed \(seed), gaps \(fuzzer.state.gaps.inner) \(fuzzer.state.gaps.outer)"
+                throw SimulatorFailure(message: "fuzz session round-trip failed at \(place): \(problem)", status: EX_SOFTWARE)
             }
         }
         return "fuzz ok: steps=\(steps) seed=\(seed) rules=\(StateRule.allCases.count) gap-settings=\(min(steps, gapSettings.count)) "

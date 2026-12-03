@@ -6,6 +6,9 @@
 public enum StateRule: String, CaseIterable, Sendable {
     /// Every window is in exactly one tree, once, and every node name is used once.
     case windowOnce = "window-once"
+    /// `nodeIDs.next` stays strictly above every `NodeID` held in workspace trees or full-screen
+    /// slots so future node allocations can never collide after replay or edits.
+    case nodeIDSource = "node-id-source"
     /// `viewRoot` and `focus` name existing nodes, and the focus is a window inside the view.
     case references
     /// Every split has a child, and the weights keep one scale: their mean is one and none is
@@ -43,7 +46,7 @@ public extension WMState {
     /// state's presentation passes it in, so a check after every input does the layout once.
     func violations(presentation: Presentation? = nil) -> [Violation] {
         let treeWindows = Set(grid.cells.values.flatMap(\.windows))
-        var found = duplicateNames() + displayViolations(treeWindows: treeWindows)
+        var found = duplicateNames() + nodeIDSourceViolations() + displayViolations(treeWindows: treeWindows)
         if grid.cells[currentCoord] == nil {
             found.append(Violation(rule: .gridCells, detail: "active workspace cell \(currentCoord) is missing"))
         }
@@ -187,6 +190,30 @@ public extension WMState {
         }
         return found
     }
+
+    private func nodeIDSourceViolations() -> [Violation] {
+        var found: [Violation] = []
+        for cell in grid.cells.values {
+            for workspace in cell.displays.values {
+                workspace.root?.visit { node in
+                    if node.id.rawValue >= nodeIDs.next {
+                        found.append(Violation(rule: .nodeIDSource, detail: "node \(node.id.rawValue) reaches or exceeds nodeIDs.next \(nodeIDs.next)"))
+                    }
+                }
+            }
+        }
+        for (window, slot) in fullScreenSlots {
+            if case let .split(parentNode, _, anchorNode, _, _, _) = slot.location {
+                if parentNode.rawValue >= nodeIDs.next {
+                    found.append(Violation(rule: .nodeIDSource, detail: "full-screen slot for window \(window.rawValue) has parentNode \(parentNode.rawValue) >= nodeIDs.next \(nodeIDs.next)"))
+                }
+                if let anchorNode, anchorNode.rawValue >= nodeIDs.next {
+                    found.append(Violation(rule: .nodeIDSource, detail: "full-screen slot for window \(window.rawValue) has anchorNode \(anchorNode.rawValue) >= nodeIDs.next \(nodeIDs.next)"))
+                }
+            }
+        }
+        return found
+    }
 }
 
 extension WMState {
@@ -299,6 +326,7 @@ private enum BrokenExample {
     private static func state(_ workspace: Workspace, extra: [Coord: WorkspaceCell] = [:], screen: Rect = screen) -> WMState {
         var state = WMState(screen: screen)
         state.grid = Grid(cells: extra.merging([.origin: cell(workspace)]) { _, current in current })
+        state.nodeIDs = NodeIDSource(next: 100)
         return state
     }
 
@@ -312,6 +340,7 @@ private enum BrokenExample {
 
     static let all: [(rule: StateRule, violations: [Violation])] = [
         (.windowOnce, state(row([leaf(1, node: 1), leaf(1, node: 2)])).violations()),
+        (.nodeIDSource, collidingNodeIDSource.violations()),
         (.references, state(Workspace(root: leaf(1, node: 1), viewRoot: NodeID(1), focus: NodeID(9))).violations()),
         (.references, state(Workspace(root: leaf(1, node: 1), viewRoot: NodeID(9), focus: NodeID(1))).violations()),
         // The focus is a split, the focus is outside the view, and an empty workspace has a view.
@@ -363,23 +392,27 @@ private enum BrokenExample {
         return broken
     }()
 
-    private static let staleEvacuatedDisplayRecord: WMState = {
+    private static func singleWindowBroken(_ mutate: (inout WMState) -> Void) -> WMState {
         var broken = state(Workspace(root: leaf(1, node: 1), viewRoot: NodeID(1), focus: NodeID(1)))
-        broken.evacuatedDisplays[WindowID(99)] = DisplayID(2)
+        mutate(&broken)
         return broken
-    }()
+    }
 
-    private static let evacuatedToConnectedDisplay: WMState = {
-        var broken = state(Workspace(root: leaf(1, node: 1), viewRoot: NodeID(1), focus: NodeID(1)))
-        broken.evacuatedDisplays[WindowID(1)] = .main
-        return broken
-    }()
+    private static let staleEvacuatedDisplayRecord = singleWindowBroken {
+        $0.evacuatedDisplays[WindowID(99)] = DisplayID(2)
+    }
 
-    private static let duplicateFullScreenWindow: WMState = {
-        var broken = state(Workspace(root: leaf(1, node: 1), viewRoot: NodeID(1), focus: NodeID(1)))
-        broken.fullScreenSlots[WindowID(1)] = FullScreenSlot(workspace: .origin, display: .main, location: .soleRoot)
-        return broken
-    }()
+    private static let evacuatedToConnectedDisplay = singleWindowBroken {
+        $0.evacuatedDisplays[WindowID(1)] = .main
+    }
+
+    private static let duplicateFullScreenWindow = singleWindowBroken {
+        $0.fullScreenSlots[WindowID(1)] = FullScreenSlot(workspace: .origin, display: .main, location: .soleRoot)
+    }
+
+    private static let collidingNodeIDSource = singleWindowBroken {
+        $0.nodeIDs = NodeIDSource(next: 1)
+    }
 
     /// A screen with room for `wide` and one window of the smallest size beside it.
     private static let roomy = Rect(x: 0, y: 0, width: 1000, height: 100)
