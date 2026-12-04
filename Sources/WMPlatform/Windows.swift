@@ -21,13 +21,19 @@ final class ApplicationObserver {
     typealias Handler = @Sendable (pid_t, WindowChange) -> Void
 
     /// Reported for every window of the app when they are asked of the app element.
+    /// Includes `kAXApplicationActivatedNotification` because reactivating an app whose active
+    /// window did not change (e.g. opening a link in an existing browser window) never emits
+    /// `AXFocusedWindowChanged` or `AXMainWindowChanged`.
     private static let applicationNotifications = [
-        kAXWindowCreatedNotification, kAXFocusedWindowChangedNotification, kAXMainWindowChangedNotification,
+        kAXWindowCreatedNotification, kAXApplicationActivatedNotification,
+        kAXFocusedWindowChangedNotification, kAXMainWindowChangedNotification,
         kAXWindowMiniaturizedNotification, kAXWindowDeminiaturizedNotification,
         kAXApplicationHiddenNotification, kAXApplicationShownNotification,
         kAXWindowMovedNotification, kAXWindowResizedNotification,
     ]
-    private static let focusNotifications: Set = [kAXFocusedWindowChangedNotification, kAXMainWindowChangedNotification]
+    private static let focusNotifications: Set = [
+        kAXApplicationActivatedNotification, kAXFocusedWindowChangedNotification, kAXMainWindowChangedNotification,
+    ]
     private static let geometryNotifications: Set = [kAXWindowMovedNotification, kAXWindowResizedNotification]
     /// A closed window reports only to a listener on the window itself.
     private static let windowNotifications = [kAXUIElementDestroyedNotification]

@@ -64,11 +64,14 @@ struct AccessibleApplication {
         return elements.compactMap(AccessibleWindow.init(element:))
     }
 
-    /// The window that has the keyboard inside this app, falling back to its main window only when
-    /// macOS has not yet reported a focused window element immediately after activation.
+    /// The window that has the keyboard inside this app, falling back to its main window when
+    /// macOS has not yet reported a focused window element (or returned a non-window element with
+    /// no window server number) immediately after activation.
     func focusedWindow() throws(AccessibilityFailure) -> WindowID? {
-        if let window: AXUIElement = try Accessibility.value(element, kAXFocusedWindowAttribute) {
-            return AccessibleWindow(element: window)?.id
+        if let window: AXUIElement = try Accessibility.value(element, kAXFocusedWindowAttribute),
+           let id = AccessibleWindow(element: window)?.id
+        {
+            return id
         }
         guard let main: AXUIElement = try Accessibility.value(element, kAXMainWindowAttribute) else { return nil }
         return AccessibleWindow(element: main)?.id

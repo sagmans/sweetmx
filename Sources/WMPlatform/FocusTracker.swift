@@ -18,11 +18,15 @@ struct FocusTracker {
         /// Explicit focus or app-activation notification from this process.
         case explicit(pid_t)
 
-        func matches(_ processID: pid_t) -> Bool {
+        var processID: pid_t? {
             if case let .explicit(pid) = self {
-                return pid == processID
+                return pid
             }
-            return false
+            return nil
+        }
+
+        func matches(_ processID: pid_t) -> Bool {
+            self.processID == processID
         }
     }
 
@@ -68,9 +72,15 @@ struct FocusTracker {
 
     /// Records a SweetMX-initiated raise after raising succeeded, suppressing outgoing windows and
     /// any previously observed OS-focused window until asynchronous activation settles.
+    ///
+    /// Pass `awaitingArrival: false` when raising a window that macOS just activated externally:
+    /// outgoing suppression stays armed for `gracePeriod` instead of being cleared prematurely by
+    /// the target app's follow-up `AXApplicationActivated` notification, while same-app bounce
+    /// recovery still guards the transition.
     mutating func noteRaised(
         target: WindowRef,
         outgoing: WindowRef?,
+        awaitingArrival: Bool = true,
         now: DispatchTime = .now()
     ) {
         prune(now: now)
@@ -89,9 +99,18 @@ struct FocusTracker {
         suppressedWindows.removeValue(forKey: target.window)
         pendingRaise = PendingRaise(
             ref: target,
-            arrivalDeadline: deadline,
+            arrivalDeadline: awaitingArrival ? deadline : nil,
             bounceDeadline: now + Self.activationBouncePeriod
         )
+        if !awaitingArrival {
+            lastObserved = target
+        }
+    }
+
+    /// True while `processID` sits inside an outgoing suppression window so late activation
+    /// notifications from superseded workspace switches do not arm follow-up retries.
+    func isProcessSuppressed(_ processID: pid_t, now: DispatchTime) -> Bool {
+        suppressedProcesses[processID].map { $0 > now } ?? false
     }
 
     /// Arms arrival suppression after a one-shot activation-bounce re-raise succeeded so late

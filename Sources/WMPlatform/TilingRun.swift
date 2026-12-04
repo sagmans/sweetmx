@@ -33,6 +33,14 @@ final class TilingRun: @unchecked Sendable {
         /// refuse its new size. Three rounds settle every case seen; a window that still differs
         /// keeps the size it has.
         static let layoutRounds = 3
+        /// Short exponential follow-up intervals (`35 ms`, `70 ms`, `140 ms`) when an explicit app
+        /// activation races ahead of macOS updating `kAXFocusedApplicationAttribute` or the app's
+        /// focused/main window.
+        static let activationRetrySeconds = 0.035
+        static let activationRetryLimit = 3
+        /// Upper bound on preserving an unresolved explicit activation across stall-backoff
+        /// retries so a long-hung process can never hijack focus later.
+        static let activationRetryCeilingSeconds = 2.0
     }
 
     /// Explicit run lifecycle state so sleep and wake-settling coalesce display updates cleanly
@@ -135,6 +143,13 @@ final class TilingRun: @unchecked Sendable {
     /// Processes awaiting a debounced reconcile; value is true when a focus notification arrived.
     var pendingReconcile: [pid_t: Bool] = [:]
     var pendingSettle: Set<pid_t> = []
+    /// One in-flight explicit app activation waiting for macOS Accessibility focus to settle,
+    /// bounded by generation, retry count, and deadline so stale retries cannot steal focus.
+    var pendingActivationPID: pid_t?
+    var pendingActivationGeneration: UInt64 = 0
+    var pendingActivationDeadline = DispatchTime(uptimeNanoseconds: 0)
+    var pendingActivationAttempt = 0
+    var pendingActivationTimerArmed = false
     var focusTracker = FocusTracker()
     var lastPublishedSummary: WorkspaceSummary?
     var phase: Phase = .active
@@ -435,9 +450,13 @@ final class TilingRun: @unchecked Sendable {
 
     /// Raises `target` and records the transition in `focusTracker` only when raising succeeded.
     @discardableResult
-    func raiseAndTrack(_ target: WindowID, outgoing: WindowID?) -> Bool {
+    func raiseAndTrack(_ target: WindowID, outgoing: WindowID?, awaitingArrival: Bool = true) -> Bool {
         guard focus(target), let targetRef = windowRef(for: target) else { return false }
-        focusTracker.noteRaised(target: targetRef, outgoing: windowRef(for: outgoing))
+        focusTracker.noteRaised(
+            target: targetRef,
+            outgoing: windowRef(for: outgoing),
+            awaitingArrival: awaitingArrival
+        )
         return true
     }
 
