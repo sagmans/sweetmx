@@ -288,13 +288,15 @@
         static func measureListHangingIndents(in textView: ScratchpadTextView, maxIndentSpaces: Int = ScratchpadTokens.Editor.maxHangingIndentSpaces) -> [DogfoodMetricJSON] {
             withLaidOutSnapshot(in: textView) { layoutManager, snapshot in
                 let origin = textView.textContainerOrigin
+                let nsText = textView.string as NSString
                 var maxDrift: CGFloat = 0
                 var wrappedChecked = 0
                 var details: [String] = []
 
                 for (index, line) in snapshot.parsedLines.enumerated() {
-                    guard let (indentLen, bodyStart) = listBodyStart(for: line.kind),
-                          indentLen <= maxIndentSpaces,
+                    guard let (indentRange, bodyStart) = listBodyStart(for: line.kind) else { continue }
+                    let visualIndent = MarkdownSyntax.visualIndentWidth(in: nsText, range: indentRange)
+                    guard visualIndent <= maxIndentSpaces,
                           bodyStart < NSMaxRange(line.range)
                     else { continue }
                     let lineGlyphRange = layoutManager.glyphRange(forCharacterRange: line.range, actualCharacterRange: nil)
@@ -308,7 +310,7 @@
                             wrappedChecked += 1
                             maxDrift = max(maxDrift, drift)
                             if drift > ScratchpadDogfoodThreshold.hangingIndentMaxDrift {
-                                details.append(String(format: "L%d(ind=%d):%.2f", index, indentLen, drift))
+                                details.append(String(format: "L%d(ind=%d):%.2f", index, visualIndent, drift))
                             }
                         }
                         fragIndex += 1
@@ -338,14 +340,14 @@
             return body(layoutManager, textView.debugGeometrySnapshot())
         }
 
-        private static func listBodyStart(for kind: MarkdownSyntax.LineKind) -> (indent: Int, bodyStart: Int)? {
+        private static func listBodyStart(for kind: MarkdownSyntax.LineKind) -> (indentRange: NSRange, bodyStart: Int)? {
             switch kind {
             case let .task(task):
-                (task.indentRange.length, task.bodyRange.location)
+                (task.indentRange, task.bodyRange.location)
             case let .bullet(indentRange, markerRange, _):
-                (indentRange.length, NSMaxRange(markerRange))
+                (indentRange, NSMaxRange(markerRange))
             case let .ordered(indentRange, markerRange, _):
-                (indentRange.length, NSMaxRange(markerRange))
+                (indentRange, NSMaxRange(markerRange))
             case .paragraph, .heading, .blockquote, .codeFence, .codeBlockLine:
                 nil
             }

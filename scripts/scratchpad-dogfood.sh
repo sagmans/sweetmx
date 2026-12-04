@@ -71,10 +71,11 @@ resolve_canonical_future_path() {
 }
 
 assert_outside_live_data() {
-	local candidate="$1"
-	local live_root="$2"
+	local candidate live_root
+	candidate=$(printf '%s' "$1" | LC_ALL=C tr '[:upper:]' '[:lower:]')
+	live_root=$(printf '%s' "$2" | LC_ALL=C tr '[:upper:]' '[:lower:]')
 	if [[ "$candidate" == "$live_root" || "$candidate" == "$live_root/"* ]]; then
-		fail "refusing output directory inside live SweetMX Application Support: $candidate"
+		fail "refusing output directory inside live SweetMX Application Support: $1"
 	fi
 }
 
@@ -90,10 +91,11 @@ verify_existing_private_dir() {
 	[[ "$mode" == "$PRIVATE_DIR_MODE" ]] || fail "refusing existing output directory with mode $mode (expected $PRIVATE_DIR_MODE): $dir"
 }
 
-for tool in swift jq timeout stat id; do
+for tool in swift jq timeout stat id tr; do
 	command -v "$tool" >/dev/null 2>&1 || fail "$tool is not installed"
 done
 
+caller_pwd="$PWD"
 script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 repo_root=$(cd -- "$script_dir/.." && pwd -P)
 cd "$repo_root"
@@ -114,6 +116,9 @@ trap 'exit 143' TERM
 
 out_dir=$(strip_trailing_slashes "${DOGFOOD_OUT:-$repo_root/$DEFAULT_OUT_DIR}")
 [[ -n "$out_dir" ]] || fail "output path must not be empty"
+if [[ "$out_dir" != /* ]]; then
+	out_dir=$(strip_trailing_slashes "$caller_pwd/$out_dir")
+fi
 
 resolved_live=$(resolve_canonical_future_path "$HOME/Library/Application Support/SweetMX")
 resolved_pre_out=$(resolve_canonical_future_path "$out_dir")
@@ -130,8 +135,8 @@ fi
 resolved_out=$(cd -- "$out_dir" && pwd -P)
 assert_outside_live_data "$resolved_out" "$resolved_live"
 
-report_json="$out_dir/report.json"
-summary_txt="$out_dir/summary.txt"
+report_json="$resolved_out/report.json"
+summary_txt="$resolved_out/summary.txt"
 for stale in "$report_json" "$summary_txt"; do
 	[[ ! -L "$stale" ]] || fail "refusing symlink report file: $stale"
 	rm -f -- "$stale"
@@ -152,10 +157,10 @@ bin_dir=$(swift build --show-bin-path)
 app_bin="$bin_dir/SweetMX"
 [[ -x "$app_bin" ]] || fail "debug binary missing at $app_bin"
 
-printf 'Running real-app Quick Scratchpad dogfood suite (output: %s)...\n' "$out_dir"
+printf 'Running real-app Quick Scratchpad dogfood suite (output: %s)...\n' "$resolved_out"
 status=0
 SWEETMX_SCRATCHPAD_DOGFOOD_DIR="$work_dir" \
-	SWEETMX_SCRATCHPAD_DOGFOOD_OUT="$out_dir" \
+	SWEETMX_SCRATCHPAD_DOGFOOD_OUT="$resolved_out" \
 	SWEETMX_SCRATCHPAD_DOGFOOD_FILTER="$filter_csv" \
 	timeout "$RUN_TIMEOUT_SECONDS" "$app_bin" || status=$?
 

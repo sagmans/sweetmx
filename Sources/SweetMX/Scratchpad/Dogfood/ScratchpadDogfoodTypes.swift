@@ -143,10 +143,11 @@
                 && (info.st_mode & PrivateFileStore.Limit.permissionMask) == PrivateFileStore.Limit.directoryMode
         }
 
-        /// Canonicalizes both paths and returns true when `path` equals or resides inside `root`.
+        /// Canonicalizes and case-folds both paths so case-insensitive APFS volumes fail closed
+        /// regardless of whether the target directory already exists on disk.
         private static func isInsideOrEqual(path: String, root: String) -> Bool {
-            let resolvedPath = URL(fileURLWithPath: stripTrailingSlashes(path)).standardizedFileURL.resolvingSymlinksInPath().path
-            let resolvedRoot = URL(fileURLWithPath: stripTrailingSlashes(root)).standardizedFileURL.resolvingSymlinksInPath().path
+            let resolvedPath = URL(fileURLWithPath: stripTrailingSlashes(path)).standardizedFileURL.resolvingSymlinksInPath().path.lowercased()
+            let resolvedRoot = URL(fileURLWithPath: stripTrailingSlashes(root)).standardizedFileURL.resolvingSymlinksInPath().path.lowercased()
             return resolvedPath == resolvedRoot || resolvedPath.hasPrefix(resolvedRoot + "/")
         }
 
