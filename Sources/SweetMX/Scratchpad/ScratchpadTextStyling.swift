@@ -243,14 +243,15 @@ final class ScratchpadStyler {
     func drawBackground(in textView: ScratchpadTextView, dirtyRect: NSRect) {
         guard hasCodeBlocks || hasBlockquotes else { return }
         ensureGeometry(in: textView)
+        let styles = ScratchpadStylePalette.shared
 
         if !codeBlockRects.isEmpty {
             let radius = ScratchpadTokens.Editor.codeBlockCornerRadius
             for cardRect in codeBlockRects where cardRect.intersects(dirtyRect) {
                 let path = NSBezierPath(roundedRect: cardRect, xRadius: radius, yRadius: radius)
-                ScratchpadTokens.Palette.codeBlockBackground.setFill()
+                styles.codeBlockBackground.setFill()
                 path.fill()
-                ScratchpadTokens.Palette.codeBlockBorder.setStroke()
+                styles.codeBlockBorder.setStroke()
                 path.lineWidth = DesignTokens.Metrics.hairline
                 path.stroke()
             }
@@ -258,7 +259,7 @@ final class ScratchpadStyler {
 
         if !blockquoteBarRects.isEmpty {
             let radius = ScratchpadTokens.Editor.blockquoteBarWidth * ScratchpadTokens.Editor.halfFactor
-            ScratchpadTokens.Palette.blockquoteBar.setFill()
+            styles.blockquoteBar.setFill()
             for barRect in blockquoteBarRects where barRect.intersects(dirtyRect) {
                 NSBezierPath(roundedRect: barRect, xRadius: radius, yRadius: radius).fill()
             }
@@ -271,10 +272,11 @@ final class ScratchpadStyler {
         ensureGeometry(in: textView)
         guard !checkboxTargets.isEmpty else { return }
 
+        let styles = ScratchpadStylePalette.shared
         let radius = ScratchpadTokens.Editor.checkboxCornerRadius
-        let accent = ScratchpadTokens.Palette.editorAccent
-        let strokeColor = ScratchpadTokens.Palette.checkboxStroke
-        let checkmarkColor = ScratchpadTokens.Palette.checkboxCheckmark
+        let accent = styles.editorAccent
+        let strokeColor = styles.checkboxStroke
+        let checkmarkColor = styles.checkboxCheckmark
 
         for target in checkboxTargets where target.boxRect.intersects(dirtyRect) {
             let box = target.boxRect
@@ -450,14 +452,20 @@ final class ScratchpadStyler {
         to storage: NSTextStorage
     ) {
         let styles = context.styles
+        let tintEmphasis = !context.isCompletedTask && !isHeading(context.lineKind)
         switch span.kind {
         case .bold:
             storage.addAttribute(.font, value: styles.boldFont(for: context.lineKind), range: span.contentRange)
+            if tintEmphasis {
+                storage.addAttribute(.foregroundColor, value: styles.boldColor, range: span.contentRange)
+            }
         case .italic:
             storage.addAttribute(.font, value: styles.italicFont(for: context.lineKind), range: span.contentRange)
+            if tintEmphasis {
+                storage.addAttribute(.foregroundColor, value: styles.italicColor, range: span.contentRange)
+            }
         case .strikethrough:
-            storage.addAttribute(.strikethroughStyle, value: NSUnderlineStyle.single.rawValue, range: span.contentRange)
-            storage.addAttribute(.foregroundColor, value: styles.completedColor, range: span.contentRange)
+            storage.addAttributes(styles.completedTaskAttributes, range: span.contentRange)
         case .inlineCode:
             storage.addAttributes(styles.inlineCodeAttributes, range: span.contentRange)
             if context.isCompletedTask {
@@ -487,6 +495,13 @@ final class ScratchpadStyler {
     private func isTaskChecked(_ kind: MarkdownSyntax.LineKind) -> Bool {
         if case let .task(task) = kind {
             return task.checked
+        }
+        return false
+    }
+
+    private func isHeading(_ kind: MarkdownSyntax.LineKind) -> Bool {
+        if case .heading = kind {
+            return true
         }
         return false
     }
@@ -527,7 +542,9 @@ final class ScratchpadStyler {
         switch parsedLines[activeLines.lowerBound].kind {
         case let .heading(level, _):
             textView.typingAttributes = styles.headingAttributes(level: level)
-        case .codeFence, .codeBlockLine:
+        case .codeFence:
+            textView.typingAttributes = styles.codeFenceAttributes
+        case .codeBlockLine:
             textView.typingAttributes = styles.codeBlockAttributes
         case .blockquote:
             textView.typingAttributes = styles.blockquoteAttributes

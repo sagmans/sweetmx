@@ -19,8 +19,10 @@ Versioning](https://semver.org/spec/v2.0.0.html).
   - Zero-dependency live Markdown editor with headings, bold/italic/strike,
     inline and fenced code blocks, blockquotes, lists with smart continuation
     and `Tab`/`Shift+Tab` indentation, strict `http(s)` clickable links,
-    active-line syntax reveal, clickable `- [ ]` / `- [x]` checkboxes (`Cmd+Return`
-    or click) with native Undo, and indentation-safe **Clear Done**
+    active-line syntax reveal, clickable `- [ ]` / `- [x]` checkboxes (`[]` +
+    Space, `- [ ]`, `Cmd+Return`, or click) with native Undo, high-contrast
+    purple Markdown and frosted fenced code styling, and indentation-safe
+    **Clear Done**
   - Direct Clipboard History text paste handoff while Quick Scratchpad is key
     (copy-only fallback for images and read-only states without posting
     `Cmd+V` to background apps) and `.clipSource` bundle attribution on copy

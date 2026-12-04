@@ -46,68 +46,83 @@ enum ScratchpadTokens {
         static let frameSaveDelay: Duration = .milliseconds(250)
     }
 
-    /// Colors tuned to harmonize with SweetMX's violet-slate Liquid Glass palette in light and dark modes.
+    /// Named sRGB and opacity constants tuned to SweetMX's violet-plum Liquid Glass identity.
+    ///
+    /// Scalar channel and opacity constants fold at compile time into `ScratchpadStylePalette.shared`
+    /// so every dynamic AppKit `NSColor` is instantiated once without per-token lazy global thunks.
     enum Palette {
-        static let accentTint = DesignTokens.Palette.appTint
-        static let accentInk = DesignTokens.Palette.appInk
+        static var accentTint: Color {
+            DesignTokens.Palette.appTint
+        }
+
+        static var accentInk: Color {
+            DesignTokens.Palette.appInk
+        }
+
+        /// Soft lavender placeholder tint keeping the empty-editor hint legible over Liquid Glass.
+        static var placeholderInk: Color {
+            Color(nsColor: ScratchpadStylePalette.shared.completedColor)
+        }
+
         static let badgeFillOpacity: Double = 0.14
         static let bannerFillOpacity: Double = 0.14
-        static let inlineCodeBackgroundOpacity: CGFloat = 0.12
-        static let codeBlockBackgroundOpacity: CGFloat = 0.09
-        static let codeBlockBorderOpacity: CGFloat = 0.18
-        static let blockquoteBarOpacity: CGFloat = 0.55
-        static let checkboxStrokeAlpha: CGFloat = 0.45
+        static let inlineCodeBackgroundLightOpacity: CGFloat = 0.18
+        static let inlineCodeBackgroundDarkOpacity: CGFloat = 0.24
+        static let codeBlockBackgroundLightOpacity: CGFloat = 0.82
+        static let codeBlockBackgroundDarkOpacity: CGFloat = 0.84
+        static let codeBlockBorderLightOpacity: CGFloat = 0.38
+        static let codeBlockBorderDarkOpacity: CGFloat = 0.36
+        static let blockquoteBarOpacity: CGFloat = 0.82
+        static let checkboxStrokeAlpha: CGFloat = 0.80
 
-        private static let inkLight = DesignTokens.Palette.appInkLightRGB
-        private static let inkDark = DesignTokens.Palette.appInkDarkRGB
-        private static let checkboxStrokeLight: (CGFloat, CGFloat, CGFloat) = (0.18, 0.16, 0.24)
-        private static let checkboxStrokeDark: (CGFloat, CGFloat, CGFloat) = (0.90, 0.88, 0.96)
-        private static let checkmarkLight: (CGFloat, CGFloat, CGFloat) = (1, 1, 1)
-        private static let checkmarkDark: (CGFloat, CGFloat, CGFloat) = (0.10, 0.08, 0.15)
-
-        /// Accent color for checked checkboxes and clickable links in AppKit text rendering.
-        static let editorAccent = DesignTokens.Palette.dynamicNSColor(light: inkLight, dark: inkDark)
-
-        /// Subtle tinted fill behind inline code spans, resolving dynamically per appearance.
-        static let inlineCodeBackground = DesignTokens.Palette.dynamicNSColor(
-            light: inkLight,
-            dark: inkDark,
-            alpha: inlineCodeBackgroundOpacity
-        )
-
-        /// Subtle tinted wash behind fenced code block regions.
-        static let codeBlockBackground = DesignTokens.Palette.dynamicNSColor(
-            light: inkLight,
-            dark: inkDark,
-            alpha: codeBlockBackgroundOpacity
-        )
-
-        /// Subtle outline around fenced code block cards.
-        static let codeBlockBorder = DesignTokens.Palette.dynamicNSColor(
-            light: inkLight,
-            dark: inkDark,
-            alpha: codeBlockBorderOpacity
-        )
-
-        /// Vertical bar accent beside blockquote lines.
-        static let blockquoteBar = DesignTokens.Palette.dynamicNSColor(
-            light: inkLight,
-            dark: inkDark,
-            alpha: blockquoteBarOpacity
-        )
-
-        /// Unchecked checkbox outline color, resolving dynamically for light and dark surfaces.
-        static let checkboxStroke = DesignTokens.Palette.dynamicNSColor(
-            light: checkboxStrokeLight,
-            dark: checkboxStrokeDark,
-            alpha: checkboxStrokeAlpha
-        )
-
-        /// Crisp checkmark glyph color contrasting strongly against `editorAccent` in light and dark modes.
-        static let checkboxCheckmark = DesignTokens.Palette.dynamicNSColor(
-            light: checkmarkLight,
-            dark: checkmarkDark
-        )
+        /// Checked checkbox fill and text insertion caret.
+        static let editorAccentLightRGB: (CGFloat, CGFloat, CGFloat) = (0.34, 0.20, 0.60)
+        static let editorAccentDarkRGB: (CGFloat, CGFloat, CGFloat) = (0.78, 0.70, 0.99)
+        /// Royal-violet (light) and luminous-lavender (dark) heading ink.
+        static let headingLightRGB: (CGFloat, CGFloat, CGFloat) = (0.27, 0.14, 0.55)
+        static let headingDarkRGB: (CGFloat, CGFloat, CGFloat) = (0.85, 0.75, 1.00)
+        /// High-contrast plum-tinted ink giving bold emphasis warmth beyond font weight.
+        static let boldLightRGB: (CGFloat, CGFloat, CGFloat) = (0.20, 0.10, 0.36)
+        static let boldDarkRGB: (CGFloat, CGFloat, CGFloat) = (0.95, 0.90, 1.00)
+        /// Orchid-plum (light) and rose-lilac (dark) italic ink harmonizing with `clipInk`.
+        static let italicLightRGB: (CGFloat, CGFloat, CGFloat) = (0.46, 0.14, 0.42)
+        static let italicDarkRGB: (CGFloat, CGFloat, CGFloat) = (0.98, 0.72, 0.88)
+        /// Vivid iris-indigo (light) and periwinkle-lavender (dark) clickable link ink.
+        static let linkLightRGB: (CGFloat, CGFloat, CGFloat) = (0.20, 0.19, 0.74)
+        static let linkDarkRGB: (CGFloat, CGFloat, CGFloat) = (0.68, 0.72, 1.00)
+        /// Plum-magenta (light) and bright orchid (dark) monospace inline-code ink.
+        static let inlineCodeLightRGB: (CGFloat, CGFloat, CGFloat) = (0.40, 0.12, 0.46)
+        static let inlineCodeDarkRGB: (CGFloat, CGFloat, CGFloat) = (0.95, 0.74, 1.00)
+        /// Tinted lavender pill backing inline code spans over Liquid Glass.
+        static let inlineCodeFillLightRGB: (CGFloat, CGFloat, CGFloat) = (0.44, 0.28, 0.70)
+        static let inlineCodeFillDarkRGB: (CGFloat, CGFloat, CGFloat) = (0.62, 0.50, 0.92)
+        /// Frosted lavender (light) and deep eggplant-slate (dark) fenced code card fill.
+        static let codeBlockFillLightRGB: (CGFloat, CGFloat, CGFloat) = (0.96, 0.94, 0.99)
+        static let codeBlockFillDarkRGB: (CGFloat, CGFloat, CGFloat) = (0.09, 0.07, 0.15)
+        /// Crisp violet outline framing fenced code cards over Liquid Glass.
+        static let codeBlockBorderLightRGB: (CGFloat, CGFloat, CGFloat) = (0.42, 0.30, 0.66)
+        static let codeBlockBorderDarkRGB: (CGFloat, CGFloat, CGFloat) = (0.68, 0.58, 0.92)
+        /// Ultra-high-contrast royal-plum (light) and lilac-white (dark) fenced code ink.
+        static let codeBlockInkLightRGB: (CGFloat, CGFloat, CGFloat) = (0.16, 0.09, 0.30)
+        static let codeBlockInkDarkRGB: (CGFloat, CGFloat, CGFloat) = (0.94, 0.91, 1.00)
+        /// Readable slate-violet (light) and soft lavender (dark) fence delimiter and tag ink.
+        static let codeFenceLightRGB: (CGFloat, CGFloat, CGFloat) = (0.36, 0.23, 0.58)
+        static let codeFenceDarkRGB: (CGFloat, CGFloat, CGFloat) = (0.77, 0.69, 0.97)
+        /// Amethyst-tinted ink replacing washed-out gray on blockquote lines.
+        static let blockquoteInkLightRGB: (CGFloat, CGFloat, CGFloat) = (0.30, 0.19, 0.46)
+        static let blockquoteInkDarkRGB: (CGFloat, CGFloat, CGFloat) = (0.85, 0.79, 0.97)
+        /// High-visibility violet vertical accent bar beside blockquotes.
+        static let blockquoteBarLightRGB: (CGFloat, CGFloat, CGFloat) = (0.42, 0.28, 0.70)
+        static let blockquoteBarDarkRGB: (CGFloat, CGFloat, CGFloat) = (0.76, 0.66, 0.98)
+        /// Dusty-violet (light) and dusty-lavender (dark) ink for completed tasks and strikethrough.
+        static let completedLightRGB: (CGFloat, CGFloat, CGFloat) = (0.38, 0.30, 0.52)
+        static let completedDarkRGB: (CGFloat, CGFloat, CGFloat) = (0.71, 0.65, 0.84)
+        /// Readable purple-violet ink for list markers, active delimiters, and unchecked checkbox borders.
+        static let syntaxLightRGB: (CGFloat, CGFloat, CGFloat) = (0.36, 0.25, 0.56)
+        static let syntaxDarkRGB: (CGFloat, CGFloat, CGFloat) = (0.76, 0.68, 0.96)
+        /// Crisp checkmark glyph contrasting strongly against `editorAccent`.
+        static let checkmarkLightRGB: (CGFloat, CGFloat, CGFloat) = (1, 1, 1)
+        static let checkmarkDarkRGB: (CGFloat, CGFloat, CGFloat) = (0.10, 0.08, 0.15)
     }
 
     /// SwiftUI text hierarchy for the header, banner, placeholder, and footer.
@@ -151,8 +166,10 @@ enum ScratchpadTokens {
         static let blockquoteBarLeadingOffset: CGFloat = 3
         static let blockquoteBarVerticalInset: CGFloat = 1.5
         static let codeBlockCornerRadius: CGFloat = 8
-        static let codeBlockHorizontalInset: CGFloat = 6
-        static let codeBlockVerticalInset: CGFloat = 2
+        static let codeBlockHorizontalInset: CGFloat = 4
+        static let codeBlockVerticalInset: CGFloat = 4
+        /// Inner leading and trailing text indent inside fenced code cards so glyphs never crowd the border.
+        static let codeBlockTextIndent: CGFloat = 6
         static let checkboxSide: CGFloat = 14.5
         static let checkboxCornerRadius: CGFloat = 4
         static let checkboxLineWidth: CGFloat = 1.35
@@ -180,7 +197,7 @@ enum ScratchpadTokens {
     /// User-facing strings, banner notices, footer hints, and Undo action names for Quick Scratchpad.
     enum Copy {
         static let title = "Scratchpad"
-        static let placeholder = "Write a note or type - [ ] for a task…"
+        static let placeholder = "Write a note, or type [] or - [ ] for a task…"
         static let windowLabel = "Quick Scratchpad"
         static let windowHelp = "Floating Markdown scratchpad and to-do list"
         static let editorLabel = "Scratchpad editor"
@@ -204,6 +221,7 @@ enum ScratchpadTokens {
         static let undoIndent = "Indent"
         static let undoOutdent = "Outdent"
         static let undoNewListItem = "New List Item"
+        static let undoCreateTask = "Create Task"
 
         static func taskCounter(completed: Int, total: Int) -> String {
             "\(completed)/\(total)"

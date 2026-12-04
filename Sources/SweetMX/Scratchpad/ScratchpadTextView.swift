@@ -219,6 +219,27 @@ final class ScratchpadTextView: ClipboardSourceTextView {
         NSWorkspace.shared.open(safeURL)
     }
 
+    /// Expands a line-leading `[]` plus typed Space into a Markdown task (`- [ ] `) outside code fences and IME composition.
+    override func insertText(_ insertString: Any, replacementRange: NSRange) {
+        let plainText = (insertString as? String) ?? (insertString as? NSAttributedString)?.string
+        let usesSelection = replacementRange.location == NSNotFound
+        let targetRange = usesSelection ? selectedRange() : replacementRange
+        if isEditable,
+           !isComposingMarkedText,
+           !usesSelection || selectedRanges.count == 1,
+           targetRange.length == 0,
+           plainText == MarkdownSyntax.Token.uncheckedMark,
+           let edit = MarkdownSyntax.expandBracketTaskOnSpace(in: string, atUTF16Location: targetRange.location)
+        {
+            breakUndoCoalescing()
+            if applyTextEdit(edit, undoActionName: ScratchpadTokens.Copy.undoCreateTask) {
+                breakUndoCoalescing()
+                return
+            }
+        }
+        super.insertText(insertString, replacementRange: replacementRange)
+    }
+
     /// Smart list continuation on Return; skipped while IME composition has marked text.
     override func insertNewline(_ sender: Any?) {
         guard isEditable, !hasMarkedText(),
@@ -487,9 +508,10 @@ struct ScratchpadEditorView: NSViewRepresentable {
         textView.isAutomaticTextReplacementEnabled = false
         textView.isAutomaticLinkDetectionEnabled = false
         textView.isAutomaticSpellingCorrectionEnabled = false
-        textView.insertionPointColor = ScratchpadTokens.Palette.editorAccent
+        let styles = ScratchpadStylePalette.shared
+        textView.insertionPointColor = styles.editorAccent
         textView.linkTextAttributes = [
-            .foregroundColor: ScratchpadTokens.Palette.editorAccent,
+            .foregroundColor: styles.linkColor,
             .underlineStyle: NSUnderlineStyle.single.rawValue,
             .cursor: NSCursor.pointingHand,
         ]

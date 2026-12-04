@@ -74,6 +74,30 @@ extension MarkdownSyntax {
         }
     }
 
+    /// Expands a line-leading `[]` plus typed Space into an unchecked Markdown task (`- [ ] `),
+    /// preserving leading indentation and any trailing text while staying inactive inside code fences.
+    static func expandBracketTaskOnSpace(in text: String, atUTF16Location location: Int) -> TextEdit? {
+        let nsText = text as NSString
+        guard location >= Token.doubleMarkerLength,
+              location <= nsText.length,
+              nsText.character(at: location - Token.doubleMarkerLength) == CodeUnit.openBracket,
+              nsText.character(at: location - Token.singleMarkerLength) == CodeUnit.closeBracket
+        else { return nil }
+        let units = Array(text.utf16)
+        let lines = parse(units: units, includeInline: false)
+        let line = lines[lineIndex(in: lines, forUTF16Location: location)]
+        guard case .paragraph = line.kind else { return nil }
+        let indentEnd = skipIndentation(units, from: line.range.location, limit: NSMaxRange(line.range))
+        guard location == indentEnd + Token.doubleMarkerLength,
+              location <= NSMaxRange(line.range)
+        else { return nil }
+        return TextEdit(
+            range: NSRange(location: indentEnd, length: Token.doubleMarkerLength),
+            replacement: Token.uncheckedPrefix,
+            selection: NSRange(location: indentEnd + Token.taskMarkerLength, length: 0)
+        )
+    }
+
     /// Continues a task, bullet, or ordered list on Return, or clears an empty list prefix cleanly.
     static func continueListOnReturn(in text: String, selection: NSRange) -> TextEdit? {
         guard selection.length == 0 else { return nil }

@@ -35,7 +35,7 @@ struct ScratchpadView: View {
                 if model.isEmpty, model.isEditable {
                     Text(ScratchpadTokens.Copy.placeholder)
                         .font(ScratchpadTokens.Typography.placeholder)
-                        .foregroundStyle(.tertiary)
+                        .foregroundStyle(ScratchpadTokens.Palette.placeholderInk)
                         .padding(.leading, ScratchpadTokens.Layout.placeholderLeadingOffset)
                         .padding(.top, ScratchpadTokens.Layout.placeholderTopOffset)
                         .allowsHitTesting(false)

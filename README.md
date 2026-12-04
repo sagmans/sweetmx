@@ -206,12 +206,12 @@ disk use of the running app. See [docs/PERFORMANCE.md](docs/PERFORMANCE.md).
   italic (`Cmd+I`), inline code (`Cmd+E`), strikethrough (`Cmd+Shift+X`),
   fenced code blocks, blockquotes, lists (`Tab`/`Shift+Tab`), clickable
   `http(s)` links, active-line syntax reveal, clickable `- [ ]` / `- [x]`
-  checkboxes (`Cmd+Return` or click) with native Undo (`Cmd+Z`), and
-  indentation-safe **Clear Done**. Persisted privately as plain UTF-8 Markdown
-  in `~/Library/Application Support/SweetMX/scratchpad.md` (`0600`, `512 KiB`
-  cap, fail-closed on unsafe or corrupt files). Pasting text from Clipboard
-  History while the scratchpad is focused inserts directly without sending
-  synthetic paste events to background apps.
+  checkboxes (type `[]` + Space or `- [ ]`, `Cmd+Return`, or click) with native
+  Undo (`Cmd+Z`), and indentation-safe **Clear Done**. Persisted privately as
+  plain UTF-8 Markdown in `~/Library/Application Support/SweetMX/scratchpad.md`
+  (`0600`, `512 KiB` cap, fail-closed on unsafe or corrupt files). Pasting text
+  from Clipboard History while the scratchpad is focused inserts directly
+  without sending synthetic paste events to background apps.
 - **Menu bar**: Open App Search, Clipboard History, or Quick Scratchpad, retry
   global shortcuts, or quit SweetMX
 - **Clipboard history** keeps plain text and PNG or TIFF images. SweetMX

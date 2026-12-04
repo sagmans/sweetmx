@@ -114,13 +114,14 @@ extension DesignTokens.Palette {
     static func dynamicNSColor(
         light: (CGFloat, CGFloat, CGFloat),
         dark: (CGFloat, CGFloat, CGFloat),
-        alpha: CGFloat = fixedAlpha
+        alpha: CGFloat = fixedAlpha,
+        darkAlpha: CGFloat? = nil
     ) -> NSColor {
         NSColor(name: nil) { appearance in
             let isDark = appearance.bestMatch(from: [.darkAqua, .aqua, .accessibilityHighContrastDarkAqua, .accessibilityHighContrastAqua])
                 .map { $0 == .darkAqua || $0 == .accessibilityHighContrastDarkAqua } ?? false
             let value = isDark ? dark : light
-            return NSColor(srgbRed: value.0, green: value.1, blue: value.2, alpha: alpha)
+            return NSColor(srgbRed: value.0, green: value.1, blue: value.2, alpha: isDark ? (darkAlpha ?? alpha) : alpha)
         }
     }
 
