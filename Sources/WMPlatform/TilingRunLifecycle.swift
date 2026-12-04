@@ -21,15 +21,12 @@ extension TilingRun {
         }
         attach(application)
         guard phase.isActive else { return }
-        if activated,
-           let pendingPID = pendingActivationPID,
-           pendingPID != application.processID,
-           !focusTracker.isProcessSuppressed(application.processID)
-        {
-            clearPendingActivation()
-        }
         observe(application.processID)
-        reconcile([application.processID], trigger: activated ? .explicit(application.processID) : .passive)
+        if activated {
+            handleApplicationActivated(application.processID)
+        } else {
+            reconcile([application.processID])
+        }
     }
 
     func attach(_ application: WindowEngine.Application) {
@@ -81,9 +78,7 @@ extension TilingRun {
         watched.exit.cancel()
         pendingReconcile.removeValue(forKey: processID)
         pendingSettle.remove(processID)
-        if pendingActivationPID == processID {
-            clearPendingActivation()
-        }
+        clearPendingActivation(for: processID)
         focusTracker.forget(processID: processID)
         let inputs = windows(of: processID).compactMap(drop)
         if phase.isActive {
@@ -186,15 +181,7 @@ extension TilingRun {
         guard phase.isActive, let until = applications[processID]?.silentUntil, until <= now else { return }
         applications[processID]?.silentUntil = nil
         observe(processID)
-        if pendingActivationPID == processID {
-            if pendingActivationDeadline > now {
-                let allowFallback = pendingActivationAttempt >= Timing.activationRetryLimit
-                probePendingActivation(for: processID, reconcileFirst: true, allowFallback: allowFallback)
-            } else {
-                clearPendingActivation()
-                reconcile([processID])
-            }
-        } else {
+        if !probePendingActivation(for: processID, reconcileFirst: true, now: now) {
             reconcile([processID])
         }
         guard isAnswering(processID) else { return }

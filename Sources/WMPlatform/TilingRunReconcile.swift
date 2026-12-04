@@ -231,10 +231,15 @@ extension TilingRun {
     /// by per-app rule, or no longer a window to tile.
     func reconcile(
         _ processes: [pid_t],
-        trigger: FocusTracker.Trigger = .passive,
-        isRetry: Bool = false,
-        allowFallback: Bool = false
+        trigger: FocusTracker.Trigger = .passive
     ) {
+        reconcileWindows(processes)
+        followSystemFocus(trigger: trigger)
+    }
+
+    /// Reconciles the window inventory of `processes` and steps layout changes without running
+    /// system-focus resolution, so activation retries can update tracked windows before probing.
+    func reconcileWindows(_ processes: [pid_t]) {
         guard phase.isActive else { return }
         var batch = ReconcileBatch()
         for processID in processes {
@@ -272,7 +277,6 @@ extension TilingRun {
             }
         }
         step(batch.inputs, raise: false)
-        followSystemFocus(trigger: trigger, isRetry: isRetry, allowFallback: allowFallback)
     }
 
     private func reconcileProcess(_ processID: pid_t, into batch: inout ReconcileBatch) {

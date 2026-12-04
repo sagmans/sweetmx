@@ -98,6 +98,10 @@ struct FocusTracker {
             suppress(observed, until: deadline)
         }
         suppressedWindows.removeValue(forKey: target.window)
+        // Clear any same-process suppression added from `outgoing` so fast same-app window cycles
+        // (e.g. double-tapping Cmd+`) to a third workspace are not blocked; `outgoing.window`
+        // remains suppressed in `suppressedWindows` and `pendingRaise` guards same-app bounces.
+        suppressedProcesses.removeValue(forKey: target.processID)
         pendingRaise = PendingRaise(
             ref: target,
             arrivalDeadline: awaitingArrival ? deadline : nil,
@@ -110,6 +114,8 @@ struct FocusTracker {
 
     /// True while `processID` sits inside an outgoing suppression window so late activation
     /// notifications from superseded workspace switches do not arm follow-up retries.
+    /// Kept out-of-line so dictionary lookup code is not duplicated across activation callers.
+    @inline(never)
     func isProcessSuppressed(_ processID: pid_t, now: DispatchTime = .now()) -> Bool {
         suppressedProcesses[processID].map { $0 > now } ?? false
     }

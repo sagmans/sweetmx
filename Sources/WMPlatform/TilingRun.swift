@@ -368,7 +368,7 @@ final class TilingRun: @unchecked Sendable {
                 }
             case let .raiseAndFocus(window):
                 if raise {
-                    raiseAndTrack(window, outgoing: windowRef(for: outgoingFocus))
+                    raiseAndTrack(window, outgoing: outgoingFocus)
                 }
             }
         }
@@ -455,13 +455,13 @@ final class TilingRun: @unchecked Sendable {
     @discardableResult
     func raiseAndTrack(
         _ target: WindowID,
-        outgoing: FocusTracker.WindowRef?,
+        outgoing: WindowID?,
         awaitingArrival: Bool = true
     ) -> Bool {
         guard focus(target), let targetRef = windowRef(for: target) else { return false }
         focusTracker.noteRaised(
             target: targetRef,
-            outgoing: outgoing,
+            outgoing: windowRef(for: outgoing),
             awaitingArrival: awaitingArrival
         )
         return true
