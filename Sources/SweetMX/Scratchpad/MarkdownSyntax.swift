@@ -18,6 +18,20 @@ nonisolated enum MarkdownSyntax {
         let bodyRange: NSRange
     }
 
+    /// Whether a fenced code delimiter line opens or closes its enclosing block.
+    enum CodeFenceRole: Equatable, Sendable {
+        case opening
+        case closing
+    }
+
+    /// Role and UTF-16 ranges for a fenced code delimiter line (` ```swift ` or closing ` ``` `).
+    struct CodeFenceLine: Equatable, Sendable {
+        let role: CodeFenceRole
+        let markerRange: NSRange
+        let languageRange: NSRange
+        let backtickCount: Int
+    }
+
     /// Classification of a single document line, carrying UTF-16 ranges for its syntax markers.
     enum LineKind: Sendable {
         case paragraph
@@ -26,7 +40,7 @@ nonisolated enum MarkdownSyntax {
         case bullet(indentRange: NSRange, markerRange: NSRange)
         case ordered(indentRange: NSRange, markerRange: NSRange, number: Int)
         case blockquote(markerRange: NSRange)
-        case codeFence
+        case codeFence(CodeFenceLine)
         case codeBlockLine
     }
 
@@ -176,18 +190,18 @@ nonisolated enum MarkdownSyntax {
 
         for raw in rawLines {
             if let openLength = activeFenceLength {
-                if isClosingFence(units, range: raw.range, minBackticks: openLength) {
+                if let closing = parseClosingFence(units, range: raw.range, minBackticks: openLength) {
                     activeFenceLength = nil
-                    result.append(LineInfo(range: raw.range, fullRange: raw.fullRange, kind: .codeFence, inlineSpans: []))
+                    result.append(LineInfo(range: raw.range, fullRange: raw.fullRange, kind: .codeFence(closing), inlineSpans: []))
                 } else {
                     result.append(LineInfo(range: raw.range, fullRange: raw.fullRange, kind: .codeBlockLine, inlineSpans: []))
                 }
                 continue
             }
 
-            if let fenceLength = openingFenceLength(units, range: raw.range) {
-                activeFenceLength = fenceLength
-                result.append(LineInfo(range: raw.range, fullRange: raw.fullRange, kind: .codeFence, inlineSpans: []))
+            if let opening = parseOpeningFence(units, range: raw.range) {
+                activeFenceLength = opening.backtickCount
+                result.append(LineInfo(range: raw.range, fullRange: raw.fullRange, kind: .codeFence(opening), inlineSpans: []))
                 continue
             }
 
@@ -283,7 +297,7 @@ nonisolated enum MarkdownSyntax {
         return (count: cursor - firstNonSpace, afterBackticks: cursor)
     }
 
-    private static func openingFenceLength(_ units: [UInt16], range: NSRange) -> Int? {
+    private static func parseOpeningFence(_ units: [UInt16], range: NSRange) -> CodeFenceLine? {
         let run = leadingBacktickRun(units, range: range)
         guard run.count >= Token.minFenceBackticks else { return nil }
         // Per CommonMark, a backtick fence's info string cannot contain backticks (keeps ```code``` inline).
@@ -295,19 +309,34 @@ nonisolated enum MarkdownSyntax {
             }
             cursor += 1
         }
-        return run.count
+        let infoStart = skipIndentation(units, from: run.afterBackticks, limit: end)
+        var infoEnd = end
+        while infoEnd > infoStart, isHorizontalSpace(units[infoEnd - 1]) {
+            infoEnd -= 1
+        }
+        return CodeFenceLine(
+            role: .opening,
+            markerRange: NSRange(location: range.location, length: infoStart - range.location),
+            languageRange: NSRange(location: infoStart, length: max(0, infoEnd - infoStart)),
+            backtickCount: run.count
+        )
     }
 
-    private static func isClosingFence(_ units: [UInt16], range: NSRange, minBackticks: Int) -> Bool {
+    private static func parseClosingFence(_ units: [UInt16], range: NSRange, minBackticks: Int) -> CodeFenceLine? {
         let run = leadingBacktickRun(units, range: range)
-        guard run.count >= minBackticks else { return false }
+        guard run.count >= minBackticks else { return nil }
         let end = NSMaxRange(range)
         var cursor = run.afterBackticks
         while cursor < end {
-            guard isHorizontalSpace(units[cursor]) else { return false }
+            guard isHorizontalSpace(units[cursor]) else { return nil }
             cursor += 1
         }
-        return true
+        return CodeFenceLine(
+            role: .closing,
+            markerRange: range,
+            languageRange: NSRange(location: end, length: 0),
+            backtickCount: run.count
+        )
     }
 
     private static func classifyLine(_ units: [UInt16], range: NSRange) -> LineKind {

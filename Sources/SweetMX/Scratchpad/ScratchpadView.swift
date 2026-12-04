@@ -13,6 +13,7 @@ struct ScratchpadView: View {
     let onAttachTextView: (ScratchpadTextView) -> Void
 
     @Environment(\.colorSchemeContrast) private var colorContrast
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     private var hairlineOpacity: Double {
         DesignTokens.contrast(
@@ -22,7 +23,16 @@ struct ScratchpadView: View {
         )
     }
 
+    private var surfaceScrimOpacity: Double {
+        DesignTokens.contrast(
+            ScratchpadTokens.Palette.surfaceScrimOpacity,
+            increased: ScratchpadTokens.Palette.increasedSurfaceScrimOpacity,
+            contrast: colorContrast
+        )
+    }
+
     var body: some View {
+        let shape = RoundedRectangle(cornerRadius: ScratchpadTokens.Layout.cornerRadius)
         VStack(spacing: 0) {
             ScratchpadHeaderBar(taskSummary: model.taskSummary, onDismiss: model.onDismiss)
                 .scratchpadDogfoodFrame(.header)
@@ -52,19 +62,16 @@ struct ScratchpadView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .scratchpadDogfoodRootCoordinateSpace()
-        .launcherGlass(
-            .regular.tint(DesignTokens.Palette.surfaceTint.opacity(DesignTokens.Palette.surfaceTintOpacity)),
-            in: .rect(cornerRadius: ScratchpadTokens.Layout.cornerRadius)
-        )
+        .scratchpadSurface(in: shape, reduceTransparency: reduceTransparency, scrimOpacity: surfaceScrimOpacity)
         .overlay {
-            RoundedRectangle(cornerRadius: ScratchpadTokens.Layout.cornerRadius)
+            shape
                 .strokeBorder(
                     ScratchpadTokens.Palette.accentTint.opacity(hairlineOpacity),
                     lineWidth: DesignTokens.Metrics.hairline
                 )
                 .allowsHitTesting(false)
         }
-        .clipShape(RoundedRectangle(cornerRadius: ScratchpadTokens.Layout.cornerRadius))
+        .clipShape(shape)
         .panelPresentation(isPresented: model.isPresented)
     }
 }
@@ -163,7 +170,7 @@ private struct ScratchpadBannerBar: View {
         }
         .padding(.horizontal, ScratchpadTokens.Layout.bannerHorizontalPadding)
         .padding(.vertical, ScratchpadTokens.Layout.bannerVerticalPadding)
-        .background(tint.opacity(ScratchpadTokens.Palette.bannerFillOpacity))
+        .background(tint.opacity(ScratchpadTokens.Palette.bannerFillOpacity), in: Rectangle())
     }
 }
 
@@ -194,13 +201,15 @@ private struct ScratchpadFooterBar: View {
                 Button(ScratchpadTokens.Copy.clearDone, action: onClearDone)
                     .buttonStyle(.plain)
                     .font(ScratchpadTokens.Typography.clearDone)
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
                     .foregroundStyle(ScratchpadTokens.Palette.accentInk)
                     .accessibilityIdentifier(ScratchpadTokens.Identifier.clearDone)
                     .scratchpadDogfoodFrame(.footerClearDone)
             }
         }
         .font(DesignTokens.Typography.footer)
-        .padding(.horizontal, ScratchpadTokens.Layout.horizontalPadding)
+        .padding(.horizontal, ScratchpadTokens.Layout.footerHorizontalPadding)
         .frame(height: ScratchpadTokens.Layout.footerHeight)
     }
 }
@@ -243,6 +252,24 @@ enum ScratchpadDogfoodFrameKey {
 }
 
 private extension View {
+    /// Applies Liquid Glass with a calm readability scrim, or a solid surface under Reduce Transparency.
+    @ViewBuilder
+    func scratchpadSurface(
+        in shape: RoundedRectangle,
+        reduceTransparency: Bool,
+        scrimOpacity: Double
+    ) -> some View {
+        if reduceTransparency {
+            background(DesignTokens.Palette.surfaceTint)
+        } else {
+            background(DesignTokens.Palette.surfaceTint.opacity(scrimOpacity))
+                .launcherGlass(
+                    .regular.tint(DesignTokens.Palette.surfaceTint.opacity(DesignTokens.Palette.surfaceTintOpacity)),
+                    in: shape
+                )
+        }
+    }
+
     @inline(__always)
     func scratchpadDogfoodRootCoordinateSpace() -> some View {
         #if DEBUG

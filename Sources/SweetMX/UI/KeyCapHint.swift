@@ -28,6 +28,8 @@ struct KeyCapHint: View {
             ForEach(keys, id: \.self) { key in
                 keyCap(key)
                     .font(DesignTokens.Typography.keyCap)
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
                     .padding(.horizontal, DesignTokens.Metrics.keyCapHorizontalPadding)
                     .padding(.vertical, DesignTokens.Metrics.keyCapVerticalPadding)
                     .frame(minWidth: DesignTokens.Metrics.keyCapMinWidth)
@@ -39,6 +41,8 @@ struct KeyCapHint: View {
                     }
             }
             Text(action)
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
         }
         .foregroundStyle(.secondary)
         .accessibilityElement(children: .combine)

@@ -27,8 +27,9 @@ enum ScratchpadTokens {
         static let headerHeight: CGFloat = 38
         static let footerHeight: CGFloat = 32
         static let horizontalPadding: CGFloat = 16
+        static let footerHorizontalPadding: CGFloat = 14
         static let headerSpacing: CGFloat = 8
-        static let footerHintSpacing: CGFloat = 12
+        static let footerHintSpacing: CGFloat = 8
         static let badgeHorizontalPadding: CGFloat = 7
         static let badgeVerticalPadding: CGFloat = 2
         static let closeButtonSize: CGFloat = 22
@@ -36,8 +37,12 @@ enum ScratchpadTokens {
         static let bannerVerticalPadding: CGFloat = 8
         static let bannerSpacing: CGFloat = 8
         static let editorInset = CGSize(width: 14, height: 12)
-        static let placeholderLeadingOffset: CGFloat = 20
-        static let placeholderTopOffset: CGFloat = 12
+        /// Matches `editorInset.width + Editor.lineFragmentPadding` so the empty placeholder sits
+        /// flush on the live TextKit caret column.
+        static let placeholderLeadingOffset: CGFloat = editorInset.width + Editor.lineFragmentPadding
+        /// Matches `editorInset.height + Editor.placeholderBaselineShift` so the empty placeholder's
+        /// optical baseline matches TextKit's first line under `Editor.minimumLineHeight`.
+        static let placeholderTopOffset: CGFloat = editorInset.height + Editor.placeholderBaselineShift
     }
 
     /// Timing constants for frame persistence debouncing.
@@ -54,14 +59,23 @@ enum ScratchpadTokens {
         static let accentInk = DesignTokens.Palette.appInk
         static let badgeFillOpacity: Double = 0.14
         static let bannerFillOpacity: Double = 0.14
+        /// Subtle translucent readability wash layered above Liquid Glass so floating inactive
+        /// scratchpad text clears WCAG AA contrast even over bright, high-contrast wallpapers.
+        static let surfaceScrimOpacity: Double = 0.52
+        /// Stronger readability wash when macOS Increase Contrast is enabled.
+        static let increasedSurfaceScrimOpacity: Double = 0.78
 
         private static let opaque: CGFloat = 1
-        private static let inlineCodeFillLightAlpha: CGFloat = 0.18
-        private static let inlineCodeFillDarkAlpha: CGFloat = 0.24
-        private static let codeBlockFillLightAlpha: CGFloat = 0.82
-        private static let codeBlockFillDarkAlpha: CGFloat = 0.84
+        private static let inlineCodeFillLightAlpha: CGFloat = 0.14
+        private static let inlineCodeFillDarkAlpha: CGFloat = 0.22
+        private static let inlineCodeBorderLightAlpha: CGFloat = 0.24
+        private static let inlineCodeBorderDarkAlpha: CGFloat = 0.28
+        private static let codeBlockFillLightAlpha: CGFloat = 0.84
+        private static let codeBlockFillDarkAlpha: CGFloat = 0.86
         private static let codeBlockBorderLightAlpha: CGFloat = 0.38
         private static let codeBlockBorderDarkAlpha: CGFloat = 0.36
+        private static let codeBadgeFillLightAlpha: CGFloat = 0.10
+        private static let codeBadgeFillDarkAlpha: CGFloat = 0.16
         private static let blockquoteBarAlpha: CGFloat = 0.82
         private static let checkboxStrokeAlpha: CGFloat = 0.80
 
@@ -81,6 +95,16 @@ enum ScratchpadTokens {
         static let inlineCodeBackground: DesignTokens.DynamicRGBA = (
             (0.44, 0.28, 0.70, inlineCodeFillLightAlpha),
             (0.62, 0.50, 0.92, inlineCodeFillDarkAlpha)
+        )
+        /// Soft hairline outline framing rounded inline code pills without harsh boxes.
+        static let inlineCodeBorder: DesignTokens.DynamicRGBA = (
+            (0.42, 0.28, 0.68, inlineCodeBorderLightAlpha),
+            (0.70, 0.60, 0.96, inlineCodeBorderDarkAlpha)
+        )
+        /// Subtle badge backing for the top-right language label on inactive fenced code cards.
+        static let codeLanguageBadgeFill: DesignTokens.DynamicRGBA = (
+            (0.42, 0.28, 0.68, codeBadgeFillLightAlpha),
+            (0.74, 0.66, 0.96, codeBadgeFillDarkAlpha)
         )
         /// Frosted lavender (light) and deep eggplant-slate (dark) fenced code card fill.
         static let codeBlockBackground: DesignTokens.DynamicRGBA = (
@@ -133,45 +157,73 @@ enum ScratchpadTokens {
 
     /// AppKit font metrics, paragraph geometry, and vector checkbox sizing for `ScratchpadStyler`.
     enum Editor {
+        /// Pinned explicitly on `NSTextContainer` so placeholder and blockquote alignment never drift.
+        static let lineFragmentPadding: CGFloat = 5
+        /// Vertical shift aligning the SwiftUI placeholder with TextKit's `minimumLineHeight` baseline.
+        static let placeholderBaselineShift: CGFloat = 3
         static let bodyFontSize: CGFloat = 13.5
         static let heading1FontSize: CGFloat = 19
         static let heading2FontSize: CGFloat = 16.5
         static let heading3FontSize: CGFloat = 14.5
+        static let heading1LineHeight: CGFloat = 25
+        static let heading2LineHeight: CGFloat = 22
+        static let heading3LineHeight: CGFloat = 20
+        static let headingLineSpacing: CGFloat = 3
         static let codeFontSize: CGFloat = 12.5
+        static let codeLanguageTagFontSize: CGFloat = 10
         /// Fixed-pitch font size for hidden `- [ ] ` / `- [x] ` marker slots so checked and unchecked
-        /// checkboxes occupy the exact same width with zero horizontal jitter.
-        static let taskMarkerFontSize: CGFloat = 7.0
-        /// Near-zero font size used to visually collapse inactive Markdown delimiters without mutating text.
-        static let hiddenSyntaxFontSize: CGFloat = 0.1
+        /// checkboxes keep zero horizontal toggle jitter and a tight optical gap to body text.
+        static let taskMarkerFontSize: CGFloat = 5.8
+        /// Fixed-pitch font applied to list leading spaces so nested items step cleanly by ~13.8 pt
+        /// per 2-space level and wrapped lines match line 1 with zero drift.
+        static let indentSpaceFontSize: CGFloat = 11.5
+        /// Sub-millipoint font size used to visually collapse inactive Markdown delimiters so even
+        /// 100-character link URLs add < 0.1 pt horizontal phantom space without mutating text.
+        static let hiddenSyntaxFontSize: CGFloat = 0.001
+        /// Maximum line height applied to collapsed inactive code fence lines so no ghost rows remain.
+        static let collapsedFenceMaxLineHeight: CGFloat = 0.5
         static let lineSpacing: CGFloat = 4
         static let paragraphSpacing: CGFloat = 4
         static let minimumLineHeight: CGFloat = 19
-        static let codeLineSpacingScale: CGFloat = 0.75
+        static let codeMinimumLineHeight: CGFloat = 18
+        static let codeLineSpacing: CGFloat = 3
         static let codeParagraphSpacing: CGFloat = 1
-        static let heading1SpacingBefore: CGFloat = 6
-        static let heading2SpacingBefore: CGFloat = 4
-        static let heading3SpacingBefore: CGFloat = 2
-        static let taskHangingIndent: CGFloat = 26
-        static let bulletHangingIndent: CGFloat = 16
-        static let orderedHangingIndent: CGFloat = 22
-        static let indentPerSpace: CGFloat = 6.5
+        static let codeBlockFirstLineSpacingBefore: CGFloat = 6
+        static let codeBlockAdjacentSpacingBefore: CGFloat = 12
+        static let codeBlockLastLineSpacingAfter: CGFloat = 7
+        static let codeBlockTrailingBlockSpacingBefore: CGFloat = 6
+        static let heading1SpacingBefore: CGFloat = 10
+        static let heading2SpacingBefore: CGFloat = 8
+        static let heading3SpacingBefore: CGFloat = 5
         /// Caps visual hanging-indent caching and wrapping so deeply indented pasted text stays readable.
         static let maxHangingIndentSpaces = 16
-        static let blockquoteIndent: CGFloat = 14
-        static let blockquoteBarWidth: CGFloat = 2.5
-        static let blockquoteBarLeadingOffset: CGFloat = 3
+        /// Caps cached ordered-list digit buckets (`1.` through 6-digit numbers) for bounded memory.
+        static let maxOrderedDigitBucket = 6
+        static let blockquoteIndent: CGFloat = 13
+        static let blockquoteBarWidth: CGFloat = 3
+        static let blockquoteBarLeadingOffset: CGFloat = 1.5
         static let blockquoteBarVerticalInset: CGFloat = 1.5
         static let codeBlockCornerRadius: CGFloat = 8
         static let codeBlockHorizontalInset: CGFloat = 4
-        static let codeBlockVerticalInset: CGFloat = 4
-        /// Inner leading and trailing text indent inside fenced code cards so glyphs never crowd the border.
-        static let codeBlockTextIndent: CGFloat = 6
+        static let codeBlockInnerVerticalPadding: CGFloat = 8
+        /// Inner leading and trailing text indent inside fenced code cards so glyphs never crowd borders.
+        static let codeBlockTextIndent: CGFloat = 8
+        static let codeLanguageBadgePaddingX: CGFloat = 6
+        static let codeLanguageBadgePaddingY: CGFloat = 2
+        static let codeLanguageBadgeInsetX: CGFloat = 8
+        static let codeLanguageBadgeInsetY: CGFloat = 5
+        static let codeLanguageBadgeMinClearance: CGFloat = 10
+        static let codeLanguageBadgeCornerRadius: CGFloat = 4
+        static let inlineCodePillPaddingX: CGFloat = 1.8
+        static let inlineCodePillPaddingY: CGFloat = 1.5
+        static let inlineCodePillCornerRadius: CGFloat = 4
+        static let inlineCodePillBorderWidth: CGFloat = 0.5
         static let checkboxSide: CGFloat = 14.5
         static let checkboxCornerRadius: CGFloat = 4
         static let checkboxLineWidth: CGFloat = 1.35
         static let checkboxHitPadding: CGFloat = 5
-        static let checkboxOffsetX: CGFloat = 1
-        static let checkboxOpticalShiftY: CGFloat = 0.5
+        static let checkboxOffsetX: CGFloat = 0.5
+        static let retinaSnapScale: CGFloat = 2
         static let halfFactor: CGFloat = 0.5
         static let pairFactor: CGFloat = 2
         static let checkmarkStrokeWidth: CGFloat = 1.8

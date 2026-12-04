@@ -530,7 +530,13 @@ struct ScratchpadEditorView: NSViewRepresentable {
             .underlineStyle: NSUnderlineStyle.single.rawValue,
             .cursor: NSCursor.pointingHand,
         ]
+        // Preserve per-character foreground colors (including `.clear` on vector checkbox prefixes and
+        // collapsed Markdown delimiters) so text selections never reveal raw `- [ ]` glyphs.
+        textView.selectedTextAttributes = [
+            .backgroundColor: NSColor.selectedTextBackgroundColor,
+        ]
         textView.textContainerInset = ScratchpadTokens.Layout.editorInset
+        textView.textContainer?.lineFragmentPadding = ScratchpadTokens.Editor.lineFragmentPadding
         textView.setAccessibilityIdentifier(ScratchpadTokens.Identifier.editor)
         textView.setAccessibilityLabel(ScratchpadTokens.Copy.editorLabel)
     }
