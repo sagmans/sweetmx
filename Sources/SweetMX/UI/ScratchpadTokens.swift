@@ -189,9 +189,9 @@ enum ScratchpadTokens {
         static let codeLineSpacing: CGFloat = 3
         static let codeParagraphSpacing: CGFloat = 1
         static let codeBlockFirstLineSpacingBefore: CGFloat = 6
-        static let codeBlockAdjacentSpacingBefore: CGFloat = 12
-        static let codeBlockLastLineSpacingAfter: CGFloat = 7
-        static let codeBlockTrailingBlockSpacingBefore: CGFloat = 6
+        /// Bottom paragraph spacing on the final visible line of a fenced code block, covering both
+        /// `codeBlockInnerVerticalPadding` and outer clearance before the following block.
+        static let codeBlockLastLineSpacingAfter: CGFloat = 13
         static let heading1SpacingBefore: CGFloat = 10
         static let heading2SpacingBefore: CGFloat = 8
         static let heading3SpacingBefore: CGFloat = 5
@@ -283,7 +283,19 @@ enum ScratchpadTokens {
     /// Accessibility identifiers for Quick Scratchpad automation and tests.
     enum Identifier {
         static let window = "SweetMXScratchpadWindow"
+        static let header = "SweetMXScratchpadHeader"
+        static let headerTitle = "SweetMXScratchpadHeaderTitle"
+        static let headerBadge = "SweetMXScratchpadHeaderBadge"
+        static let headerClose = "SweetMXScratchpadHeaderClose"
+        static let banner = "SweetMXScratchpadBanner"
+        static let bannerRetry = "SweetMXScratchpadBannerRetry"
+        static let bannerStartFresh = "SweetMXScratchpadBannerStartFresh"
         static let editor = "SweetMXScratchpadEditor"
+        static let placeholder = "SweetMXScratchpadPlaceholder"
+        static let footer = "SweetMXScratchpadFooter"
+        static let footerTaskHint = "SweetMXScratchpadFooterTaskHint"
+        static let footerBoldHint = "SweetMXScratchpadFooterBoldHint"
+        static let footerCloseHint = "SweetMXScratchpadFooterCloseHint"
         static let clearDone = "SweetMXScratchpadClearDone"
     }
 }

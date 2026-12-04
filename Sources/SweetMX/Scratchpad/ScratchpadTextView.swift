@@ -72,7 +72,7 @@ final class ScratchpadTextView: ClipboardSourceTextView {
         isUpdatingMarkedText || isUnmarkingText || hasMarkedText()
     }
 
-    /// Exports only plain UTF-8 Markdown on copy, cut, and drag so hidden `0.1pt` syntax markers
+    /// Exports only plain UTF-8 Markdown on copy, cut, and drag so hidden `0.001pt` syntax markers
     /// and clear task prefixes never leak as broken RTF into rich-text apps.
     override var writablePasteboardTypes: [NSPasteboard.PasteboardType] {
         [.string]

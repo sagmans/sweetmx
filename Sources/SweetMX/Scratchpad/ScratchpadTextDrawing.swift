@@ -1,22 +1,57 @@
-// Viewport-scoped TextKit 1 geometry queries and Retina vector drawing for `ScratchpadStyler`.
+// Viewport-scoped TextKit 1 geometry caching and Retina vector drawing for `ScratchpadStyler`.
 //
-// Keeps offscreen paragraphs untouched while drawing distinct fenced code cards with non-overlapping
-// top-right language badges, continuous multi-line blockquote accent bars, rounded padded inline
-// code pills, and optically baseline-centered Retina task checkboxes.
+// Owns all viewport-local layout caches privately inside `ScratchpadViewportRenderer`, consuming
+// immutable `ScratchpadViewportDocument` snapshots. Draws distinct fenced code cards with pre-laid-out
+// non-overlapping language badges, continuous multi-line blockquote accent bars, rounded padded
+// inline code pills, and optically baseline-centered Retina task checkboxes in O(log B + K_visible).
 
 import AppKit
 
-extension ScratchpadStyler {
+/// Private viewport geometry cache and Retina drawing collaborator owned by `ScratchpadStyler`.
+final class ScratchpadViewportRenderer {
+    /// Pre-measured top-right language badge rendered inside an inactive fenced code card.
+    private struct CodeLanguageBadge {
+        let label: NSString
+        let rect: NSRect
+        let textOrigin: NSPoint
+    }
+
+    /// Cached visible code card rect and optional precomputed top-right language badge.
+    private struct CodeBlockCard {
+        let rect: NSRect
+        let badge: CodeLanguageBadge?
+    }
+
+    private var document = ScratchpadViewportDocument.empty
+    private var checkboxTargets: [ScratchpadStyler.CheckboxTarget] = []
+    private var codeBlockCards: [CodeBlockCard] = []
+    private var blockquoteBarRects: [NSRect] = []
+    private var inlineCodePillRects: [NSRect] = []
+    private var geometryDirty = true
+    private var lastLayoutWidth: CGFloat = 0
+    private var lastViewportRect: NSRect = .null
+
+    /// Replaces the current document snapshot and invalidates cached viewport geometry.
+    func updateDocument(_ snapshot: ScratchpadViewportDocument) {
+        document = snapshot
+        geometryDirty = true
+    }
+
+    /// Marks cached viewport drawing geometry dirty after container-width changes.
+    func invalidateGeometry() {
+        geometryDirty = true
+    }
+
     /// Returns the checkbox target whose hit rect contains `point`, rebuilding visible geometry only if dirty.
-    func checkboxTarget(in textView: ScratchpadTextView, at point: NSPoint) -> CheckboxTarget? {
-        guard lastTaskSummary.total > 0 else { return nil }
+    func checkboxTarget(in textView: ScratchpadTextView, at point: NSPoint) -> ScratchpadStyler.CheckboxTarget? {
+        guard document.hasTasks else { return nil }
         ensureGeometry(in: textView)
         return checkboxTargets.first { $0.hitRect.contains(point) }
     }
 
     /// Draws cached visible code block cards, language badges, inline code pills, and blockquote bars.
     func drawBackground(in textView: ScratchpadTextView, dirtyRect: NSRect) {
-        guard hasCodeBlocks || hasBlockquotes || hasInlineCode else { return }
+        guard !document.codeBlocks.isEmpty || document.hasBlockquotes || document.hasInlineCode else { return }
         ensureGeometry(in: textView)
         let styles = ScratchpadStylePalette.shared
 
@@ -27,7 +62,7 @@ extension ScratchpadStyler {
 
     /// Draws cached visible vector checkboxes intersecting `dirtyRect` with zero work on cursor blinks.
     func drawOverlay(in textView: ScratchpadTextView, dirtyRect: NSRect) {
-        guard lastTaskSummary.total > 0 else { return }
+        guard document.hasTasks else { return }
         ensureGeometry(in: textView)
         guard !checkboxTargets.isEmpty else { return }
 
@@ -48,9 +83,32 @@ extension ScratchpadStyler {
         }
     }
 
+    #if DEBUG
+        /// Read-only snapshot of cached styling geometry exposed strictly to isolated debug dogfood runs.
+        struct DebugGeometrySnapshot {
+            let parsedLines: [MarkdownSyntax.LineInfo]
+            let checkboxTargets: [ScratchpadStyler.CheckboxTarget]
+            let codeBlockRects: [NSRect]
+            let blockquoteBarRects: [NSRect]
+            let activeLines: ClosedRange<Int>?
+        }
+
+        /// Rebuilds visible geometry if dirty and returns the live rects used by `drawBackground` / `drawOverlay`.
+        func debugGeometrySnapshot(in textView: ScratchpadTextView) -> DebugGeometrySnapshot {
+            ensureGeometry(in: textView)
+            return DebugGeometrySnapshot(
+                parsedLines: document.parsedLines,
+                checkboxTargets: checkboxTargets,
+                codeBlockRects: codeBlockCards.map(\.rect),
+                blockquoteBarRects: blockquoteBarRects,
+                activeLines: document.activeLines
+            )
+        }
+    #endif
+
     // MARK: - Viewport Geometry Rebuild
 
-    func ensureGeometry(in textView: ScratchpadTextView) {
+    private func ensureGeometry(in textView: ScratchpadTextView) {
         let viewport = textView.visibleRect
         guard geometryDirty || textView.bounds.width != lastLayoutWidth || viewport != lastViewportRect else {
             return
@@ -74,7 +132,8 @@ extension ScratchpadStyler {
 
     /// Resolves the line slice intersecting `viewport`, returning `nil` when empty or overscrolled.
     private func visibleLineRange(in textView: ScratchpadTextView, viewport: NSRect) -> ClosedRange<Int>? {
-        guard !parsedLines.isEmpty,
+        let lines = document.parsedLines
+        guard !lines.isEmpty,
               !viewport.isEmpty,
               let layoutManager = textView.layoutManager,
               let textContainer = textView.textContainer
@@ -84,12 +143,12 @@ extension ScratchpadStyler {
         let glyphRange = layoutManager.glyphRange(forBoundingRect: containerRect, in: textContainer)
         guard glyphRange.length > 0 else { return nil }
         let charRange = layoutManager.characterRange(forGlyphRange: glyphRange, actualGlyphRange: nil)
-        let range = MarkdownSyntax.lineRange(in: parsedLines, forUTF16Selection: charRange)
+        let range = MarkdownSyntax.lineRange(in: lines, forUTF16Selection: charRange)
         let textLength = (textView.string as NSString).length
-        let lastIndex = parsedLines.count - 1
+        let lastIndex = lines.count - 1
         if NSMaxRange(charRange) == textLength,
            range.upperBound + 1 == lastIndex,
-           parsedLines[lastIndex].fullRange.length == 0
+           lines[lastIndex].fullRange.length == 0
         {
             let extraRect = layoutManager.extraLineFragmentRect
             if !extraRect.isNull, !extraRect.isEmpty, extraRect.intersects(containerRect) {
@@ -100,9 +159,7 @@ extension ScratchpadStyler {
     }
 
     private func rebuildCheckboxTargets(in textView: ScratchpadTextView, lineRange: ClosedRange<Int>) {
-        guard lastTaskSummary.total > 0,
-              let layoutManager = textView.layoutManager
-        else {
+        guard document.hasTasks, let layoutManager = textView.layoutManager else {
             checkboxTargets = []
             return
         }
@@ -112,10 +169,10 @@ extension ScratchpadStyler {
         let pad = ScratchpadTokens.Editor.checkboxHitPadding
         let half = ScratchpadTokens.Editor.halfFactor
         let textLength = (textView.string as NSString).length
-        var targets: [CheckboxTarget] = []
+        var targets: [ScratchpadStyler.CheckboxTarget] = []
 
         for index in lineRange {
-            guard case let .task(task) = parsedLines[index].kind, textLength > 0 else { continue }
+            guard case let .task(task) = document.parsedLines[index].kind, textLength > 0 else { continue }
             let safeMarker = task.markerRange.clamped(toUTF16Length: textLength)
             guard safeMarker.length > 0 else { continue }
             layoutManager.ensureLayout(forCharacterRange: safeMarker)
@@ -136,22 +193,38 @@ extension ScratchpadStyler {
             let boxY = Self.snapToRetinaHalfPoint(opticalCenterY - side * half)
             let boxRect = NSRect(x: boxX, y: boxY, width: side, height: side)
             let hitRect = boxRect.insetBy(dx: -pad, dy: -pad)
-            targets.append(CheckboxTarget(lineIndex: index, boxRect: boxRect, hitRect: hitRect, checked: task.checked))
+            targets.append(ScratchpadStyler.CheckboxTarget(lineIndex: index, boxRect: boxRect, hitRect: hitRect, checked: task.checked))
         }
         checkboxTargets = targets
     }
 
+    /// Binary-searches sorted disjoint `codeBlocks` so scrolling stays O(log B + K_visible).
     private func rebuildCodeBlockCards(
         in textView: ScratchpadTextView,
         lineRange: ClosedRange<Int>,
         viewport: NSRect
     ) {
-        guard hasCodeBlocks else {
+        let blocks = document.codeBlocks
+        guard !blocks.isEmpty else {
             codeBlockCards = []
             return
         }
+        var lo = 0
+        var hi = blocks.count
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2
+            if blocks[mid].endLine < lineRange.lowerBound {
+                lo = mid + 1
+            } else {
+                hi = mid
+            }
+        }
         var cards: [CodeBlockCard] = []
-        for block in codeBlocks where block.endLine >= lineRange.lowerBound && block.startLine <= lineRange.upperBound {
+        for idx in lo ..< blocks.count {
+            let block = blocks[idx]
+            if block.openLine > lineRange.upperBound {
+                break
+            }
             if let card = makeCodeBlockCard(for: block, lineRange: lineRange, viewport: viewport, in: textView) {
                 cards.append(card)
             }
@@ -160,15 +233,15 @@ extension ScratchpadStyler {
     }
 
     private func makeCodeBlockCard(
-        for block: FencedCodeBlock,
+        for block: ScratchpadStyler.FencedCodeBlock,
         lineRange: ClosedRange<Int>,
         viewport: NSRect,
         in textView: ScratchpadTextView
     ) -> CodeBlockCard? {
         let insetX = ScratchpadTokens.Editor.codeBlockHorizontalInset
         let pair = ScratchpadTokens.Editor.pairFactor
-        let span = visibleCodeSpan(for: block)
-        let continuesAbove = span.start < lineRange.lowerBound
+        let span = block.visibleSpan(activeLines: document.activeLines)
+        let continuesAbove = span.startLine < lineRange.lowerBound
         guard let vertical = resolveCodeCardVerticalBounds(
             span: span,
             lineRange: lineRange,
@@ -177,38 +250,67 @@ extension ScratchpadStyler {
         ) else { return nil }
 
         let fullWidth = max(0, textView.bounds.width - textView.textContainerInset.width * pair + insetX * pair)
-        let cardRect = NSRect(x: textView.textContainerInset.width - insetX, y: vertical.topY, width: fullWidth, height: vertical.bottomY - vertical.topY)
-        let showLanguage = !span.openActive && !continuesAbove && !block.language.isEmpty
-        let firstMaxX = showLanguage ? (firstLineUsedMaxX(in: textView, at: span.start) ?? 0) : 0
-        return CodeBlockCard(rect: cardRect, language: showLanguage ? block.language : "", firstLineMaxX: firstMaxX)
+        let cardRect = NSRect(
+            x: textView.textContainerInset.width - insetX,
+            y: vertical.topY,
+            width: fullWidth,
+            height: vertical.bottomY - vertical.topY
+        )
+        let badge = resolveLanguageBadge(
+            for: block,
+            span: span,
+            continuesAbove: continuesAbove,
+            cardRect: cardRect,
+            in: textView
+        )
+        return CodeBlockCard(rect: cardRect, badge: badge)
     }
 
-    private func visibleCodeSpan(for block: FencedCodeBlock) -> (start: Int, end: Int, openActive: Bool) {
-        let openActive = lastActiveLines?.contains(block.openLine) ?? false
-        let closeActive = block.closeLine.map { lastActiveLines?.contains($0) ?? false } ?? false
-        let visibleStart = (openActive || !block.hasBodyLines) ? block.openLine : block.openLine + 1
-        let visibleEnd: Int = if let close = block.closeLine {
-            (closeActive || !block.hasBodyLines) ? close : max(visibleStart, close - 1)
-        } else {
-            block.endLine
+    private func resolveLanguageBadge(
+        for block: ScratchpadStyler.FencedCodeBlock,
+        span: ScratchpadStyler.VisibleCodeSpan,
+        continuesAbove: Bool,
+        cardRect: NSRect,
+        in textView: ScratchpadTextView
+    ) -> CodeLanguageBadge? {
+        // Inactive empty blocks keep their raw opening ```lang line visible, so skip the badge there.
+        guard !span.openActive, !continuesAbove, block.hasBodyLines, !block.language.isEmpty else {
+            return nil
         }
-        return (visibleStart, visibleEnd, openActive)
+        let styles = ScratchpadStylePalette.shared
+        let label = block.language as NSString
+        let textSize = label.size(withAttributes: styles.codeLanguageTagAttributes)
+        let padX = ScratchpadTokens.Editor.codeLanguageBadgePaddingX
+        let padY = ScratchpadTokens.Editor.codeLanguageBadgePaddingY
+        let insetX = ScratchpadTokens.Editor.codeLanguageBadgeInsetX
+        let pair = ScratchpadTokens.Editor.pairFactor
+        let badgeW = ceil(textSize.width + padX * pair)
+        let badgeH = ceil(textSize.height + padY * pair)
+        let badgeX = Self.snapToRetinaHalfPoint(cardRect.maxX - insetX - badgeW)
+        let badgeY = Self.snapToRetinaHalfPoint(cardRect.minY + ScratchpadTokens.Editor.codeLanguageBadgeInsetY)
+        let firstMaxX = firstLineUsedMaxX(in: textView, at: span.startLine) ?? 0
+        // Skip the top-right badge whenever line-1 glyphs approach it or a very long tag would crowd the left border.
+        guard badgeX >= cardRect.minX + insetX,
+              firstMaxX + ScratchpadTokens.Editor.codeLanguageBadgeMinClearance < badgeX
+        else { return nil }
+        let rect = NSRect(x: badgeX, y: badgeY, width: badgeW, height: badgeH)
+        return CodeLanguageBadge(label: label, rect: rect, textOrigin: NSPoint(x: rect.minX + padX, y: rect.minY + padY))
     }
 
     private func resolveCodeCardVerticalBounds(
-        span: (start: Int, end: Int, openActive: Bool),
+        span: ScratchpadStyler.VisibleCodeSpan,
         lineRange: ClosedRange<Int>,
         viewport: NSRect,
         in textView: ScratchpadTextView
     ) -> (topY: CGFloat, bottomY: CGFloat)? {
-        let continuesAbove = span.start < lineRange.lowerBound
-        let continuesBelow = span.end > lineRange.upperBound
+        let continuesAbove = span.startLine < lineRange.lowerBound
+        let continuesBelow = span.endLine > lineRange.upperBound
         let innerPadY = ScratchpadTokens.Editor.codeBlockInnerVerticalPadding
         let radius = ScratchpadTokens.Editor.codeBlockCornerRadius
         let topY: CGFloat
         if continuesAbove {
             topY = viewport.minY - radius - innerPadY
-        } else if let bounds = codeLineVisualBounds(in: textView, at: span.start) {
+        } else if let bounds = codeLineVisualBounds(in: textView, at: span.startLine) {
             topY = Self.snapToRetinaHalfPoint(bounds.top - innerPadY)
         } else {
             return nil
@@ -216,7 +318,7 @@ extension ScratchpadStyler {
         let bottomY: CGFloat
         if continuesBelow {
             bottomY = viewport.maxY + radius + innerPadY
-        } else if let bounds = codeLineVisualBounds(in: textView, at: span.end) {
+        } else if let bounds = codeLineVisualBounds(in: textView, at: span.endLine) {
             bottomY = Self.snapToRetinaHalfPoint(bounds.bottom + innerPadY)
         } else {
             return nil
@@ -226,14 +328,15 @@ extension ScratchpadStyler {
     }
 
     private func codeLineVisualBounds(in textView: ScratchpadTextView, at lineIndex: Int) -> (top: CGFloat, bottom: CGFloat)? {
-        guard parsedLines.indices.contains(lineIndex), let layoutManager = textView.layoutManager else { return nil }
-        let line = parsedLines[lineIndex]
+        guard document.parsedLines.indices.contains(lineIndex), let layoutManager = textView.layoutManager else { return nil }
+        let line = document.parsedLines[lineIndex]
         let origin = textView.textContainerOrigin
         let codeFont = ScratchpadStylePalette.shared.codeFont
         let textLength = (textView.string as NSString).length
+        let queryRange = line.range.length > 0 ? line.range : line.fullRange
 
-        if line.range.length > 0 {
-            let safeRange = line.range.clamped(toUTF16Length: textLength)
+        if queryRange.length > 0 {
+            let safeRange = queryRange.clamped(toUTF16Length: textLength)
             layoutManager.ensureLayout(forCharacterRange: safeRange)
             let glyphs = layoutManager.glyphRange(forCharacterRange: safeRange, actualCharacterRange: nil)
             guard glyphs.length > 0 else { return nil }
@@ -243,20 +346,10 @@ extension ScratchpadStyler {
             let lastFrag = layoutManager.lineFragmentRect(forGlyphAt: lastGlyph, effectiveRange: nil)
             let firstLoc = layoutManager.location(forGlyphAt: firstGlyph)
             let lastLoc = layoutManager.location(forGlyphAt: lastGlyph)
-            let top = origin.y + firstFrag.minY + firstLoc.y - codeFont.ascender
-            let bottom = origin.y + lastFrag.minY + lastLoc.y - codeFont.descender
-            return (top, bottom)
-        }
-
-        if line.fullRange.length > 0 {
-            let safeRange = line.fullRange.clamped(toUTF16Length: textLength)
-            layoutManager.ensureLayout(forCharacterRange: safeRange)
-            let glyphs = layoutManager.glyphRange(forCharacterRange: safeRange, actualCharacterRange: nil)
-            guard glyphs.length > 0 else { return nil }
-            let frag = layoutManager.lineFragmentRect(forGlyphAt: glyphs.location, effectiveRange: nil)
-            let loc = layoutManager.location(forGlyphAt: glyphs.location)
-            let baselineY = origin.y + frag.minY + loc.y
-            return (baselineY - codeFont.ascender, baselineY - codeFont.descender)
+            return (
+                top: origin.y + firstFrag.minY + firstLoc.y - codeFont.ascender,
+                bottom: origin.y + lastFrag.minY + lastLoc.y - codeFont.descender
+            )
         }
 
         let extra = layoutManager.extraLineFragmentRect
@@ -266,8 +359,8 @@ extension ScratchpadStyler {
     }
 
     private func firstLineUsedMaxX(in textView: ScratchpadTextView, at lineIndex: Int) -> CGFloat? {
-        guard parsedLines.indices.contains(lineIndex), let layoutManager = textView.layoutManager else { return nil }
-        let line = parsedLines[lineIndex]
+        guard document.parsedLines.indices.contains(lineIndex), let layoutManager = textView.layoutManager else { return nil }
+        let line = document.parsedLines[lineIndex]
         guard line.range.length > 0 else { return 0 }
         let safeRange = line.range.clamped(toUTF16Length: (textView.string as NSString).length)
         layoutManager.ensureLayout(forCharacterRange: safeRange)
@@ -282,14 +375,14 @@ extension ScratchpadStyler {
         lineRange: ClosedRange<Int>,
         viewport: NSRect
     ) {
-        guard hasBlockquotes else {
+        guard document.hasBlockquotes else {
             blockquoteBarRects = []
             return
         }
         var rects: [NSRect] = []
         var runStart: Int?
         for index in lineRange {
-            let isQuote = Self.isBlockquote(parsedLines[index].kind)
+            let isQuote = ScratchpadStyler.isBlockquote(document.parsedLines[index].kind)
             if isQuote, runStart == nil {
                 runStart = index
             } else if !isQuote, let start = runStart {
@@ -314,18 +407,18 @@ extension ScratchpadStyler {
         viewport: NSRect,
         in textView: ScratchpadTextView
     ) -> NSRect? {
+        let lines = document.parsedLines
         let barWidth = ScratchpadTokens.Editor.blockquoteBarWidth
         let insetY = ScratchpadTokens.Editor.blockquoteBarVerticalInset
         let quoteStyle = ScratchpadStylePalette.shared.blockquoteParagraph
-        let continuesAbove = start == lineRange.lowerBound && start > 0 && Self.isBlockquote(parsedLines[start - 1].kind)
-        let continuesBelow = end == lineRange.upperBound && end + 1 < parsedLines.count && Self.isBlockquote(parsedLines[end + 1].kind)
+        let continuesAbove = start == lineRange.lowerBound && start > 0 && ScratchpadStyler.isBlockquote(lines[start - 1].kind)
+        let continuesBelow = end == lineRange.upperBound && end + 1 < lines.count && ScratchpadStyler.isBlockquote(lines[end + 1].kind)
 
         let topY: CGFloat
         if continuesAbove {
             topY = viewport.minY - barWidth
         } else if let firstRect = lineFragmentSpanRect(in: textView, at: start) {
-            let spaceBefore = (textView.textStorage?.attribute(.paragraphStyle, at: parsedLines[start].range.location, effectiveRange: nil) as? NSParagraphStyle)?.paragraphSpacingBefore ?? 0
-            topY = firstRect.minY + spaceBefore + insetY
+            topY = firstRect.minY + insetY
         } else {
             return nil
         }
@@ -334,7 +427,7 @@ extension ScratchpadStyler {
         if continuesBelow {
             bottomY = viewport.maxY + barWidth
         } else if let lastRect = lineFragmentSpanRect(in: textView, at: end) {
-            let trailing = trailingParagraphSpacing(for: parsedLines[end], style: quoteStyle)
+            let trailing = trailingParagraphSpacing(for: lines[end], style: quoteStyle)
             bottomY = lastRect.maxY - trailing - insetY
         } else {
             return nil
@@ -347,7 +440,7 @@ extension ScratchpadStyler {
     }
 
     private func rebuildInlineCodePillRects(in textView: ScratchpadTextView, lineRange: ClosedRange<Int>) {
-        guard hasInlineCode,
+        guard document.hasInlineCode,
               let layoutManager = textView.layoutManager,
               let textContainer = textView.textContainer
         else {
@@ -362,7 +455,7 @@ extension ScratchpadStyler {
         var pills: [NSRect] = []
 
         for index in lineRange {
-            for span in parsedLines[index].inlineSpans where span.kind == .inlineCode && span.contentRange.length > 0 {
+            for span in document.parsedLines[index].inlineSpans where span.kind == .inlineCode && span.contentRange.length > 0 {
                 let safeRange = span.contentRange.clamped(toUTF16Length: textLength)
                 layoutManager.ensureLayout(forCharacterRange: safeRange)
                 let glyphRange = layoutManager.glyphRange(forCharacterRange: safeRange, actualCharacterRange: nil)
@@ -393,6 +486,7 @@ extension ScratchpadStyler {
     private func drawCodeBlockCards(dirtyRect: NSRect, styles: ScratchpadStylePalette) {
         guard !codeBlockCards.isEmpty else { return }
         let radius = ScratchpadTokens.Editor.codeBlockCornerRadius
+        let badgeRadius = ScratchpadTokens.Editor.codeLanguageBadgeCornerRadius
         for card in codeBlockCards where card.rect.intersects(dirtyRect) {
             let path = NSBezierPath(roundedRect: card.rect, xRadius: radius, yRadius: radius)
             styles.codeBlockBackground.setFill()
@@ -400,28 +494,12 @@ extension ScratchpadStyler {
             styles.codeBlockBorder.setStroke()
             path.lineWidth = DesignTokens.Metrics.hairline
             path.stroke()
-            drawCodeLanguageBadgeIfClear(for: card, styles: styles)
+            if let badge = card.badge {
+                styles.codeLanguageBadgeFill.setFill()
+                NSBezierPath(roundedRect: badge.rect, xRadius: badgeRadius, yRadius: badgeRadius).fill()
+                badge.label.draw(at: badge.textOrigin, withAttributes: styles.codeLanguageTagAttributes)
+            }
         }
-    }
-
-    private func drawCodeLanguageBadgeIfClear(for card: CodeBlockCard, styles: ScratchpadStylePalette) {
-        guard !card.language.isEmpty else { return }
-        let label = card.language as NSString
-        let textSize = label.size(withAttributes: styles.codeLanguageTagAttributes)
-        let padX = ScratchpadTokens.Editor.codeLanguageBadgePaddingX
-        let padY = ScratchpadTokens.Editor.codeLanguageBadgePaddingY
-        let pair = ScratchpadTokens.Editor.pairFactor
-        let badgeW = ceil(textSize.width + padX * pair)
-        let badgeH = ceil(textSize.height + padY * pair)
-        let badgeX = Self.snapToRetinaHalfPoint(card.rect.maxX - ScratchpadTokens.Editor.codeLanguageBadgeInsetX - badgeW)
-        let badgeY = Self.snapToRetinaHalfPoint(card.rect.minY + ScratchpadTokens.Editor.codeLanguageBadgeInsetY)
-        // Skip the top-right badge whenever line-1 code glyphs approach it so text never collides.
-        guard card.firstLineMaxX + ScratchpadTokens.Editor.codeLanguageBadgeMinClearance < badgeX else { return }
-        let badgeRect = NSRect(x: badgeX, y: badgeY, width: badgeW, height: badgeH)
-        let radius = ScratchpadTokens.Editor.codeLanguageBadgeCornerRadius
-        styles.codeLanguageBadgeFill.setFill()
-        NSBezierPath(roundedRect: badgeRect, xRadius: radius, yRadius: radius).fill()
-        label.draw(at: NSPoint(x: badgeRect.minX + padX, y: badgeRect.minY + padY), withAttributes: styles.codeLanguageTagAttributes)
     }
 
     private func drawInlineCodePills(dirtyRect: NSRect, styles: ScratchpadStylePalette) {
@@ -475,8 +553,8 @@ extension ScratchpadStyler {
     }
 
     private func lineFragmentSpanRect(in textView: ScratchpadTextView, at lineIndex: Int) -> NSRect? {
-        guard parsedLines.indices.contains(lineIndex), let layoutManager = textView.layoutManager else { return nil }
-        let line = parsedLines[lineIndex]
+        guard document.parsedLines.indices.contains(lineIndex), let layoutManager = textView.layoutManager else { return nil }
+        let line = document.parsedLines[lineIndex]
         let queryRange = line.range.length > 0 ? line.range : line.fullRange
         guard queryRange.length > 0 else { return nil }
         let safeRange = queryRange.clamped(toUTF16Length: (textView.string as NSString).length)
@@ -495,34 +573,5 @@ extension ScratchpadStyler {
     private static func snapToRetinaHalfPoint(_ value: CGFloat) -> CGFloat {
         let scale = ScratchpadTokens.Editor.retinaSnapScale
         return (value * scale).rounded() / scale
-    }
-
-    #if DEBUG
-        /// Read-only snapshot of cached styling geometry exposed strictly to isolated debug dogfood runs.
-        struct DebugGeometrySnapshot {
-            let parsedLines: [MarkdownSyntax.LineInfo]
-            let checkboxTargets: [CheckboxTarget]
-            let codeBlockRects: [NSRect]
-            let blockquoteBarRects: [NSRect]
-            let activeLines: ClosedRange<Int>?
-        }
-
-        /// Rebuilds visible geometry if dirty and returns the live rects used by `drawBackground` / `drawOverlay`.
-        func debugGeometrySnapshot(in textView: ScratchpadTextView) -> DebugGeometrySnapshot {
-            ensureGeometry(in: textView)
-            return DebugGeometrySnapshot(
-                parsedLines: parsedLines,
-                checkboxTargets: checkboxTargets,
-                codeBlockRects: codeBlockCards.map(\.rect),
-                blockquoteBarRects: blockquoteBarRects,
-                activeLines: lastActiveLines
-            )
-        }
-    #endif
-}
-
-private extension ScratchpadStyler.FencedCodeBlock {
-    var startLine: Int {
-        openLine
     }
 }

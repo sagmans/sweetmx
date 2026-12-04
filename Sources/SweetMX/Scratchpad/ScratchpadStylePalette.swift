@@ -8,36 +8,98 @@ import AppKit
 
 /// Shared AppKit typography, color, and paragraph attribute bundles used by `ScratchpadStyler`.
 final class ScratchpadStylePalette {
-    /// List families whose exact measured hanging indents are cached by clamped leading-space depth.
+    /// List families whose exact measured hanging indents are cached by clamped visual indent width.
     enum ListKind: Hashable {
         case task
-        case bullet(UInt16)
+        case bullet(MarkdownSyntax.BulletMarker)
         case ordered(digitCount: Int)
     }
 
-    /// Positional variants of fenced code body paragraphs providing symmetric card padding and
-    /// outer separation without inflating collapsed fence delimiter lines.
+    /// Positional variants of fenced code paragraphs providing symmetric card padding and outer
+    /// clearance directly on the code block's first and last visible lines.
     enum CodeBodyRole: Hashable {
         case middle
         case first
         case last
         case single
-        case firstAfterCode
-        case singleAfterCode
     }
 
     private struct HeadingStyle {
         let boldAttributes: [NSAttributedString.Key: Any]
         let italicAttributes: [NSAttributedString.Key: Any]
-        let paragraph: NSParagraphStyle
-        let afterCodeParagraph: NSParagraphStyle
         let attributes: [NSAttributedString.Key: Any]
     }
 
     private struct HangingIndentKey: Hashable {
         let kind: ListKind
-        let indentLength: Int
-        let afterCodeBlock: Bool
+        let indentWidth: Int
+    }
+
+    private struct ResolvedColors {
+        let editorAccent: NSColor
+        let syntaxMuted: NSColor
+        let completed: NSColor
+        let link: NSColor
+        let bold: NSColor
+        let italic: NSColor
+        let heading: NSColor
+        let inlineCode: NSColor
+        let inlineCodeBackground: NSColor
+        let inlineCodeBorder: NSColor
+        let codeBlock: NSColor
+        let codeBlockBackground: NSColor
+        let codeBlockBorder: NSColor
+        let codeLanguageBadgeFill: NSColor
+        let codeFence: NSColor
+        let blockquote: NSColor
+        let blockquoteBar: NSColor
+        let checkboxStroke: NSColor
+        let checkboxCheckmark: NSColor
+
+        init() {
+            let p = ScratchpadTokens.Palette.self
+            let c = DesignTokens.Palette.dynamicNSColor
+            editorAccent = c(p.editorAccent)
+            syntaxMuted = c(p.syntax)
+            completed = c(p.completed)
+            link = c(p.link)
+            bold = c(p.bold)
+            italic = c(p.italic)
+            heading = c(p.heading)
+            inlineCode = c(p.inlineCode)
+            inlineCodeBackground = c(p.inlineCodeBackground)
+            inlineCodeBorder = c(p.inlineCodeBorder)
+            codeBlock = c(p.codeBlock)
+            codeBlockBackground = c(p.codeBlockBackground)
+            codeBlockBorder = c(p.codeBlockBorder)
+            codeLanguageBadgeFill = c(p.codeLanguageBadgeFill)
+            codeFence = c(p.codeFence)
+            blockquote = c(p.blockquote)
+            blockquoteBar = c(p.blockquoteBar)
+            checkboxStroke = c(p.checkboxStroke)
+            checkboxCheckmark = c(p.checkboxCheckmark)
+        }
+    }
+
+    private struct ListPrefixMetrics {
+        let indentSpaceAdvance: CGFloat
+        let taskMarkerAdvance: CGFloat
+        let dashBulletAdvance: CGFloat
+        let asteriskBulletAdvance: CGFloat
+        let plusBulletAdvance: CGFloat
+        let orderedDigitAdvance: CGFloat
+        let orderedDotSpaceAdvance: CGFloat
+
+        init(bodyFont: NSFont, indentSpaceFont: NSFont, taskMarkerFont: NSFont, orderedMarkerFont: NSFont) {
+            let bodySpace = ScratchpadStylePalette.measureWidth(" ", font: bodyFont)
+            indentSpaceAdvance = ScratchpadStylePalette.measureWidth(" ", font: indentSpaceFont)
+            taskMarkerAdvance = ScratchpadStylePalette.measureWidth("- [ ]", font: taskMarkerFont) + bodySpace
+            dashBulletAdvance = ScratchpadStylePalette.measureWidth("- ", font: bodyFont)
+            asteriskBulletAdvance = ScratchpadStylePalette.measureWidth("* ", font: bodyFont)
+            plusBulletAdvance = ScratchpadStylePalette.measureWidth("+ ", font: bodyFont)
+            orderedDigitAdvance = ScratchpadStylePalette.measureWidth("0", font: orderedMarkerFont)
+            orderedDotSpaceAdvance = ScratchpadStylePalette.measureWidth(". ", font: orderedMarkerFont)
+        }
     }
 
     static let shared = ScratchpadStylePalette()
@@ -65,14 +127,9 @@ final class ScratchpadStylePalette {
     let checkboxCheckmark: NSColor
 
     let bodyParagraph: NSParagraphStyle
-    let bodyAfterCodeParagraph: NSParagraphStyle
     let blockquoteParagraph: NSParagraphStyle
-    let blockquoteAfterCodeParagraph: NSParagraphStyle
     let codeParagraph: NSParagraphStyle
     let collapsedFenceParagraph: NSParagraphStyle
-    let activeOpeningFenceParagraph: NSParagraphStyle
-    let activeOpeningFenceAfterCodeParagraph: NSParagraphStyle
-    let activeClosingFenceParagraph: NSParagraphStyle
 
     let bodyAttributes: [NSAttributedString.Key: Any]
     let completedTaskAttributes: [NSAttributedString.Key: Any]
@@ -85,27 +142,6 @@ final class ScratchpadStylePalette {
     let blockquoteAttributes: [NSAttributedString.Key: Any]
     let orderedMarkerAttributes: [NSAttributedString.Key: Any]
 
-    private struct ListPrefixMetrics {
-        let indentSpaceAdvance: CGFloat
-        let taskMarkerAdvance: CGFloat
-        let dashBulletAdvance: CGFloat
-        let asteriskBulletAdvance: CGFloat
-        let plusBulletAdvance: CGFloat
-        let orderedDigitAdvance: CGFloat
-        let orderedDotSpaceAdvance: CGFloat
-
-        init(bodyFont: NSFont, indentSpaceFont: NSFont, taskMarkerFont: NSFont, orderedMarkerFont: NSFont) {
-            let bodySpace = ScratchpadStylePalette.measureWidth(" ", font: bodyFont)
-            indentSpaceAdvance = ScratchpadStylePalette.measureWidth(" ", font: indentSpaceFont)
-            taskMarkerAdvance = ScratchpadStylePalette.measureWidth("- [ ]", font: taskMarkerFont) + bodySpace
-            dashBulletAdvance = ScratchpadStylePalette.measureWidth("- ", font: bodyFont)
-            asteriskBulletAdvance = ScratchpadStylePalette.measureWidth("* ", font: bodyFont)
-            plusBulletAdvance = ScratchpadStylePalette.measureWidth("+ ", font: bodyFont)
-            orderedDigitAdvance = ScratchpadStylePalette.measureWidth("0", font: orderedMarkerFont)
-            orderedDotSpaceAdvance = ScratchpadStylePalette.measureWidth(". ", font: orderedMarkerFont)
-        }
-    }
-
     private let boldAttributes: [NSAttributedString.Key: Any]
     private let italicAttributes: [NSAttributedString.Key: Any]
     private let dimmedBoldAttributes: [NSAttributedString.Key: Any]
@@ -116,30 +152,28 @@ final class ScratchpadStylePalette {
     private var hangingIndentCache: [HangingIndentKey: NSParagraphStyle] = [:]
 
     private init() {
-        let palette = ScratchpadTokens.Palette.self
-        let color = DesignTokens.Palette.dynamicNSColor
-
-        editorAccent = color(palette.editorAccent)
-        syntaxMutedColor = color(palette.syntax)
-        completedColor = color(palette.completed)
-        linkColor = color(palette.link)
-        inlineCodeBackground = color(palette.inlineCodeBackground)
-        inlineCodeBorder = color(palette.inlineCodeBorder)
-        codeBlockBackground = color(palette.codeBlockBackground)
-        codeBlockBorder = color(palette.codeBlockBorder)
-        codeLanguageBadgeFill = color(palette.codeLanguageBadgeFill)
-        codeFenceColor = color(palette.codeFence)
-        blockquoteBar = color(palette.blockquoteBar)
-        checkboxStroke = color(palette.checkboxStroke)
-        checkboxCheckmark = color(palette.checkboxCheckmark)
+        let colors = ResolvedColors()
+        editorAccent = colors.editorAccent
+        syntaxMutedColor = colors.syntaxMuted
+        completedColor = colors.completed
+        linkColor = colors.link
+        inlineCodeBackground = colors.inlineCodeBackground
+        inlineCodeBorder = colors.inlineCodeBorder
+        codeBlockBackground = colors.codeBlockBackground
+        codeBlockBorder = colors.codeBlockBorder
+        codeLanguageBadgeFill = colors.codeLanguageBadgeFill
+        codeFenceColor = colors.codeFence
+        blockquoteBar = colors.blockquoteBar
+        checkboxStroke = colors.checkboxStroke
+        checkboxCheckmark = colors.checkboxCheckmark
 
         let fontManager = NSFontManager.shared
-        let bodyBoldFont = fontManager.convert(bodyFont, toHaveTrait: .boldFontMask)
-        let bodyItalicFont = fontManager.convert(bodyFont, toHaveTrait: .italicFontMask)
-        boldAttributes = [.font: bodyBoldFont, .foregroundColor: color(palette.bold)]
-        italicAttributes = [.font: bodyItalicFont, .foregroundColor: color(palette.italic)]
-        dimmedBoldAttributes = [.font: bodyBoldFont]
-        dimmedItalicAttributes = [.font: bodyItalicFont]
+        let bodyBold = fontManager.convert(bodyFont, toHaveTrait: .boldFontMask)
+        let bodyItalic = fontManager.convert(bodyFont, toHaveTrait: .italicFontMask)
+        boldAttributes = [.font: bodyBold, .foregroundColor: colors.bold]
+        italicAttributes = [.font: bodyItalic, .foregroundColor: colors.italic]
+        dimmedBoldAttributes = [.font: bodyBold]
+        dimmedItalicAttributes = [.font: bodyItalic]
 
         listMetrics = ListPrefixMetrics(
             bodyFont: bodyFont,
@@ -148,66 +182,32 @@ final class ScratchpadStylePalette {
             orderedMarkerFont: orderedMarkerFont
         )
 
-        bodyParagraph = Self.makeBodyParagraph(spacingBefore: 0)
-        bodyAfterCodeParagraph = Self.makeBodyParagraph(spacingBefore: ScratchpadTokens.Editor.codeBlockTrailingBlockSpacingBefore)
-        blockquoteParagraph = Self.makeBlockquoteParagraph(spacingBefore: 0)
-        blockquoteAfterCodeParagraph = Self.makeBlockquoteParagraph(spacingBefore: ScratchpadTokens.Editor.codeBlockTrailingBlockSpacingBefore)
-
+        bodyParagraph = Self.makeBodyParagraph()
+        blockquoteParagraph = Self.makeBodyParagraph(
+            headIndent: ScratchpadTokens.Editor.blockquoteIndent,
+            firstLineHeadIndent: ScratchpadTokens.Editor.blockquoteIndent
+        )
         let baseCode = Self.makeCodeParagraph(spacingBefore: 0, spacingAfter: ScratchpadTokens.Editor.codeParagraphSpacing)
         codeParagraph = baseCode
         codeBodyParagraphs = Self.makeCodeBodyParagraphs(base: baseCode)
         collapsedFenceParagraph = Self.makeCollapsedFenceParagraph()
-        activeOpeningFenceParagraph = codeBodyParagraphs[.first] ?? baseCode
-        activeOpeningFenceAfterCodeParagraph = codeBodyParagraphs[.firstAfterCode] ?? baseCode
-        activeClosingFenceParagraph = codeBodyParagraphs[.last] ?? baseCode
 
-        bodyAttributes = [
-            .font: bodyFont,
-            .foregroundColor: NSColor.labelColor,
-            .paragraphStyle: bodyParagraph,
-        ]
+        bodyAttributes = [.font: bodyFont, .foregroundColor: NSColor.labelColor, .paragraphStyle: bodyParagraph]
         completedTaskAttributes = [
             .foregroundColor: completedColor,
             .strikethroughStyle: NSUnderlineStyle.single.rawValue,
             .strikethroughColor: completedColor,
         ]
-        hiddenTaskMarkerAttributes = [
-            .font: taskMarkerFont,
-            .foregroundColor: NSColor.clear,
-        ]
-        collapsedSyntaxAttributes = [
-            .font: hiddenSyntaxFont,
-            .foregroundColor: NSColor.clear,
-        ]
+        hiddenTaskMarkerAttributes = [.font: taskMarkerFont, .foregroundColor: NSColor.clear]
+        collapsedSyntaxAttributes = [.font: hiddenSyntaxFont, .foregroundColor: NSColor.clear]
         // Rounded padded inline code pills are drawn in `drawBackground` so raw rectangular highlights never clip glyphs.
-        inlineCodeAttributes = [
-            .font: codeFont,
-            .foregroundColor: color(palette.inlineCode),
-        ]
-        codeFenceAttributes = [
-            .font: codeFont,
-            .foregroundColor: codeFenceColor,
-            .paragraphStyle: baseCode,
-        ]
-        codeBlockAttributes = [
-            .font: codeFont,
-            .foregroundColor: color(palette.codeBlock),
-            .paragraphStyle: baseCode,
-        ]
-        codeLanguageTagAttributes = [
-            .font: codeLanguageTagFont,
-            .foregroundColor: codeFenceColor,
-        ]
-        blockquoteAttributes = [
-            .font: bodyFont,
-            .foregroundColor: color(palette.blockquote),
-            .paragraphStyle: blockquoteParagraph,
-        ]
-        orderedMarkerAttributes = [
-            .font: orderedMarkerFont,
-            .foregroundColor: syntaxMutedColor,
-        ]
-        headings = Self.makeHeadings(fontManager: fontManager, color: color(palette.heading))
+        inlineCodeAttributes = [.font: codeFont, .foregroundColor: colors.inlineCode]
+        codeFenceAttributes = [.font: codeFont, .foregroundColor: codeFenceColor, .paragraphStyle: baseCode]
+        codeBlockAttributes = [.font: codeFont, .foregroundColor: colors.codeBlock, .paragraphStyle: baseCode]
+        codeLanguageTagAttributes = [.font: codeLanguageTagFont, .foregroundColor: codeFenceColor]
+        blockquoteAttributes = [.font: bodyFont, .foregroundColor: colors.blockquote, .paragraphStyle: blockquoteParagraph]
+        orderedMarkerAttributes = [.font: orderedMarkerFont, .foregroundColor: syntaxMutedColor]
+        headings = Self.makeHeadings(fontManager: fontManager, color: colors.heading)
     }
 
     private static func measureWidth(_ text: String, font: NSFont) -> CGFloat {
@@ -216,7 +216,6 @@ final class ScratchpadStylePalette {
 
     private static func makeCodeBodyParagraphs(base: NSParagraphStyle) -> [CodeBodyRole: NSParagraphStyle] {
         let firstBefore = ScratchpadTokens.Editor.codeBlockFirstLineSpacingBefore
-        let adjacentBefore = ScratchpadTokens.Editor.codeBlockAdjacentSpacingBefore
         let midAfter = ScratchpadTokens.Editor.codeParagraphSpacing
         let lastAfter = ScratchpadTokens.Editor.codeBlockLastLineSpacingAfter
         return [
@@ -224,8 +223,6 @@ final class ScratchpadStylePalette {
             .first: makeCodeParagraph(spacingBefore: firstBefore, spacingAfter: midAfter),
             .last: makeCodeParagraph(spacingBefore: 0, spacingAfter: lastAfter),
             .single: makeCodeParagraph(spacingBefore: firstBefore, spacingAfter: lastAfter),
-            .firstAfterCode: makeCodeParagraph(spacingBefore: adjacentBefore, spacingAfter: midAfter),
-            .singleAfterCode: makeCodeParagraph(spacingBefore: adjacentBefore, spacingAfter: lastAfter),
         ]
     }
 
@@ -239,23 +236,20 @@ final class ScratchpadStylePalette {
         return collapsed
     }
 
-    private static func makeBodyParagraph(spacingBefore: CGFloat) -> NSParagraphStyle {
+    private static func makeBodyParagraph(
+        headIndent: CGFloat = 0,
+        firstLineHeadIndent: CGFloat = 0,
+        tabInterval: CGFloat? = nil
+    ) -> NSParagraphStyle {
         let style = NSMutableParagraphStyle()
         style.lineSpacing = ScratchpadTokens.Editor.lineSpacing
         style.paragraphSpacing = ScratchpadTokens.Editor.paragraphSpacing
         style.minimumLineHeight = ScratchpadTokens.Editor.minimumLineHeight
-        style.paragraphSpacingBefore = spacingBefore
-        return style
-    }
-
-    private static func makeBlockquoteParagraph(spacingBefore: CGFloat) -> NSParagraphStyle {
-        let style = NSMutableParagraphStyle()
-        style.lineSpacing = ScratchpadTokens.Editor.lineSpacing
-        style.paragraphSpacing = ScratchpadTokens.Editor.paragraphSpacing
-        style.minimumLineHeight = ScratchpadTokens.Editor.minimumLineHeight
-        style.paragraphSpacingBefore = spacingBefore
-        style.firstLineHeadIndent = ScratchpadTokens.Editor.blockquoteIndent
-        style.headIndent = ScratchpadTokens.Editor.blockquoteIndent
+        style.headIndent = headIndent
+        style.firstLineHeadIndent = firstLineHeadIndent
+        if let tabInterval {
+            style.defaultTabInterval = tabInterval
+        }
         return style
     }
 
@@ -279,41 +273,25 @@ final class ScratchpadStylePalette {
         ]
         return headingSpecs.map { spec in
             let font = NSFont.systemFont(ofSize: spec.size, weight: .semibold)
-            let normal = makeHeadingParagraph(lineHeight: spec.lineHeight, spacingBefore: spec.spacingBefore)
-            let afterCode = makeHeadingParagraph(
-                lineHeight: spec.lineHeight,
-                spacingBefore: max(spec.spacingBefore, ScratchpadTokens.Editor.codeBlockTrailingBlockSpacingBefore)
-            )
+            let paragraph = NSMutableParagraphStyle()
+            paragraph.minimumLineHeight = spec.lineHeight
+            paragraph.lineSpacing = ScratchpadTokens.Editor.headingLineSpacing
+            paragraph.paragraphSpacing = ScratchpadTokens.Editor.paragraphSpacing
+            paragraph.paragraphSpacingBefore = spec.spacingBefore
             return HeadingStyle(
                 boldAttributes: [.font: fontManager.convert(font, toHaveTrait: .boldFontMask)],
                 italicAttributes: [.font: fontManager.convert(font, toHaveTrait: .italicFontMask)],
-                paragraph: normal,
-                afterCodeParagraph: afterCode,
                 attributes: [
                     .font: font,
                     .foregroundColor: color,
-                    .paragraphStyle: normal,
+                    .paragraphStyle: paragraph,
                 ]
             )
         }
     }
 
-    private static func makeHeadingParagraph(lineHeight: CGFloat, spacingBefore: CGFloat) -> NSParagraphStyle {
-        let style = NSMutableParagraphStyle()
-        style.minimumLineHeight = lineHeight
-        style.lineSpacing = ScratchpadTokens.Editor.headingLineSpacing
-        style.paragraphSpacing = ScratchpadTokens.Editor.paragraphSpacing
-        style.paragraphSpacingBefore = spacingBefore
-        return style
-    }
-
     func headingAttributes(level: Int) -> [NSAttributedString.Key: Any] {
         headings[headingIndex(for: level)].attributes
-    }
-
-    func headingParagraph(level: Int, afterCodeBlock: Bool = false) -> NSParagraphStyle {
-        let heading = headings[headingIndex(for: level)]
-        return afterCodeBlock ? heading.afterCodeParagraph : heading.paragraph
     }
 
     func codeBodyParagraph(for role: CodeBodyRole) -> NSParagraphStyle {
@@ -335,26 +313,22 @@ final class ScratchpadStylePalette {
     }
 
     /// Returns a cached paragraph style whose `headIndent` matches the exact measured pixel width
-    /// of leading `indentSpaceFont` indentation plus the line's list marker.
-    func hangingIndent(kind: ListKind, indentLength: Int, afterCodeBlock: Bool = false) -> NSParagraphStyle {
-        let clampedIndent = min(max(0, indentLength), ScratchpadTokens.Editor.maxHangingIndentSpaces)
+    /// of leading visual indentation plus the line's list marker.
+    func hangingIndent(kind: ListKind, indentWidth: Int) -> NSParagraphStyle {
+        let clampedIndent = min(max(0, indentWidth), ScratchpadTokens.Editor.maxHangingIndentSpaces)
         let normalizedKind: ListKind = switch kind {
         case let .ordered(digits):
             .ordered(digitCount: min(max(1, digits), ScratchpadTokens.Editor.maxOrderedDigitBucket))
         case .task, .bullet:
             kind
         }
-        let key = HangingIndentKey(kind: normalizedKind, indentLength: clampedIndent, afterCodeBlock: afterCodeBlock)
+        let key = HangingIndentKey(kind: normalizedKind, indentWidth: clampedIndent)
         if let cached = hangingIndentCache[key] {
             return cached
         }
-        let style = NSMutableParagraphStyle()
-        style.lineSpacing = ScratchpadTokens.Editor.lineSpacing
-        style.paragraphSpacing = ScratchpadTokens.Editor.paragraphSpacing
-        style.minimumLineHeight = ScratchpadTokens.Editor.minimumLineHeight
-        style.paragraphSpacingBefore = afterCodeBlock ? ScratchpadTokens.Editor.codeBlockTrailingBlockSpacingBefore : 0
-        style.defaultTabInterval = listMetrics.indentSpaceAdvance * CGFloat(MarkdownSyntax.Token.tabIndentWidth)
-        style.headIndent = CGFloat(clampedIndent) * listMetrics.indentSpaceAdvance + markerWidth(for: normalizedKind)
+        let tabInterval = listMetrics.indentSpaceAdvance * CGFloat(MarkdownSyntax.Token.tabIndentWidth)
+        let headIndent = CGFloat(clampedIndent) * listMetrics.indentSpaceAdvance + markerWidth(for: normalizedKind)
+        let style = Self.makeBodyParagraph(headIndent: headIndent, tabInterval: tabInterval)
         hangingIndentCache[key] = style
         return style
     }
@@ -363,11 +337,11 @@ final class ScratchpadStylePalette {
         switch kind {
         case .task:
             listMetrics.taskMarkerAdvance
-        case let .bullet(unit):
-            switch unit {
-            case MarkdownSyntax.CodeUnit.asterisk: listMetrics.asteriskBulletAdvance
-            case MarkdownSyntax.CodeUnit.plus: listMetrics.plusBulletAdvance
-            default: listMetrics.dashBulletAdvance
+        case let .bullet(marker):
+            switch marker {
+            case .dash: listMetrics.dashBulletAdvance
+            case .asterisk: listMetrics.asteriskBulletAdvance
+            case .plus: listMetrics.plusBulletAdvance
             }
         case let .ordered(digitCount):
             CGFloat(digitCount) * listMetrics.orderedDigitAdvance + listMetrics.orderedDotSpaceAdvance

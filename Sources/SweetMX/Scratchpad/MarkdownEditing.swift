@@ -50,7 +50,7 @@ extension MarkdownSyntax {
                 selection: NSRange(location: clamped, length: 0)
             )
 
-        case let .bullet(indentRange, markerRange):
+        case let .bullet(indentRange, markerRange, _):
             let markerEnd = NSMaxRange(markerRange)
             let newMarkerEnd = NSMaxRange(indentRange) + Token.taskMarkerLength
             let nextLocation = clamped >= markerEnd ? clamped + (Token.taskMarkerLength - markerRange.length) : newMarkerEnd
@@ -306,7 +306,7 @@ extension MarkdownSyntax {
                 isEmptyBody: isBlank(units, range: task.bodyRange),
                 nextPrefix: indent + Token.uncheckedPrefix
             )
-        case let .bullet(indentRange, markerRange):
+        case let .bullet(indentRange, markerRange, _):
             let indent = sliceString(units, range: indentRange)
             let marker = sliceString(units, range: markerRange)
             let bodyRange = NSRange(location: NSMaxRange(markerRange), length: max(0, lineEnd - NSMaxRange(markerRange)))
@@ -493,6 +493,24 @@ extension MarkdownSyntax {
             spaces += 1
         }
         return spaces
+    }
+
+    /// Counts visual leading indentation columns in `text`, expanding each tab to `Token.tabIndentWidth`
+    /// so hanging indents match TextKit's `defaultTabInterval` on pasted tab-indented lists.
+    static func visualIndentWidth(in text: NSString, range: NSRange) -> Int {
+        let clamped = range.clamped(toUTF16Length: text.length)
+        var cursor = clamped.location
+        let limit = NSMaxRange(clamped)
+        var width = 0
+        while cursor < limit {
+            switch text.character(at: cursor) {
+            case CodeUnit.space: width += 1
+            case CodeUnit.tab: width += Token.tabIndentWidth
+            default: return width
+            }
+            cursor += 1
+        }
+        return width
     }
 
     private static func visualIndent(_ units: [UInt16], range: NSRange) -> Int {

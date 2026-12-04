@@ -5,18 +5,20 @@ let app = NSApplication.shared
 // Hide dock icon (LSUIElement behavior)
 NSApp.setActivationPolicy(.accessory)
 
+let delegate: NSApplicationDelegate
 #if DEBUG
-    if let dogfoodConfig = ScratchpadDogfoodRunner.Configuration.fromEnvironment() {
-        let dogfoodDelegate = ScratchpadDogfoodAppDelegate(configuration: dogfoodConfig)
-        app.delegate = dogfoodDelegate
-        app.run()
-    } else {
-        let appDelegate = AppDelegate()
-        app.delegate = appDelegate
-        app.run()
+    switch ScratchpadDogfoodRunner.Configuration.fromEnvironment() {
+    case .inactive:
+        delegate = AppDelegate()
+    case let .run(configuration):
+        delegate = ScratchpadDogfoodAppDelegate(configuration: configuration)
+    case let .invalid(reason):
+        ScratchpadDogfoodRunner.logConfigurationError(reason)
+        Darwin.exit(EXIT_FAILURE)
     }
 #else
-    let appDelegate = AppDelegate()
-    app.delegate = appDelegate
-    app.run()
+    delegate = AppDelegate()
 #endif
+
+app.delegate = delegate
+app.run()

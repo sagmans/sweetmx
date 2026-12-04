@@ -35,11 +35,11 @@ struct ScratchpadView: View {
         let shape = RoundedRectangle(cornerRadius: ScratchpadTokens.Layout.cornerRadius)
         VStack(spacing: 0) {
             ScratchpadHeaderBar(taskSummary: model.taskSummary, onDismiss: model.onDismiss)
-                .scratchpadDogfoodFrame(.header)
+                .scratchpadChrome(ScratchpadTokens.Identifier.header)
             Divider()
             if let banner = model.banner {
                 ScratchpadBannerBar(banner: banner, onRetry: model.retry, onStartFresh: model.startFresh)
-                    .scratchpadDogfoodFrame(.banner)
+                    .scratchpadChrome(ScratchpadTokens.Identifier.banner)
                 Divider()
             }
             ZStack(alignment: .topLeading) {
@@ -48,31 +48,32 @@ struct ScratchpadView: View {
                     Text(ScratchpadTokens.Copy.placeholder)
                         .font(ScratchpadTokens.Typography.placeholder)
                         .foregroundStyle(ScratchpadTokens.Palette.placeholderInk)
-                        .scratchpadDogfoodFrame(.placeholder)
+                        .scratchpadChrome(ScratchpadTokens.Identifier.placeholder)
                         .padding(.leading, ScratchpadTokens.Layout.placeholderLeadingOffset)
                         .padding(.top, ScratchpadTokens.Layout.placeholderTopOffset)
                         .allowsHitTesting(false)
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .scratchpadDogfoodFrame(.editor)
             Divider()
             ScratchpadFooterBar(canClearDone: model.canClearDone, onClearDone: model.clearDoneTasks)
-                .scratchpadDogfoodFrame(.footer)
+                .scratchpadChrome(ScratchpadTokens.Identifier.footer)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .scratchpadDogfoodRootCoordinateSpace()
-        .scratchpadSurface(in: shape, reduceTransparency: reduceTransparency, scrimOpacity: surfaceScrimOpacity)
-        .overlay {
-            shape
-                .strokeBorder(
-                    ScratchpadTokens.Palette.accentTint.opacity(hairlineOpacity),
-                    lineWidth: DesignTokens.Metrics.hairline
-                )
-                .allowsHitTesting(false)
-        }
-        .clipShape(shape)
-        .panelPresentation(isPresented: model.isPresented)
+        #if DEBUG
+            .coordinateSpace(name: ScratchpadDogfoodFrameRegistry.coordinateSpaceName)
+        #endif
+            .scratchpadSurface(in: shape, reduceTransparency: reduceTransparency, scrimOpacity: surfaceScrimOpacity)
+            .overlay {
+                shape
+                    .strokeBorder(
+                        ScratchpadTokens.Palette.accentTint.opacity(hairlineOpacity),
+                        lineWidth: DesignTokens.Metrics.hairline
+                    )
+                    .allowsHitTesting(false)
+            }
+            .clipShape(shape)
+            .panelPresentation(isPresented: model.isPresented)
     }
 }
 
@@ -88,7 +89,7 @@ private struct ScratchpadHeaderBar: View {
                 Text(ScratchpadTokens.Copy.title)
                     .font(ScratchpadTokens.Typography.headerTitle)
                     .foregroundStyle(.primary)
-                    .scratchpadDogfoodFrame(.headerTitle)
+                    .scratchpadChrome(ScratchpadTokens.Identifier.headerTitle)
                     .allowsHitTesting(false)
 
                 if taskSummary.total > 0 {
@@ -108,7 +109,7 @@ private struct ScratchpadHeaderBar: View {
                         completed: taskSummary.completed,
                         total: taskSummary.total
                     ))
-                    .scratchpadDogfoodFrame(.headerBadge)
+                    .scratchpadChrome(ScratchpadTokens.Identifier.headerBadge)
                     .allowsHitTesting(false)
                 }
 
@@ -128,7 +129,7 @@ private struct ScratchpadHeaderBar: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(ScratchpadTokens.Copy.closeLabel)
-                .scratchpadDogfoodFrame(.headerClose)
+                .scratchpadChrome(ScratchpadTokens.Identifier.headerClose)
             }
             .padding(.horizontal, ScratchpadTokens.Layout.horizontalPadding)
         }
@@ -158,14 +159,14 @@ private struct ScratchpadBannerBar: View {
                 Button(ScratchpadTokens.Copy.retry, action: onRetry)
                     .controlSize(.small)
                     .launcherButtonStyle()
-                    .scratchpadDogfoodFrame(.bannerRetry)
+                    .scratchpadChrome(ScratchpadTokens.Identifier.bannerRetry)
             }
             if banner.canStartFresh {
                 Button(ScratchpadTokens.Copy.startFresh, role: .destructive, action: onStartFresh)
                     .controlSize(.small)
                     .tint(DesignTokens.Palette.destructiveAction)
                     .launcherButtonStyle(prominent: true)
-                    .scratchpadDogfoodFrame(.bannerStartFresh)
+                    .scratchpadChrome(ScratchpadTokens.Identifier.bannerStartFresh)
             }
         }
         .padding(.horizontal, ScratchpadTokens.Layout.bannerHorizontalPadding)
@@ -185,17 +186,17 @@ private struct ScratchpadFooterBar: View {
                 keys: [.text(ScratchpadTokens.Copy.taskKeyCap, spokenAs: ScratchpadTokens.Copy.taskKeySpoken)],
                 action: ScratchpadTokens.Copy.actionTask
             )
-            .scratchpadDogfoodFrame(.footerTaskHint)
+            .scratchpadChrome(ScratchpadTokens.Identifier.footerTaskHint)
             KeyCapHint(
                 keys: [.text(ScratchpadTokens.Copy.boldKeyCap, spokenAs: ScratchpadTokens.Copy.boldKeySpoken)],
                 action: ScratchpadTokens.Copy.actionBold
             )
-            .scratchpadDogfoodFrame(.footerBoldHint)
+            .scratchpadChrome(ScratchpadTokens.Identifier.footerBoldHint)
             KeyCapHint(
                 keys: [.text(DesignTokens.Copy.escapeKeyCap, spokenAs: DesignTokens.Copy.escapeKeySpoken)],
                 action: DesignTokens.Copy.actionClose
             )
-            .scratchpadDogfoodFrame(.footerCloseHint)
+            .scratchpadChrome(ScratchpadTokens.Identifier.footerCloseHint)
             Spacer(minLength: 0)
             if canClearDone {
                 Button(ScratchpadTokens.Copy.clearDone, action: onClearDone)
@@ -204,8 +205,7 @@ private struct ScratchpadFooterBar: View {
                     .lineLimit(1)
                     .fixedSize(horizontal: true, vertical: false)
                     .foregroundStyle(ScratchpadTokens.Palette.accentInk)
-                    .accessibilityIdentifier(ScratchpadTokens.Identifier.clearDone)
-                    .scratchpadDogfoodFrame(.footerClearDone)
+                    .scratchpadChrome(ScratchpadTokens.Identifier.clearDone)
             }
         }
         .font(DesignTokens.Typography.footer)
@@ -233,24 +233,6 @@ private struct WindowDragHandle: NSViewRepresentable {
     }
 }
 
-/// Identifies chrome elements tracked during isolated debug dogfood geometry measurements.
-enum ScratchpadDogfoodFrameKey {
-    case header
-    case headerTitle
-    case headerBadge
-    case headerClose
-    case banner
-    case bannerRetry
-    case bannerStartFresh
-    case editor
-    case placeholder
-    case footer
-    case footerTaskHint
-    case footerBoldHint
-    case footerCloseHint
-    case footerClearDone
-}
-
 private extension View {
     /// Applies Liquid Glass with a calm readability scrim, or a solid surface under Reduce Transparency.
     @ViewBuilder
@@ -270,21 +252,14 @@ private extension View {
         }
     }
 
-    @inline(__always)
-    func scratchpadDogfoodRootCoordinateSpace() -> some View {
+    /// Tags chrome elements with their production accessibility identifier (and debug geometry probe when active).
+    @ViewBuilder
+    func scratchpadChrome(_ identifier: String) -> some View {
         #if DEBUG
-            coordinateSpace(name: ScratchpadDogfoodFrameRegistry.coordinateSpaceName)
+            accessibilityIdentifier(identifier)
+                .modifier(ScratchpadDogfoodFrameProbe(identifier: identifier))
         #else
-            self
-        #endif
-    }
-
-    @inline(__always)
-    func scratchpadDogfoodFrame(_ key: ScratchpadDogfoodFrameKey) -> some View {
-        #if DEBUG
-            modifier(ScratchpadDogfoodFrameProbe(key: key))
-        #else
-            self
+            accessibilityIdentifier(identifier)
         #endif
     }
 }

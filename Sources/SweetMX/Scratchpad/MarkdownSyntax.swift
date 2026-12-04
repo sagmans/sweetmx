@@ -18,18 +18,30 @@ nonisolated enum MarkdownSyntax {
         let bodyRange: NSRange
     }
 
-    /// Whether a fenced code delimiter line opens or closes its enclosing block.
-    enum CodeFenceRole: Equatable, Sendable {
-        case opening
-        case closing
+    /// Closed set of Markdown unordered bullet markers supported by Quick Scratchpad.
+    enum BulletMarker: Hashable, Sendable {
+        case dash
+        case asterisk
+        case plus
     }
 
-    /// Role and UTF-16 ranges for a fenced code delimiter line (` ```swift ` or closing ` ``` `).
-    struct CodeFenceLine: Equatable, Sendable {
-        let role: CodeFenceRole
-        let markerRange: NSRange
-        let languageRange: NSRange
-        let backtickCount: Int
+    /// Role and metadata for a fenced code delimiter line (` ```swift ` or closing ` ``` `).
+    enum CodeFence: Equatable, Sendable {
+        case opening(backtickCount: Int, languageRange: NSRange)
+        case closing(backtickCount: Int)
+
+        var isOpening: Bool {
+            if case .opening = self {
+                return true
+            }
+            return false
+        }
+
+        var backtickCount: Int {
+            switch self {
+            case let .opening(count, _), let .closing(count): count
+            }
+        }
     }
 
     /// Classification of a single document line, carrying UTF-16 ranges for its syntax markers.
@@ -37,10 +49,10 @@ nonisolated enum MarkdownSyntax {
         case paragraph
         case heading(level: Int, markerRange: NSRange)
         case task(TaskLine)
-        case bullet(indentRange: NSRange, markerRange: NSRange)
+        case bullet(indentRange: NSRange, markerRange: NSRange, marker: BulletMarker)
         case ordered(indentRange: NSRange, markerRange: NSRange, number: Int)
         case blockquote(markerRange: NSRange)
-        case codeFence(CodeFenceLine)
+        case codeFence(CodeFence)
         case codeBlockLine
     }
 
@@ -297,7 +309,7 @@ nonisolated enum MarkdownSyntax {
         return (count: cursor - firstNonSpace, afterBackticks: cursor)
     }
 
-    private static func parseOpeningFence(_ units: [UInt16], range: NSRange) -> CodeFenceLine? {
+    private static func parseOpeningFence(_ units: [UInt16], range: NSRange) -> CodeFence? {
         let run = leadingBacktickRun(units, range: range)
         guard run.count >= Token.minFenceBackticks else { return nil }
         // Per CommonMark, a backtick fence's info string cannot contain backticks (keeps ```code``` inline).
@@ -314,15 +326,13 @@ nonisolated enum MarkdownSyntax {
         while infoEnd > infoStart, isHorizontalSpace(units[infoEnd - 1]) {
             infoEnd -= 1
         }
-        return CodeFenceLine(
-            role: .opening,
-            markerRange: NSRange(location: range.location, length: infoStart - range.location),
-            languageRange: NSRange(location: infoStart, length: max(0, infoEnd - infoStart)),
-            backtickCount: run.count
+        return .opening(
+            backtickCount: run.count,
+            languageRange: NSRange(location: infoStart, length: max(0, infoEnd - infoStart))
         )
     }
 
-    private static func parseClosingFence(_ units: [UInt16], range: NSRange, minBackticks: Int) -> CodeFenceLine? {
+    private static func parseClosingFence(_ units: [UInt16], range: NSRange, minBackticks: Int) -> CodeFence? {
         let run = leadingBacktickRun(units, range: range)
         guard run.count >= minBackticks else { return nil }
         let end = NSMaxRange(range)
@@ -331,12 +341,7 @@ nonisolated enum MarkdownSyntax {
             guard isHorizontalSpace(units[cursor]) else { return nil }
             cursor += 1
         }
-        return CodeFenceLine(
-            role: .closing,
-            markerRange: range,
-            languageRange: NSRange(location: end, length: 0),
-            backtickCount: run.count
-        )
+        return .closing(backtickCount: run.count)
     }
 
     private static func classifyLine(_ units: [UInt16], range: NSRange) -> LineKind {
@@ -411,12 +416,17 @@ nonisolated enum MarkdownSyntax {
     }
 
     private static func parseBullet(_ units: [UInt16], indentRange: NSRange, start: Int, end: Int) -> LineKind? {
-        guard start + Token.doubleMarkerLength <= end else { return nil }
-        let unit = units[start]
-        guard unit == CodeUnit.dash || unit == CodeUnit.asterisk || unit == CodeUnit.plus,
+        guard start + Token.doubleMarkerLength <= end,
               units[start + Token.singleMarkerLength] == CodeUnit.space
         else { return nil }
-        return .bullet(indentRange: indentRange, markerRange: NSRange(location: start, length: Token.doubleMarkerLength))
+        let marker: BulletMarker
+        switch units[start] {
+        case CodeUnit.dash: marker = .dash
+        case CodeUnit.asterisk: marker = .asterisk
+        case CodeUnit.plus: marker = .plus
+        default: return nil
+        }
+        return .bullet(indentRange: indentRange, markerRange: NSRange(location: start, length: Token.doubleMarkerLength), marker: marker)
     }
 
     private static func parseOrdered(_ units: [UInt16], indentRange: NSRange, start: Int, end: Int) -> LineKind? {
@@ -447,7 +457,7 @@ nonisolated enum MarkdownSyntax {
             return NSRange(location: start, length: max(0, lineEnd - start))
         case let .task(task):
             return task.bodyRange
-        case let .bullet(_, markerRange), let .ordered(_, markerRange, _):
+        case let .bullet(_, markerRange, _), let .ordered(_, markerRange, _):
             let start = NSMaxRange(markerRange)
             return NSRange(location: start, length: max(0, lineEnd - start))
         case .codeFence, .codeBlockLine:
