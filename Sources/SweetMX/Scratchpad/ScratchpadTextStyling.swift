@@ -144,12 +144,7 @@ final class ScratchpadStyler {
         lastTaskSummary = summary
         lastActiveLines = activeLines
         hasCodeBlocks = lines.contains { Self.isCodeLine($0.kind) }
-        hasBlockquotes = lines.contains {
-            if case .blockquote = $0.kind {
-                return true
-            }
-            return false
-        }
+        hasBlockquotes = lines.contains { Self.isBlockquote($0.kind) }
 
         let styles = ScratchpadStylePalette.shared
         textView.undoManager?.disableUndoRegistration()
@@ -454,15 +449,10 @@ final class ScratchpadStyler {
         let styles = context.styles
         switch span.kind {
         case .bold, .italic:
-            let emphasis = styles.emphasisStyle(
-                bold: span.kind == .bold,
-                for: context.lineKind,
-                isCompletedTask: context.isCompletedTask
+            storage.addAttributes(
+                styles.emphasisAttributes(bold: span.kind == .bold, for: context.lineKind),
+                range: span.contentRange
             )
-            storage.addAttribute(.font, value: emphasis.font, range: span.contentRange)
-            if let color = emphasis.color {
-                storage.addAttribute(.foregroundColor, value: color, range: span.contentRange)
-            }
         case .strikethrough:
             storage.addAttributes(styles.completedTaskAttributes, range: span.contentRange)
         case .inlineCode:
@@ -503,6 +493,13 @@ final class ScratchpadStyler {
         case .codeFence, .codeBlockLine: true
         default: false
         }
+    }
+
+    private static func isBlockquote(_ kind: MarkdownSyntax.LineKind) -> Bool {
+        if case .blockquote = kind {
+            return true
+        }
+        return false
     }
 
     /// Lines strictly outside the edited UTF-16 range share identical bytes; because `MarkdownSyntax.parse`
@@ -657,7 +654,6 @@ final class ScratchpadStyler {
         let insetY = ScratchpadTokens.Editor.codeBlockVerticalInset
         let radius = ScratchpadTokens.Editor.codeBlockCornerRadius
         let pair = ScratchpadTokens.Editor.pairFactor
-        let verticalInsets = codeBlockVerticalInsets(for: slice)
 
         let continuesAbove = slice.startIndex == slice.lineRange.lowerBound
             && slice.startIndex > 0
@@ -671,7 +667,7 @@ final class ScratchpadStyler {
         if continuesAbove {
             topY = slice.viewport.minY - radius - insetY
         } else if let topRect {
-            topY = topRect.minY - verticalInsets.top
+            topY = topRect.minY - insetY
         } else {
             return nil
         }
@@ -679,12 +675,12 @@ final class ScratchpadStyler {
         let bottomY: CGFloat
         if continuesBelow {
             bottomY = slice.viewport.maxY + radius + insetY
-        } else if slice.endIndex == slice.startIndex, let topRect {
-            bottomY = topRect.maxY + verticalInsets.bottom
-        } else if let bottomRect = singleLineFragmentRect(in: textView, at: slice.endIndex) {
-            bottomY = bottomRect.maxY + verticalInsets.bottom
-        } else if let topRect {
-            bottomY = topRect.maxY + verticalInsets.bottom
+        } else if let bottom = resolveCodeBlockBottom(slice, topRect: topRect, in: textView) {
+            let trailingSpacing = trailingParagraphSpacing(
+                for: parsedLines[bottom.index],
+                style: ScratchpadStylePalette.shared.codeParagraph
+            )
+            bottomY = bottom.rect.maxY - trailingSpacing + insetY
         } else {
             return nil
         }
@@ -699,20 +695,23 @@ final class ScratchpadStyler {
         )
     }
 
-    /// Computes vertical card insets while preventing overlap with an adjacent preceding blockquote
-    /// bar and compensating for the trailing line/paragraph spacing TextKit 1 embeds on newline-terminated lines.
-    private func codeBlockVerticalInsets(for slice: CodeBlockSlice) -> (top: CGFloat, bottom: CGFloat) {
-        let insetY = ScratchpadTokens.Editor.codeBlockVerticalInset
-        let topInset: CGFloat = if slice.startIndex > 0, case .blockquote = parsedLines[slice.startIndex - 1].kind {
-            min(insetY, ScratchpadTokens.Editor.blockquoteBarVerticalInset)
-        } else {
-            insetY
+    private func resolveCodeBlockBottom(
+        _ slice: CodeBlockSlice,
+        topRect: NSRect?,
+        in textView: ScratchpadTextView
+    ) -> (index: Int, rect: NSRect)? {
+        if slice.endIndex == slice.startIndex, let topRect {
+            return (slice.startIndex, topRect)
         }
-        let endLine = parsedLines[slice.endIndex]
-        let hasTrailingNewline = endLine.fullRange.length > endLine.range.length
-        let codeParagraph = ScratchpadStylePalette.shared.codeParagraph
-        let trailingSpacing = hasTrailingNewline ? (codeParagraph.lineSpacing + codeParagraph.paragraphSpacing) : 0
-        return (top: topInset, bottom: max(0, insetY - trailingSpacing))
+        if let bottomRect = singleLineFragmentRect(in: textView, at: slice.endIndex) {
+            return (slice.endIndex, bottomRect)
+        }
+        return topRect.map { (slice.startIndex, $0) }
+    }
+
+    /// Returns the trailing line and paragraph spacing TextKit 1 embeds into a newline-terminated line fragment.
+    private func trailingParagraphSpacing(for line: MarkdownSyntax.LineInfo, style: NSParagraphStyle) -> CGFloat {
+        line.fullRange.length > line.range.length ? (style.lineSpacing + style.paragraphSpacing) : 0
     }
 
     private func rebuildBlockquoteBarRects(in textView: ScratchpadTextView, lineRange: ClosedRange<Int>) {
@@ -724,18 +723,21 @@ final class ScratchpadStyler {
         let leadingOffset = ScratchpadTokens.Editor.blockquoteBarLeadingOffset
         let insetY = ScratchpadTokens.Editor.blockquoteBarVerticalInset
         let pair = ScratchpadTokens.Editor.pairFactor
+        let quoteStyle = ScratchpadStylePalette.shared.blockquoteParagraph
         var rects: [NSRect] = []
 
         for index in lineRange {
             let line = parsedLines[index]
-            guard case .blockquote = line.kind,
+            guard Self.isBlockquote(line.kind),
                   let lineRect = textKit1Rect(in: textView, forUTF16Range: line.range, useLineFragments: true)
             else { continue }
+            let continuesBelow = index + 1 < parsedLines.count && Self.isBlockquote(parsedLines[index + 1].kind)
+            let trailingTrim = continuesBelow ? 0 : trailingParagraphSpacing(for: line, style: quoteStyle)
             rects.append(NSRect(
                 x: textView.textContainerOrigin.x + leadingOffset,
                 y: lineRect.minY + insetY,
                 width: barWidth,
-                height: max(barWidth, lineRect.height - insetY * pair)
+                height: max(barWidth, lineRect.height - trailingTrim - insetY * pair)
             ))
         }
         blockquoteBarRects = rects

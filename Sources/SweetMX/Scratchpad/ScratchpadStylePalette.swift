@@ -24,8 +24,8 @@ final class ScratchpadStylePalette {
     }
 
     private struct HeadingStyle {
-        let boldFont: NSFont
-        let italicFont: NSFont
+        let boldAttributes: [NSAttributedString.Key: Any]
+        let italicAttributes: [NSAttributedString.Key: Any]
         let paragraph: NSParagraphStyle
         let attributes: [NSAttributedString.Key: Any]
     }
@@ -65,10 +65,10 @@ final class ScratchpadStylePalette {
     let codeBlockAttributes: [NSAttributedString.Key: Any]
     let blockquoteAttributes: [NSAttributedString.Key: Any]
 
-    private let bodyBoldFont: NSFont
-    private let bodyItalicFont: NSFont
-    private let boldColor: NSColor
-    private let italicColor: NSColor
+    private let boldAttributes: [NSAttributedString.Key: Any]
+    private let italicAttributes: [NSAttributedString.Key: Any]
+    private let dimmedBoldAttributes: [NSAttributedString.Key: Any]
+    private let dimmedItalicAttributes: [NSAttributedString.Key: Any]
     private let headings: [HeadingStyle]
     private var hangingIndentCache: [HangingIndentKey: NSParagraphStyle] = [:]
 
@@ -80,8 +80,6 @@ final class ScratchpadStylePalette {
         syntaxMutedColor = color(palette.syntax)
         completedColor = color(palette.completed)
         linkColor = color(palette.link)
-        boldColor = color(palette.bold)
-        italicColor = color(palette.italic)
         codeBlockBackground = color(palette.codeBlockBackground)
         codeBlockBorder = color(palette.codeBlockBorder)
         blockquoteBar = color(palette.blockquoteBar)
@@ -89,8 +87,12 @@ final class ScratchpadStylePalette {
         checkboxCheckmark = color(palette.checkboxCheckmark)
 
         let fontManager = NSFontManager.shared
-        bodyBoldFont = fontManager.convert(bodyFont, toHaveTrait: .boldFontMask)
-        bodyItalicFont = fontManager.convert(bodyFont, toHaveTrait: .italicFontMask)
+        let bodyBoldFont = fontManager.convert(bodyFont, toHaveTrait: .boldFontMask)
+        let bodyItalicFont = fontManager.convert(bodyFont, toHaveTrait: .italicFontMask)
+        boldAttributes = [.font: bodyBoldFont, .foregroundColor: color(palette.bold)]
+        italicAttributes = [.font: bodyItalicFont, .foregroundColor: color(palette.italic)]
+        dimmedBoldAttributes = [.font: bodyBoldFont]
+        dimmedItalicAttributes = [.font: bodyItalicFont]
 
         let body = NSMutableParagraphStyle()
         body.lineSpacing = ScratchpadTokens.Editor.lineSpacing
@@ -169,8 +171,8 @@ final class ScratchpadStylePalette {
             style.paragraphSpacing = ScratchpadTokens.Editor.paragraphSpacing
             style.paragraphSpacingBefore = spec.spacingBefore
             builtHeadings.append(HeadingStyle(
-                boldFont: fontManager.convert(font, toHaveTrait: .boldFontMask),
-                italicFont: fontManager.convert(font, toHaveTrait: .italicFontMask),
+                boldAttributes: [.font: fontManager.convert(font, toHaveTrait: .boldFontMask)],
+                italicAttributes: [.font: fontManager.convert(font, toHaveTrait: .italicFontMask)],
                 paragraph: style,
                 attributes: [
                     .font: font,
@@ -190,19 +192,18 @@ final class ScratchpadStylePalette {
         headings[headingIndex(for: level)].paragraph
     }
 
-    /// Resolves the font and optional foreground tint for bold/italic spans while preserving heading
-    /// hierarchy and completed-task dimming.
-    func emphasisStyle(
-        bold: Bool,
-        for kind: MarkdownSyntax.LineKind,
-        isCompletedTask: Bool
-    ) -> (font: NSFont, color: NSColor?) {
-        if case let .heading(level, _) = kind {
+    /// Returns cached emphasis attributes for bold/italic spans while preserving heading ink
+    /// and completed-task dimming derived directly from `kind`.
+    func emphasisAttributes(bold: Bool, for kind: MarkdownSyntax.LineKind) -> [NSAttributedString.Key: Any] {
+        switch kind {
+        case let .heading(level, _):
             let heading = headings[headingIndex(for: level)]
-            return (bold ? heading.boldFont : heading.italicFont, nil)
+            return bold ? heading.boldAttributes : heading.italicAttributes
+        case let .task(task) where task.checked:
+            return bold ? dimmedBoldAttributes : dimmedItalicAttributes
+        case .paragraph, .task, .bullet, .ordered, .blockquote, .codeFence, .codeBlockLine:
+            return bold ? boldAttributes : italicAttributes
         }
-        let font = bold ? bodyBoldFont : bodyItalicFont
-        return (font, isCompletedTask ? nil : (bold ? boldColor : italicColor))
     }
 
     /// Returns a cached paragraph style for a list line, clamping visual indentation to prevent

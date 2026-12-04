@@ -124,15 +124,12 @@ extension DesignTokens.Palette {
         }
     }
 
-    /// SwiftUI dynamic color backed by an appearance-aware sRGB `DynamicRGBA` swatch.
-    static func dynamicColor(_ swatch: DesignTokens.DynamicRGBA) -> Color {
-        Color(nsColor: dynamicNSColor(swatch))
-    }
-
     /// A color that resolves to one of two fixed opaque sRGB values by appearance, so snapshots stay stable
     /// and the palette does not depend on the display profile.
     static func dynamicColor(light: (CGFloat, CGFloat, CGFloat), dark: (CGFloat, CGFloat, CGFloat)) -> Color {
-        dynamicColor((light: (light.0, light.1, light.2, fixedAlpha), dark: (dark.0, dark.1, dark.2, fixedAlpha)))
+        Color(nsColor: dynamicNSColor(
+            (light: (light.0, light.1, light.2, fixedAlpha), dark: (dark.0, dark.1, dark.2, fixedAlpha))
+        ))
     }
 }
 

@@ -116,7 +116,8 @@ enum ScratchpadTokens {
         static let checkboxCheckmark: DesignTokens.DynamicRGBA = ((1, 1, 1, opaque), (0.10, 0.08, 0.15, opaque))
         /// Soft lavender placeholder tint keeping the empty-editor hint legible over Liquid Glass.
         static let placeholderInk = DesignTokens.Palette.dynamicColor(
-            ((0.38, 0.30, 0.52, opaque), (0.72, 0.66, 0.86, opaque))
+            light: (0.38, 0.30, 0.52),
+            dark: (0.72, 0.66, 0.86)
         )
     }
 
