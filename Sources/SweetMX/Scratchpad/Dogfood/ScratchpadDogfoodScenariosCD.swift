@@ -9,6 +9,11 @@
 
     /// Group C (Bullets & Ordered Lists) and Group D (Multi-Line Fenced Code Blocks) scenarios.
     enum ScratchpadDogfoodScenariosCD {
+        private enum SampleConst {
+            static let tallBlockLines = 40
+            static let tallMidScrollFraction: CGFloat = 0.5
+        }
+
         static func runAll(on harness: ScratchpadDogfoodHarness) async {
             await runGroupC(on: harness)
             await runGroupD(on: harness)
@@ -79,7 +84,9 @@
                 let expected = "9. Ninth\n  10. Tenth\n11. Eleventh"
                 let exactMatch = harness.textView.string == expected
                 let shot = await harness.captureScreenshot(named: id)
-                let metrics = [DogfoodMetricJSON(name: "list.return_tab_exact", passed: exactMatch, value: exactMatch ? 1 : 0, threshold: "== 1", unit: "bool", detail: exactMatch ? "matched" : "got: \(harness.textView.string)")] + shot.metrics
+                let metrics = [
+                    DogfoodMetricJSON.flag("list.return_tab_exact", passed: exactMatch, detail: exactMatch ? "matched" : "got: \(harness.textView.string)"),
+                ] + shot.metrics
                 return (shot.path.map { [$0] } ?? [], metrics)
             }
         }
@@ -116,11 +123,11 @@
                 let inactiveShot = await harness.captureScreenshot(named: "\(id)_inactive", contrastZones: zones)
                 var metrics = ScratchpadDogfoodMetrics.measureCodeBlocks(in: harness.textView, expectedCardCount: 1, expectInactiveFencesCollapsed: true) + inactiveShot.metrics
 
-                let fenceLoc = (doc as NSString).range(of: "```swift").location + 2
+                let fenceLoc = (doc as NSString).range(of: "```swift").location + MarkdownSyntax.Token.doubleMarkerLength
                 await harness.moveCaret(toUTF16: fenceLoc)
-                let activeFont = harness.textView.textStorage?.attribute(.font, at: fenceLoc, effectiveRange: nil) as? NSFont
+                let activeFontSize = (harness.textView.textStorage?.attribute(.font, at: fenceLoc, effectiveRange: nil) as? NSFont)?.pointSize ?? 0
                 let activeShot = await harness.captureScreenshot(named: "\(id)_active")
-                metrics.append(DogfoodMetricJSON(name: "code.active_fence_revealed", passed: (activeFont?.pointSize ?? 0) >= 10, value: Double(activeFont?.pointSize ?? 0), threshold: ">= 10.0", unit: "pt"))
+                metrics.append(.atLeast("code.active_fence_revealed", value: activeFontSize, minimum: ScratchpadDogfoodThreshold.activeFenceMinFontSize))
                 metrics.append(contentsOf: activeShot.metrics)
                 await harness.moveCaret(toUTF16: 0)
                 return ([inactiveShot.path, activeShot.path].compactMap(\.self), metrics)
@@ -134,10 +141,35 @@
                 await harness.typeText("Intro line\n```swift\nlet a = 1\n\n    let b = a + 2\n```\nAfter prose")
                 let parityOK = await verifyIncrementalParity(on: harness)
                 let shot = await harness.captureScreenshot(named: id)
-                let metrics = [DogfoodMetricJSON(name: "code.incremental_parity", passed: parityOK, value: parityOK ? 1 : 0, threshold: "== 1", unit: "bool")]
+                let metrics = [DogfoodMetricJSON.flag("code.incremental_parity", passed: parityOK)]
                     + ScratchpadDogfoodMetrics.measureCodeBlocks(in: harness.textView, expectedCardCount: 1, expectInactiveFencesCollapsed: true)
                     + shot.metrics
                 return (shot.path.map { [$0] } ?? [], metrics)
+            }
+        }
+
+        private struct FenceDocSpec {
+            let id: String
+            let title: String
+            let doc: String
+            var expectedCards = 1
+            var expectCollapsed = true
+            var caretAtEnd = false
+        }
+
+        private static func runFenceDocumentScenario(
+            _ spec: FenceDocSpec,
+            on harness: ScratchpadDogfoodHarness,
+            extraMetrics: () -> [DogfoodMetricJSON] = { [] }
+        ) async {
+            let selection = spec.caretAtEnd ? NSRange(location: (spec.doc as NSString).length, length: 0) : NSRange(location: 0, length: 0)
+            await harness.runDocumentScenario(id: spec.id, group: "D", title: spec.title, doc: spec.doc, selection: selection) {
+                extraMetrics()
+                    + ScratchpadDogfoodMetrics.measureCodeBlocks(
+                        in: harness.textView,
+                        expectedCardCount: spec.expectedCards,
+                        expectInactiveFencesCollapsed: spec.expectCollapsed
+                    )
             }
         }
 
@@ -154,19 +186,20 @@
             ```
             Prose after code.
             """
-            await harness.runDocumentScenario(
-                id: "D04_fence_internal_blank_and_wrapping",
-                group: "D",
-                title: "Internal blank lines, wrapping & Markdown lookalikes inside fences",
-                doc: doc
+            await runFenceDocumentScenario(
+                FenceDocSpec(
+                    id: "D04_fence_internal_blank_and_wrapping",
+                    title: "Internal blank lines, wrapping & Markdown lookalikes inside fences",
+                    doc: doc
+                ),
+                on: harness
             ) {
                 let snap = harness.textView.debugGeometrySnapshot()
                 let zeroTasks = snap.checkboxTargets.isEmpty && harness.controller.model.taskSummary.total == 0
-                let zeroQuotes = snap.blockquoteBarRects.isEmpty
                 return [
-                    DogfoodMetricJSON(name: "code.no_lookalike_tasks", passed: zeroTasks, value: Double(snap.checkboxTargets.count), threshold: "== 0", unit: "count"),
-                    DogfoodMetricJSON(name: "code.no_lookalike_quotes", passed: zeroQuotes, value: Double(snap.blockquoteBarRects.count), threshold: "== 0", unit: "count"),
-                ] + ScratchpadDogfoodMetrics.measureCodeBlocks(in: harness.textView, expectedCardCount: 1, expectInactiveFencesCollapsed: true)
+                    DogfoodMetricJSON.equal("code.no_lookalike_tasks", value: snap.checkboxTargets.count, expected: 0, passed: zeroTasks),
+                    .equal("code.no_lookalike_quotes", value: snap.blockquoteBarRects.count, expected: 0),
+                ]
             }
         }
 
@@ -185,28 +218,31 @@
             ```
             End line.
             """
-            await harness.runDocumentScenario(
-                id: "D05_fence_adjacent_blocks",
-                group: "D",
-                title: "Adjacent fenced code blocks (0-blank and 1-blank) render as distinct cards",
-                doc: doc
-            ) {
-                ScratchpadDogfoodMetrics.measureCodeBlocks(in: harness.textView, expectedCardCount: 3, expectInactiveFencesCollapsed: true)
-            }
+            await runFenceDocumentScenario(
+                FenceDocSpec(
+                    id: "D05_fence_adjacent_blocks",
+                    title: "Adjacent fenced code blocks (0-blank and 1-blank) render as distinct cards",
+                    doc: doc,
+                    expectedCards: 3
+                ),
+                on: harness
+            )
         }
 
         private static func runFenceUnclosedEOF(on harness: ScratchpadDogfoodHarness) async {
             let doc = "Unclosed block:\n```js\nconst value = 42;\n"
-            await harness.runDocumentScenario(
-                id: "D06_fence_unclosed_at_eof",
-                group: "D",
-                title: "Unclosed fence at EOF with trailing empty line",
-                doc: doc,
-                selection: NSRange(location: (doc as NSString).length, length: 0)
+            await runFenceDocumentScenario(
+                FenceDocSpec(
+                    id: "D06_fence_unclosed_at_eof",
+                    title: "Unclosed fence at EOF with trailing empty line",
+                    doc: doc,
+                    expectCollapsed: false,
+                    caretAtEnd: true
+                ),
+                on: harness
             ) {
                 let caretH = ScratchpadDogfoodMetrics.caretRect(in: harness.textView, atUTF16: (doc as NSString).length)?.height ?? 0
-                return [DogfoodMetricJSON(name: "code.unclosed_eof_caret_height", passed: caretH >= ScratchpadDogfoodThreshold.minCaretHeight, value: Double(caretH), threshold: ">= 14.0", unit: "pt")]
-                    + ScratchpadDogfoodMetrics.measureCodeBlocks(in: harness.textView, expectedCardCount: 1, expectInactiveFencesCollapsed: false)
+                return [.atLeast("code.unclosed_eof_caret_height", value: caretH, minimum: ScratchpadDogfoodThreshold.minCaretHeight)]
             }
         }
 
@@ -220,14 +256,14 @@
             ````
             Back to normal text.
             """
-            await harness.runDocumentScenario(
-                id: "D07_fence_four_backtick_nested",
-                group: "D",
-                title: "Four-backtick outer fence containing literal 3-backtick lines",
-                doc: doc
-            ) {
-                ScratchpadDogfoodMetrics.measureCodeBlocks(in: harness.textView, expectedCardCount: 1, expectInactiveFencesCollapsed: true)
-            }
+            await runFenceDocumentScenario(
+                FenceDocSpec(
+                    id: "D07_fence_four_backtick_nested",
+                    title: "Four-backtick outer fence containing literal 3-backtick lines",
+                    doc: doc
+                ),
+                on: harness
+            )
         }
 
         private static func runFenceDeleteReaddCloser(on harness: ScratchpadDogfoodHarness) async {
@@ -235,9 +271,9 @@
             await harness.runScenario(id: id, group: "D", title: "Deleting & re-adding closing fence updates downstream tasks cleanly") {
                 let doc = "Top\n```swift\nlet x = 1\n```\n- [ ] Task below fence"
                 await harness.loadDocument(doc, selection: NSRange(location: 0, length: 0))
-                let closeEnd = (doc as NSString).range(of: "\n```\n").location + 4
-                await harness.moveCaret(toUTF16: closeEnd)
-                await harness.pressBackspace(count: 3)
+                let closeRange = (doc as NSString).range(of: "\n```\n")
+                await harness.moveCaret(toUTF16: closeRange.location + MarkdownSyntax.Token.minFenceBackticks + 1)
+                await harness.pressBackspace(count: MarkdownSyntax.Token.minFenceBackticks)
                 let tasksWhileOpen = harness.controller.model.taskSummary.total
                 await harness.typeText("```")
                 await harness.moveCaret(toUTF16: 0)
@@ -245,9 +281,9 @@
                 let parityOK = await verifyIncrementalParity(on: harness)
                 let shot = await harness.captureScreenshot(named: id)
                 let metrics = [
-                    DogfoodMetricJSON(name: "code.tasks_drop_when_unclosed", passed: tasksWhileOpen == 0, value: Double(tasksWhileOpen), threshold: "== 0", unit: "count"),
-                    DogfoodMetricJSON(name: "code.tasks_restore_on_reclose", passed: tasksAfterReclose == 1, value: Double(tasksAfterReclose), threshold: "== 1", unit: "count"),
-                    DogfoodMetricJSON(name: "code.reclose_incremental_parity", passed: parityOK, value: parityOK ? 1 : 0, threshold: "== 1", unit: "bool"),
+                    DogfoodMetricJSON.equal("code.tasks_drop_when_unclosed", value: tasksWhileOpen, expected: 0),
+                    .equal("code.tasks_restore_on_reclose", value: tasksAfterReclose, expected: 1),
+                    .flag("code.reclose_incremental_parity", passed: parityOK),
                 ] + ScratchpadDogfoodMetrics.measureCodeBlocks(in: harness.textView, expectedCardCount: 1, expectInactiveFencesCollapsed: true) + shot.metrics
                 return (shot.path.map { [$0] } ?? [], metrics)
             }
@@ -256,27 +292,27 @@
         private static func runFenceTall40Scroll(on harness: ScratchpadDogfoodHarness) async {
             let id = "D09_fence_tall_40_lines_scroll"
             await harness.runScenario(id: id, group: "D", title: "40-line tall fenced code block scrolling & plain-text copy") {
-                let bodyLines = (1 ... 40).map { String(format: "let line%02d = computeStep(%d)", $0, $0) }.joined(separator: "\n")
+                let bodyLines = (1 ... SampleConst.tallBlockLines).map { String(format: "let line%02d = computeStep(%d)", $0, $0) }.joined(separator: "\n")
                 let doc = "Tall block header\n```swift\n\(bodyLines)\n```\nTall block footer"
                 await harness.loadDocument(doc, selection: NSRange(location: 0, length: 0))
                 let topShot = await harness.captureScreenshot(named: "\(id)_top")
-                await harness.scrollToFraction(0.5)
+                await harness.scrollToFraction(SampleConst.tallMidScrollFraction)
                 let midCards = harness.textView.debugGeometrySnapshot().codeBlockRects.count
                 let midShot = await harness.captureScreenshot(named: "\(id)_mid")
                 await harness.scrollToBottom()
                 let bottomCards = harness.textView.debugGeometrySnapshot().codeBlockRects.count
                 let bottomShot = await harness.captureScreenshot(named: "\(id)_bottom")
 
-                let pboard = NSPasteboard(name: NSPasteboard.Name("sweetmx.dogfood.\(UUID().uuidString)"))
-                await harness.setSelection(NSRange(location: 0, length: (doc as NSString).length))
-                let wrote = harness.textView.writeSelection(to: pboard, types: harness.textView.writablePasteboardTypes)
-                let plainOK = wrote && pboard.string(forType: .string) == doc && pboard.data(forType: .rtf) == nil
-                pboard.releaseGlobally()
+                let plainOK = await harness.withIsolatedPasteboard { pboard in
+                    await harness.setSelection(NSRange(location: 0, length: (doc as NSString).length))
+                    let wrote = harness.textView.writeSelection(to: pboard, types: harness.textView.writablePasteboardTypes)
+                    return wrote && pboard.string(forType: .string) == doc && pboard.data(forType: .rtf) == nil
+                }
 
                 let metrics = [
-                    DogfoodMetricJSON(name: "code.tall_mid_card_visible", passed: midCards == 1, value: Double(midCards), threshold: "== 1", unit: "count"),
-                    DogfoodMetricJSON(name: "code.tall_bottom_card_visible", passed: bottomCards == 1, value: Double(bottomCards), threshold: "== 1", unit: "count"),
-                    DogfoodMetricJSON(name: "code.plain_text_copy_exact", passed: plainOK, value: plainOK ? 1 : 0, threshold: "== 1", unit: "bool"),
+                    DogfoodMetricJSON.equal("code.tall_mid_card_visible", value: midCards, expected: 1),
+                    .equal("code.tall_bottom_card_visible", value: bottomCards, expected: 1),
+                    .flag("code.plain_text_copy_exact", passed: plainOK),
                 ] + topShot.metrics + midShot.metrics + bottomShot.metrics
                 return ([topShot.path, midShot.path, bottomShot.path].compactMap(\.self), metrics)
             }
@@ -291,14 +327,15 @@
             ```
             - [ ] Task immediately after untagged fence
             """
-            await harness.runDocumentScenario(
-                id: "D10_fence_no_language_tag",
-                group: "D",
-                title: "Untagged ``` code block collapses both fences cleanly with balanced padding",
-                doc: doc
+            await runFenceDocumentScenario(
+                FenceDocSpec(
+                    id: "D10_fence_no_language_tag",
+                    title: "Untagged ``` code block collapses both fences cleanly with balanced padding",
+                    doc: doc
+                ),
+                on: harness
             ) {
-                ScratchpadDogfoodMetrics.measureCodeBlocks(in: harness.textView, expectedCardCount: 1, expectInactiveFencesCollapsed: true)
-                    + ScratchpadDogfoodMetrics.measureTaskCheckboxes(in: harness.textView)
+                ScratchpadDogfoodMetrics.measureTaskCheckboxes(in: harness.textView)
             }
         }
 

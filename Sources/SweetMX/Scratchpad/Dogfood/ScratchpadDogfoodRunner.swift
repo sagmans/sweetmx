@@ -1,7 +1,7 @@
 // Top-level orchestrator for isolated Quick Scratchpad real-app dogfood runs.
 //
 // Executes all matching scenarios from Groups A–F, writes `report.json` and `summary.txt` into the
-// verified `0700` output directory, and returns overall pass/fail status without console printing.
+// verified `0700` output directory with explicit failure propagation, and returns pass/fail status.
 
 #if DEBUG
     import Darwin
@@ -13,6 +13,10 @@
         typealias Configuration = ScratchpadDogfoodConfiguration
 
         private static let logger = Logger(subsystem: LogSubsystem.name, category: "scratchpad-dogfood-runner")
+
+        static func logConfigurationError(_ reason: String) {
+            logger.error("Quick Scratchpad dogfood configuration rejected: \(reason, privacy: .public)")
+        }
 
         static func run(harness: ScratchpadDogfoodHarness) async -> Bool {
             await ScratchpadDogfoodScenariosAB.runAll(on: harness)
@@ -38,25 +42,34 @@
                 scenarios: scenarios
             )
 
-            writeReport(report, to: harness.configuration.outputDir)
-            return !scenarios.isEmpty && passedScenarios == scenarios.count
+            let wroteReport = writeReport(report, to: harness.configuration.outputDir)
+            return wroteReport && !scenarios.isEmpty && passedScenarios == scenarios.count
         }
 
-        private static func writeReport(_ report: DogfoodReportJSON, to outputDir: URL) {
+        private static func writeReport(_ report: DogfoodReportJSON, to outputDir: URL) -> Bool {
             let encoder = JSONEncoder()
             encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
             let reportURL = outputDir.appendingPathComponent("report.json")
-            if let data = try? encoder.encode(report) {
-                try? data.write(to: reportURL, options: .atomic)
-                _ = chmod(reportURL.path, ScratchpadDogfoodThreshold.fileMode)
-            } else {
-                logger.error("Failed to encode Quick Scratchpad dogfood JSON report")
-            }
-
             let summaryURL = outputDir.appendingPathComponent("summary.txt")
-            let text = renderSummary(report)
-            try? Data(text.utf8).write(to: summaryURL, options: .atomic)
-            _ = chmod(summaryURL.path, ScratchpadDogfoodThreshold.fileMode)
+
+            do {
+                let data = try encoder.encode(report)
+                try data.write(to: reportURL, options: .atomic)
+                guard chmod(reportURL.path, ScratchpadDogfoodThreshold.fileMode) == 0 else {
+                    logger.error("Failed to chmod report.json to 0600")
+                    return false
+                }
+                let text = renderSummary(report)
+                try Data(text.utf8).write(to: summaryURL, options: .atomic)
+                guard chmod(summaryURL.path, ScratchpadDogfoodThreshold.fileMode) == 0 else {
+                    logger.error("Failed to chmod summary.txt to 0600")
+                    return false
+                }
+                return true
+            } catch {
+                logger.error("Failed to write Quick Scratchpad dogfood report: \(error.localizedDescription, privacy: .public)")
+                return false
+            }
         }
 
         private static func renderSummary(_ report: DogfoodReportJSON) -> String {

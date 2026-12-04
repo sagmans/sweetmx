@@ -1,7 +1,7 @@
 // Isolated debug-only configuration, thresholds, frame registry, and report schema for Quick Scratchpad dogfooding.
 //
 // Compiled exclusively in DEBUG builds so `make release-check` proves zero dogfood code ships in Release.
-// Enforces fail-closed `0700` owner-only directory verification before any isolated run reads or writes disk.
+// Enforces fail-closed `0700` owner-only directory verification and rejects live Application Support paths.
 
 #if DEBUG
     import AppKit
@@ -9,14 +9,42 @@
     import Foundation
     import SwiftUI
 
-    /// Thresholds governing quantitative pass/fail gates across all Quick Scratchpad dogfood scenarios.
+    /// Thresholds, panel sizes, and sampling constants governing Quick Scratchpad dogfood scenarios.
     enum ScratchpadDogfoodThreshold {
         static let directoryMode: mode_t = 0o700
         static let fileMode: mode_t = 0o600
+        static let unsafeFileMode: mode_t = 0o644
         static let othersMask: mode_t = 0o077
         static let permissionMask: mode_t = 0o7777
+
+        static let minPanelSize = CGSize(width: 320, height: 420)
+        static let defaultPanelSize = ScratchpadTokens.Layout.defaultSize
+        static let widePanelSize = CGSize(width: 680, height: 640)
+        static let backdropInitialSide: CGFloat = 760
+        static let backdropInsetMargin: CGFloat = 48
+
         static let backingScaleMinimum: CGFloat = 2.0
         static let captureMarginPoints: CGFloat = 16
+        static let retinaPixelTolerance = 2
+        static let clickReleaseDelaySeconds: TimeInterval = 0.005
+        static let metricRoundingScale: Double = 1000
+        static let sentinelFailureValue: CGFloat = 99
+        static let visibleAlphaFloor: CGFloat = 0.05
+        static let activeFenceMinFontSize: CGFloat = 10.0
+        static let caretWidth: CGFloat = 2.0
+        static let overLimitExtraBytes = 64
+        static let bodyClickOffsetX: CGFloat = 60
+
+        static let contrastSampleMaxWidth: CGFloat = 180
+        static let contrastBackgroundGapX: CGFloat = 8
+        static let contrastBackgroundRightMargin: CGFloat = 56
+        static let contrastBackgroundWidth: CGFloat = 32
+        static let contrastBackgroundInsetY: CGFloat = 2
+        static let contrastBackgroundMinHeight: CGFloat = 6
+        static let placeholderContrastGapY: CGFloat = 18
+        static let placeholderContrastBGWidth: CGFloat = 140
+        static let placeholderContrastBGHeight: CGFloat = 18
+
         static let placeholderMaxDX: CGFloat = 0.5
         static let placeholderMaxDY: CGFloat = 1.0
         static let checkboxMaxVerticalOffset: CGFloat = 0.5
@@ -54,117 +82,126 @@
         static let filter = "SWEETMX_SCRATCHPAD_DOGFOOD_FILTER"
     }
 
+    /// Launch decision returned by `ScratchpadDogfoodConfiguration.fromEnvironment()` so `main.swift` owns process exit.
+    enum ScratchpadDogfoodLaunch: Sendable {
+        case inactive
+        case run(ScratchpadDogfoodConfiguration)
+        case invalid(String)
+    }
+
     /// Validated directory configuration parsed from environment variables for an isolated dogfood run.
     struct ScratchpadDogfoodConfiguration: Sendable {
         let workDir: URL
         let outputDir: URL
         let filterPrefixes: [String]
 
-        /// Parses dogfood environment variables and fails closed unless both directories are owned `0700` folders.
-        static func fromEnvironment() -> ScratchpadDogfoodConfiguration? {
+        /// Parses dogfood environment variables and fails closed unless both directories are owned `0700`
+        /// non-symlink folders strictly outside SweetMX's live `Application Support` directory.
+        static func fromEnvironment() -> ScratchpadDogfoodLaunch {
             let env = ProcessInfo.processInfo.environment
             guard let rawWork = env[ScratchpadDogfoodEnv.workDir], !rawWork.isEmpty else {
-                return nil
+                return .inactive
             }
             let rawOut = env[ScratchpadDogfoodEnv.outputDir] ?? rawWork
-            guard isVerifiedPrivateDirectory(rawWork), isVerifiedPrivateDirectory(rawOut) else {
-                Darwin.exit(EXIT_FAILURE)
+            guard isVerifiedPrivateDirectory(rawWork) else {
+                return .invalid("Work directory failed non-symlink owner-0700 verification: \(rawWork)")
+            }
+            guard isVerifiedPrivateDirectory(rawOut) else {
+                return .invalid("Output directory failed non-symlink owner-0700 verification: \(rawOut)")
+            }
+            let liveDataRoot = AppDataLocation.directoryURL().path
+            if isInsideOrEqual(path: rawWork, root: liveDataRoot) || isInsideOrEqual(path: rawOut, root: liveDataRoot) {
+                return .invalid("Refusing to run dogfood inside live SweetMX Application Support directory")
             }
             let rawFilter = env[ScratchpadDogfoodEnv.filter] ?? ""
             let prefixes = rawFilter
                 .split(separator: ",")
                 .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
                 .filter { !$0.isEmpty }
-            return ScratchpadDogfoodConfiguration(
-                workDir: URL(fileURLWithPath: rawWork, isDirectory: true),
-                outputDir: URL(fileURLWithPath: rawOut, isDirectory: true),
+            return .run(ScratchpadDogfoodConfiguration(
+                workDir: URL(fileURLWithPath: stripTrailingSlashes(rawWork), isDirectory: true),
+                outputDir: URL(fileURLWithPath: stripTrailingSlashes(rawOut), isDirectory: true),
                 filterPrefixes: prefixes
-            )
+            ))
+        }
+
+        /// Strips trailing slashes (preserving `"/"`) so `lstat` never silently follows a symlinked directory path.
+        static func stripTrailingSlashes(_ path: String) -> String {
+            var trimmed = path
+            while trimmed.count > 1, trimmed.hasSuffix("/") {
+                trimmed.removeLast()
+            }
+            return trimmed
         }
 
         /// Verifies via `lstat` that `path` is an existing non-symlink directory owned by this user with `0700` mode.
         static func isVerifiedPrivateDirectory(_ path: String) -> Bool {
+            let clean = stripTrailingSlashes(path)
             var info = stat()
-            guard lstat(path, &info) == 0 else { return false }
+            guard lstat(clean, &info) == 0 else { return false }
             return (info.st_mode & mode_t(S_IFMT)) == mode_t(S_IFDIR)
                 && info.st_uid == geteuid()
                 && (info.st_mode & ScratchpadDogfoodThreshold.othersMask) == 0
         }
 
+        /// Canonicalizes both paths and returns true when `path` equals or resides inside `root`.
+        private static func isInsideOrEqual(path: String, root: String) -> Bool {
+            let resolvedPath = URL(fileURLWithPath: stripTrailingSlashes(path)).standardizedFileURL.resolvingSymlinksInPath().path
+            let resolvedRoot = URL(fileURLWithPath: stripTrailingSlashes(root)).standardizedFileURL.resolvingSymlinksInPath().path
+            return resolvedPath == resolvedRoot || resolvedPath.hasPrefix(resolvedRoot + "/")
+        }
+
+        /// Matches scenarios by case-insensitive prefix so group filters (e.g. `"D"`) match only Group D.
         func matches(scenarioID: String) -> Bool {
             guard !filterPrefixes.isEmpty else { return true }
-            return filterPrefixes.contains { prefix in
-                scenarioID.localizedCaseInsensitiveContains(prefix) || scenarioID.hasPrefix(prefix)
+            let loweredID = scenarioID.lowercased()
+            return filterPrefixes.contains { loweredID.hasPrefix($0.lowercased()) }
+        }
+    }
+
+    /// Live registry capturing SwiftUI chrome frames in the root panel coordinate space when dogfood mode is active.
+    final class ScratchpadDogfoodFrameRegistry {
+        static let shared = ScratchpadDogfoodFrameRegistry()
+        nonisolated static let coordinateSpaceName = "ScratchpadDogfoodRootSpace"
+
+        var isEnabled = false
+        private var frames: [String: CGRect] = [:]
+
+        func record(_ identifier: String, frame: CGRect) {
+            frames[identifier] = frame
+        }
+
+        func remove(_ identifier: String) {
+            frames.removeValue(forKey: identifier)
+        }
+
+        func frame(for identifier: String) -> CGRect? {
+            frames[identifier]
+        }
+    }
+
+    /// Zero-overhead SwiftUI modifier reporting chrome frames via `.onGeometryChange` strictly during dogfood runs.
+    struct ScratchpadDogfoodFrameProbe: ViewModifier {
+        let identifier: String
+
+        func body(content: Content) -> some View {
+            if ScratchpadDogfoodFrameRegistry.shared.isEnabled {
+                content
+                    .onGeometryChange(for: CGRect.self) { proxy in
+                        proxy.frame(in: .named(ScratchpadDogfoodFrameRegistry.coordinateSpaceName))
+                    } action: { updated in
+                        ScratchpadDogfoodFrameRegistry.shared.record(identifier, frame: updated)
+                    }
+                    .onDisappear {
+                        ScratchpadDogfoodFrameRegistry.shared.remove(identifier)
+                    }
+            } else {
+                content
             }
         }
     }
 
-    /// Live registry capturing SwiftUI chrome frames in the root panel coordinate space during dogfood runs.
-    final class ScratchpadDogfoodFrameRegistry {
-        static let shared = ScratchpadDogfoodFrameRegistry()
-        static let coordinateSpaceName = "ScratchpadDogfoodRootSpace"
-
-        private var frames: [ScratchpadDogfoodFrameKey: CGRect] = [:]
-
-        func record(_ key: ScratchpadDogfoodFrameKey, frame: CGRect) {
-            frames[key] = frame
-        }
-
-        func remove(_ key: ScratchpadDogfoodFrameKey) {
-            frames.removeValue(forKey: key)
-        }
-
-        func frame(for key: ScratchpadDogfoodFrameKey) -> CGRect? {
-            frames[key]
-        }
-
-        func reset() {
-            frames.removeAll()
-        }
-    }
-
-    /// Zero-layout-impact SwiftUI modifier reporting a chrome subview's frame into `ScratchpadDogfoodFrameRegistry`.
-    struct ScratchpadDogfoodFrameProbe: ViewModifier {
-        let key: ScratchpadDogfoodFrameKey
-
-        func body(content: Content) -> some View {
-            content.background(
-                GeometryReader { proxy in
-                    let frame = proxy.frame(in: .named(ScratchpadDogfoodFrameRegistry.coordinateSpaceName))
-                    Color.clear
-                        .onAppear {
-                            ScratchpadDogfoodFrameRegistry.shared.record(key, frame: frame)
-                        }
-                        .onChange(of: frame) { _, updated in
-                            ScratchpadDogfoodFrameRegistry.shared.record(key, frame: updated)
-                        }
-                        .onDisappear {
-                            ScratchpadDogfoodFrameRegistry.shared.remove(key)
-                        }
-                }
-            )
-        }
-    }
-
     // MARK: - Structured JSON Report Schema
-
-    struct DogfoodRectJSON: Codable, Sendable {
-        let x: Double
-        let y: Double
-        let width: Double
-        let height: Double
-
-        init(_ rect: CGRect) {
-            x = Self.round2(rect.origin.x)
-            y = Self.round2(rect.origin.y)
-            width = Self.round2(rect.size.width)
-            height = Self.round2(rect.size.height)
-        }
-
-        private static func round2(_ value: CGFloat) -> Double {
-            (Double(value) * 100).rounded() / 100
-        }
-    }
 
     struct DogfoodMetricJSON: Codable, Sendable {
         let name: String
@@ -175,12 +212,90 @@
         let detail: String
 
         init(name: String, passed: Bool, value: Double, threshold: String, unit: String, detail: String = "") {
+            let scale = ScratchpadDogfoodThreshold.metricRoundingScale
             self.name = name
             self.passed = passed
-            self.value = (value * 1000).rounded() / 1000
+            self.value = (value * scale).rounded() / scale
             self.threshold = threshold
             self.unit = unit
             self.detail = detail
+        }
+
+        static func flag(_ name: String, passed: Bool, detail: String = "") -> DogfoodMetricJSON {
+            DogfoodMetricJSON(name: name, passed: passed, value: passed ? 1 : 0, threshold: "== 1", unit: "bool", detail: detail)
+        }
+
+        static func equal(
+            _ name: String,
+            value: Int,
+            expected: Int,
+            unit: String = "count",
+            passed: Bool? = nil,
+            detail: String = ""
+        ) -> DogfoodMetricJSON {
+            DogfoodMetricJSON(
+                name: name,
+                passed: passed ?? (value == expected),
+                value: Double(value),
+                threshold: "== \(expected)",
+                unit: unit,
+                detail: detail
+            )
+        }
+
+        static func atMost(
+            _ name: String,
+            value: CGFloat,
+            limit: CGFloat,
+            unit: String = "pt",
+            passed: Bool? = nil,
+            detail: String = ""
+        ) -> DogfoodMetricJSON {
+            DogfoodMetricJSON(
+                name: name,
+                passed: passed ?? (value <= limit),
+                value: Double(value),
+                threshold: "<= \(limit)",
+                unit: unit,
+                detail: detail
+            )
+        }
+
+        static func atLeast(
+            _ name: String,
+            value: CGFloat,
+            minimum: CGFloat,
+            unit: String = "pt",
+            passed: Bool? = nil,
+            detail: String = ""
+        ) -> DogfoodMetricJSON {
+            DogfoodMetricJSON(
+                name: name,
+                passed: passed ?? (value >= minimum),
+                value: Double(value),
+                threshold: ">= \(minimum)",
+                unit: unit,
+                detail: detail
+            )
+        }
+
+        static func inRange(
+            _ name: String,
+            value: CGFloat,
+            min: CGFloat,
+            max: CGFloat,
+            passed: Bool,
+            unit: String = "pt",
+            detail: String = ""
+        ) -> DogfoodMetricJSON {
+            DogfoodMetricJSON(
+                name: name,
+                passed: passed,
+                value: Double(value),
+                threshold: "[\(min), \(max)]",
+                unit: unit,
+                detail: detail
+            )
         }
     }
 

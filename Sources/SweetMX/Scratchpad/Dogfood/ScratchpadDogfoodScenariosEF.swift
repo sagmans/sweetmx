@@ -11,9 +11,21 @@
 
     /// Group E (Headings, Blockquotes, Inline & Links) and Group F (Mixed, Scroll, Persistence & Recovery) scenarios.
     enum ScratchpadDogfoodScenariosEF {
-        static let minSize = CGSize(width: 320, height: 420)
-        static let defaultSize = ScratchpadTokens.Layout.defaultSize
-        static let wideSize = CGSize(width: 680, height: 640)
+        private enum SampleConst {
+            static let scrollLineCount = 119
+            static let scrollTaskStride = 5
+            static let mixedCardCount = 2
+            static let headingPrefixUTF16 = 2
+        }
+
+        private struct MixedDocVariant {
+            let tag: String
+            let size: CGSize
+            let dark: Bool
+            let measureListLayout: Bool
+            let measureBlockquotes: Bool
+            let expectedCodeCards: Int?
+        }
 
         static func runAll(on harness: ScratchpadDogfoodHarness) async {
             await runGroupE(on: harness)
@@ -33,7 +45,8 @@
         private static func runHeadingsRhythm(on harness: ScratchpadDogfoodHarness) async {
             let id = "E01_headings_rhythm_and_active"
             guard harness.shouldRun(id) else { return }
-            await harness.configure(size: defaultSize, dark: true)
+            let size = ScratchpadDogfoodThreshold.defaultPanelSize
+            await harness.configure(size: size, dark: true)
             await harness.loadDocument("Body baseline at line zero", selection: NSRange(location: 0, length: 0))
             let bodyTopY = ScratchpadDogfoodMetrics.firstLineVisualTextRect(in: harness.textView, atUTF16: 0)?.minY ?? 0
 
@@ -46,25 +59,42 @@
             """
             let endLoc = (doc as NSString).length
             await harness.loadDocument(doc, selection: NSRange(location: endLoc, length: 0))
-            let h1TopY = ScratchpadDogfoodMetrics.firstLineVisualTextRect(in: harness.textView, atUTF16: 2)?.minY ?? 0
+            let h1TopY = ScratchpadDogfoodMetrics.firstLineVisualTextRect(in: harness.textView, atUTF16: SampleConst.headingPrefixUTF16)?.minY ?? 0
             let h1ExtraTop = max(0, h1TopY - bodyTopY)
             let storage = harness.textView.textStorage
-            let h1Size = (storage?.attribute(.font, at: 2, effectiveRange: nil) as? NSFont)?.pointSize ?? 0
+            let h1Size = (storage?.attribute(.font, at: SampleConst.headingPrefixUTF16, effectiveRange: nil) as? NSFont)?.pointSize ?? 0
             let h2Size = (storage?.attribute(.font, at: (doc as NSString).range(of: "Section Two").location, effectiveRange: nil) as? NSFont)?.pointSize ?? 0
             let h3Size = (storage?.attribute(.font, at: (doc as NSString).range(of: "Subsection Three").location, effectiveRange: nil) as? NSFont)?.pointSize ?? 0
             let bodySize = ScratchpadStylePalette.shared.bodyFont.pointSize
             let scaleOrdered = h1Size > h2Size && h2Size > h3Size && h3Size > bodySize
 
             let darkShot = await harness.captureScreenshot(named: "\(id)_dark")
-            await harness.configure(size: defaultSize, dark: false)
+            await harness.configure(size: size, dark: false)
             await harness.loadDocument(doc, selection: NSRange(location: endLoc, length: 0))
             let lightShot = await harness.captureScreenshot(named: "\(id)_light")
 
             let metrics = [
-                DogfoodMetricJSON(name: "heading.line0_extra_top_offset", passed: h1ExtraTop <= ScratchpadDogfoodThreshold.headingLine0MaxTopDelta, value: Double(h1ExtraTop), threshold: "<= 2.0", unit: "pt", detail: String(format: "h1Top=%.2f bodyTop=%.2f", h1TopY, bodyTopY)),
-                DogfoodMetricJSON(name: "heading.scale_hierarchy", passed: scaleOrdered, value: Double(h1Size), threshold: "H1>H2>H3>Body", unit: "pt", detail: String(format: "H1=%.1f H2=%.1f H3=%.1f Body=%.1f", h1Size, h2Size, h3Size, bodySize)),
+                DogfoodMetricJSON.atMost(
+                    "heading.line0_extra_top_offset",
+                    value: h1ExtraTop,
+                    limit: ScratchpadDogfoodThreshold.headingLine0MaxTopDelta,
+                    detail: String(format: "h1Top=%.2f bodyTop=%.2f", h1TopY, bodyTopY)
+                ),
+                DogfoodMetricJSON(
+                    name: "heading.scale_hierarchy",
+                    passed: scaleOrdered,
+                    value: Double(h1Size),
+                    threshold: "H1>H2>H3>Body",
+                    unit: "pt",
+                    detail: String(format: "H1=%.1f H2=%.1f H3=%.1f Body=%.1f", h1Size, h2Size, h3Size, bodySize)
+                ),
             ] + darkShot.metrics + lightShot.metrics
-            harness.recordScenario(id: id, group: "E", title: "Headings H1–H3 scale, line-0 top rhythm & inline emphasis", screenshots: [darkShot.path, lightShot.path].compactMap(\.self), metrics: metrics)
+            let meta = ScratchpadDogfoodHarness.VariantMetadata(
+                appearance: "dark+light",
+                backdrop: "cleanDark+cleanLight",
+                panelSize: "\(Int(size.width))x\(Int(size.height))"
+            )
+            harness.recordScenario(id: id, group: "E", title: "Headings H1–H3 scale, line-0 top rhythm & inline emphasis", metadata: meta, screenshots: [darkShot.path, lightShot.path].compactMap(\.self), metrics: metrics)
         }
 
         private static func runBlockquotesContinuous(on harness: ScratchpadDogfoodHarness) async {
@@ -98,17 +128,18 @@
                 title: "Inline bold, italic, strikethrough, code pills & Cmd+B toggle",
                 doc: doc,
                 caretAtEnd: true,
-                contrastLine: 0
-            ) { isDark in
-                guard !isDark else { return [] }
-                let range = (harness.textView.string as NSString).range(of: "word")
-                harness.textView.setSelectedRange(range)
-                _ = harness.textView.handleShortcut(.bold)
-                let wrapped = harness.textView.string.contains("**word**")
-                _ = harness.textView.handleShortcut(.bold)
-                let unwrapped = !harness.textView.string.contains("**word**")
-                return [DogfoodMetricJSON(name: "inline.cmd_b_toggle", passed: wrapped && unwrapped, value: (wrapped && unwrapped) ? 1 : 0, threshold: "== 1", unit: "bool")]
-            }
+                contrastLine: 0,
+                evaluate: { _ in [] },
+                postCapture: {
+                    let range = (harness.textView.string as NSString).range(of: "word")
+                    await harness.setSelection(range)
+                    await harness.triggerShortcut(.bold)
+                    let wrapped = harness.textView.string.contains("**word**")
+                    await harness.triggerShortcut(.bold)
+                    let unwrapped = !harness.textView.string.contains("**word**")
+                    return [.flag("inline.cmd_b_toggle", passed: wrapped && unwrapped)]
+                }
+            )
         }
 
         private static func runLinksPhantomWidth(on harness: ScratchpadDogfoodHarness) async {
@@ -130,8 +161,8 @@
                 let localNoLink = storage?.attribute(.link, at: (doc as NSString).range(of: "local").location, effectiveRange: nil) == nil
                 return [
                     ScratchpadDogfoodMetrics.measureLinkPhantomGap(in: harness.textView, labelText: "SpecDoc", followingWord: "NEXTWORD"),
-                    DogfoodMetricJSON(name: "link.safe_https_linked", passed: safeHasLink, value: safeHasLink ? 1 : 0, threshold: "== 1", unit: "bool"),
-                    DogfoodMetricJSON(name: "link.unsafe_schemes_blocked", passed: evilNoLink && localNoLink, value: (evilNoLink && localNoLink) ? 1 : 0, threshold: "== 1", unit: "bool"),
+                    .flag("link.safe_https_linked", passed: safeHasLink),
+                    .flag("link.unsafe_schemes_blocked", passed: evilNoLink && localNoLink),
                 ]
             }
         }
@@ -141,14 +172,17 @@
             await harness.runScenario(id: id, group: "E", title: "Caret height on empty paragraph, heading, quote, task & code lines") {
                 let doc = "\n# \n> \n- [ ] \n```\n\n```\n"
                 await harness.loadDocument(doc, selection: NSRange(location: 0, length: 0))
-                let probes = [0, 3, 6, 13, 18, (doc as NSString).length]
+                let parsedLines = harness.textView.debugGeometrySnapshot().parsedLines
+                let probes = parsedLines.map { NSMaxRange($0.range) }
                 var minH: CGFloat = .greatestFiniteMagnitude
                 for loc in probes {
                     await harness.moveCaret(toUTF16: loc)
                     minH = min(minH, ScratchpadDogfoodMetrics.caretRect(in: harness.textView, atUTF16: loc)?.height ?? 0)
                 }
                 let shot = await harness.captureScreenshot(named: id)
-                let metrics = [DogfoodMetricJSON(name: "caret.min_height_across_empty_lines", passed: minH >= ScratchpadDogfoodThreshold.minCaretHeight, value: Double(minH), threshold: ">= 14.0", unit: "pt")] + shot.metrics
+                let metrics = [
+                    DogfoodMetricJSON.atLeast("caret.min_height_across_empty_lines", value: minH, minimum: ScratchpadDogfoodThreshold.minCaretHeight),
+                ] + shot.metrics
                 return (shot.path.map { [$0] } ?? [], metrics)
             }
         }
@@ -190,37 +224,50 @@
             1. Run `make test` and `make release-check`
             10. Confirm 16/16 benchmark metrics stay within baseline
             """
+            let variants: [MixedDocVariant] = [
+                MixedDocVariant(tag: "320_dark", size: ScratchpadDogfoodThreshold.minPanelSize, dark: true, measureListLayout: false, measureBlockquotes: false, expectedCodeCards: nil),
+                MixedDocVariant(tag: "440_dark", size: ScratchpadDogfoodThreshold.defaultPanelSize, dark: true, measureListLayout: true, measureBlockquotes: true, expectedCodeCards: nil),
+                MixedDocVariant(tag: "440_light", size: ScratchpadDogfoodThreshold.defaultPanelSize, dark: false, measureListLayout: true, measureBlockquotes: true, expectedCodeCards: nil),
+                MixedDocVariant(tag: "680_dark", size: ScratchpadDogfoodThreshold.widePanelSize, dark: true, measureListLayout: false, measureBlockquotes: true, expectedCodeCards: SampleConst.mixedCardCount),
+            ]
             var shots: [String] = []
             var metrics: [DogfoodMetricJSON] = []
-            let configs: [(String, CGSize, Bool)] = [("320_dark", minSize, true), ("440_dark", defaultSize, true), ("440_light", defaultSize, false), ("680_dark", wideSize, true)]
-            for (tag, size, dark) in configs {
-                await harness.configure(size: size, dark: dark)
+            for variant in variants {
+                await harness.configure(size: variant.size, dark: variant.dark)
                 await harness.loadDocument(doc, selection: NSRange(location: 0, length: 0))
-                let shot = await harness.captureScreenshot(named: "\(id)_\(tag)")
-                if let p = shot.path {
-                    shots.append(p)
+                let shot = await harness.captureScreenshot(named: "\(id)_\(variant.tag)")
+                if let path = shot.path {
+                    shots.append(path)
                 }
-                if tag == "440_dark" || tag == "440_light" {
+                if variant.measureListLayout || variant.expectedCodeCards != nil {
                     metrics.append(contentsOf: ScratchpadDogfoodMetrics.measureTaskCheckboxes(in: harness.textView))
+                }
+                if variant.measureListLayout {
                     metrics.append(contentsOf: ScratchpadDogfoodMetrics.measureListHangingIndents(in: harness.textView))
+                }
+                if variant.measureBlockquotes {
                     metrics.append(contentsOf: ScratchpadDogfoodMetrics.measureBlockquotes(in: harness.textView, expectedGroups: 1))
-                } else if tag == "680_dark" {
-                    metrics.append(contentsOf: ScratchpadDogfoodMetrics.measureTaskCheckboxes(in: harness.textView))
-                    metrics.append(contentsOf: ScratchpadDogfoodMetrics.measureCodeBlocks(in: harness.textView, expectedCardCount: 2, expectInactiveFencesCollapsed: true))
-                    metrics.append(contentsOf: ScratchpadDogfoodMetrics.measureBlockquotes(in: harness.textView, expectedGroups: 1))
+                }
+                if let expectedCards = variant.expectedCodeCards {
+                    metrics.append(contentsOf: ScratchpadDogfoodMetrics.measureCodeBlocks(in: harness.textView, expectedCardCount: expectedCards, expectInactiveFencesCollapsed: true))
                 }
                 metrics.append(contentsOf: ScratchpadDogfoodMetrics.measureChromeFit(expectBadge: true, expectClearDone: true))
                 metrics.append(contentsOf: shot.metrics)
             }
-            harness.recordScenario(id: id, group: "F", title: "Realistic mixed to-do + code document across 320/440/680 Dark & Light", screenshots: shots, metrics: metrics)
+            let meta = ScratchpadDogfoodHarness.VariantMetadata(appearance: "dark+light", backdrop: "cleanDark+cleanLight", panelSize: "320/440/680")
+            harness.recordScenario(id: id, group: "F", title: "Realistic mixed to-do + code document across 320/440/680 Dark & Light", metadata: meta, screenshots: shots, metrics: metrics)
         }
 
         private static func runLongDoc120Scroll(on harness: ScratchpadDogfoodHarness) async {
             let id = "F02_long_doc_120_lines_scroll"
             await harness.runScenario(id: id, group: "F", title: "120-line document scroll, bottom breathing room & scrolled checkbox click") {
                 var lines = ["# 120-Line Scroll Stress Note"]
-                for i in 1 ... 119 {
-                    lines.append(i % 5 == 0 ? "- [ ] Milestone task \(i) verifying scrolled checkbox hit testing" : "Line \(i): calm note text for scroll viewport and bottom breathing-room check.")
+                for i in 1 ... SampleConst.scrollLineCount {
+                    lines.append(
+                        i % SampleConst.scrollTaskStride == 0
+                            ? "- [ ] Milestone task \(i) verifying scrolled checkbox hit testing"
+                            : "Line \(i): calm note text for scroll viewport and bottom breathing-room check."
+                    )
                 }
                 let doc = lines.joined(separator: "\n")
                 await harness.loadDocument(doc, selection: NSRange(location: 0, length: 0))
@@ -239,8 +286,13 @@
                     scrolledClickOK = after?.checked == !lastTarget.checked
                 }
                 let metrics = [
-                    DogfoodMetricJSON(name: "scroll.bottom_breathing_room", passed: bottomPad >= ScratchpadDogfoodThreshold.minScrollBottomPadding, value: Double(bottomPad), threshold: ">= 8.0", unit: "pt", detail: String(format: "clipMaxY=%.1f lastMaxY=%.1f", clipMaxY, lastLineRect?.maxY ?? 0)),
-                    DogfoodMetricJSON(name: "scroll.checkbox_click_works", passed: scrolledClickOK, value: scrolledClickOK ? 1 : 0, threshold: "== 1", unit: "bool"),
+                    DogfoodMetricJSON.atLeast(
+                        "scroll.bottom_breathing_room",
+                        value: bottomPad,
+                        minimum: ScratchpadDogfoodThreshold.minScrollBottomPadding,
+                        detail: String(format: "clipMaxY=%.1f lastMaxY=%.1f", clipMaxY, lastLineRect?.maxY ?? 0)
+                    ),
+                    .flag("scroll.checkbox_click_works", passed: scrolledClickOK),
                 ] + bottomShot.metrics
                 return (bottomShot.path.map { [$0] } ?? [], metrics)
             }
@@ -253,16 +305,17 @@
                 await harness.loadDocument(sample)
                 let tv = harness.textView
                 let typesOK = tv.writablePasteboardTypes == [.string] && tv.readablePasteboardTypes == [.string] && tv.acceptableDragTypes == [.string]
-                let pboard = NSPasteboard(name: NSPasteboard.Name("sweetmx.dogfood.\(UUID().uuidString)"))
-                pboard.clearContents()
-                pboard.setData(Data("<b>HTML</b>".utf8), forType: .html)
-                let rejectedRich = !tv.readSelection(from: pboard, type: .html) && !tv.readSelection(from: pboard, type: .rtf)
-                await harness.setSelection(NSRange(location: 0, length: (sample as NSString).length))
-                let copiedPlain = tv.writeSelection(to: pboard, types: [.string])
-                    && pboard.string(forType: .string) == sample
-                    && pboard.data(forType: .rtf) == nil
-                    && pboard.data(forType: .html) == nil
-                pboard.releaseGlobally()
+                let (rejectedRich, copiedPlain) = await harness.withIsolatedPasteboard { pboard -> (Bool, Bool) in
+                    pboard.clearContents()
+                    pboard.setData(Data("<b>HTML</b>".utf8), forType: .html)
+                    let rejected = !tv.readSelection(from: pboard, type: .html) && !tv.readSelection(from: pboard, type: .rtf)
+                    await harness.setSelection(NSRange(location: 0, length: (sample as NSString).length))
+                    let copied = tv.writeSelection(to: pboard, types: [.string])
+                        && pboard.string(forType: .string) == sample
+                        && pboard.data(forType: .rtf) == nil
+                        && pboard.data(forType: .html) == nil
+                    return (rejected, copied)
+                }
 
                 await harness.moveCaret(toUTF16: (sample as NSString).length)
                 await harness.typeText(" extra")
@@ -271,10 +324,10 @@
                 await harness.redo()
                 let redoOK = tv.string == sample + " extra"
                 return ([], [
-                    DogfoodMetricJSON(name: "clipboard.plain_types_only", passed: typesOK, value: typesOK ? 1 : 0, threshold: "== 1", unit: "bool"),
-                    DogfoodMetricJSON(name: "clipboard.rejects_html_rtf", passed: rejectedRich, value: rejectedRich ? 1 : 0, threshold: "== 1", unit: "bool"),
-                    DogfoodMetricJSON(name: "clipboard.copy_raw_markdown", passed: copiedPlain, value: copiedPlain ? 1 : 0, threshold: "== 1", unit: "bool"),
-                    DogfoodMetricJSON(name: "editor.undo_redo_roundtrip", passed: undoOK && redoOK, value: (undoOK && redoOK) ? 1 : 0, threshold: "== 1", unit: "bool"),
+                    .flag("clipboard.plain_types_only", passed: typesOK),
+                    .flag("clipboard.rejects_html_rtf", passed: rejectedRich),
+                    .flag("clipboard.copy_raw_markdown", passed: copiedPlain),
+                    .flag("editor.undo_redo_roundtrip", passed: undoOK && redoOK),
                 ])
             }
         }
@@ -291,8 +344,15 @@
                 let reopenedStore = ScratchpadStore(fileURL: fileURL)
                 let roundTripOK = reopenedStore.retryLoad() == .active && reopenedStore.latestText == content
                 return ([], [
-                    DogfoodMetricJSON(name: "persistence.file_mode_0600", passed: mode == ScratchpadDogfoodThreshold.fileMode, value: Double(mode), threshold: "== 0600", unit: "octal", detail: String(format: "mode=0%o", mode)),
-                    DogfoodMetricJSON(name: "persistence.reopen_exact_bytes", passed: roundTripOK, value: roundTripOK ? 1 : 0, threshold: "== 1", unit: "bool"),
+                    DogfoodMetricJSON(
+                        name: "persistence.file_mode_0600",
+                        passed: mode == ScratchpadDogfoodThreshold.fileMode,
+                        value: Double(mode),
+                        threshold: "== 0600",
+                        unit: "octal",
+                        detail: String(format: "mode=0%o", mode)
+                    ),
+                    .flag("persistence.reopen_exact_bytes", passed: roundTripOK),
                 ])
             }
         }
@@ -308,46 +368,60 @@
         }
 
         private static func checkOverLimitBanner(prefix: String, on harness: ScratchpadDogfoodHarness) async -> (path: String?, metrics: [DogfoodMetricJSON]) {
-            let oversized = String(repeating: "a", count: ScratchpadStore.maxBytes + 64)
+            let oversized = String(repeating: "a", count: ScratchpadStore.maxBytes + ScratchpadDogfoodThreshold.overLimitExtraBytes)
             harness.controller.model.store.updateText(oversized)
             await harness.settleLayout()
-            let ok = harness.controller.model.loadState == .overLimit && ScratchpadDogfoodFrameRegistry.shared.frame(for: .banner) != nil
+            let ok = harness.controller.model.loadState == .overLimit
+                && ScratchpadDogfoodFrameRegistry.shared.frame(for: ScratchpadTokens.Identifier.banner) != nil
             let shot = await harness.captureScreenshot(named: "\(prefix)_overlimit")
             // Restore clean saved state so subsequent disk-fault checks can call `retryLoad()` cleanly.
             harness.controller.model.store.updateText("Clean note")
             harness.controller.flushPendingPersistence()
             await harness.settleLayout()
-            return (shot.path, [DogfoodMetricJSON(name: "banner.over_limit_shown", passed: ok, value: ok ? 1 : 0, threshold: "== 1", unit: "bool")] + shot.metrics)
+            return (shot.path, [.flag("banner.over_limit_shown", passed: ok)] + shot.metrics)
         }
 
         private static func checkCorruptBanner(prefix: String, on harness: ScratchpadDogfoodHarness) async -> (path: String?, metrics: [DogfoodMetricJSON]) {
             let fileURL = harness.controller.model.store.fileURL
-            try? Data([0xFF, 0xFE, 0xFD]).write(to: fileURL)
-            _ = chmod(fileURL.path, ScratchpadDogfoodThreshold.fileMode)
+            let wrote = writeFixture(Data([0xFF, 0xFE, 0xFD]), to: fileURL, mode: ScratchpadDogfoodThreshold.fileMode)
             _ = harness.controller.model.store.retryLoad()
             await harness.settleLayout()
-            let shown = harness.controller.model.loadState == .corrupt && ScratchpadDogfoodFrameRegistry.shared.frame(for: .bannerStartFresh) != nil
+            let shown = wrote
+                && harness.controller.model.loadState == .corrupt
+                && ScratchpadDogfoodFrameRegistry.shared.frame(for: ScratchpadTokens.Identifier.bannerStartFresh) != nil
             let shot = await harness.captureScreenshot(named: "\(prefix)_corrupt")
             harness.controller.model.startFresh()
             await harness.settleLayout()
             let ok = shown && harness.controller.model.loadState == .active
-            return (shot.path, [DogfoodMetricJSON(name: "banner.corrupt_and_start_fresh", passed: ok, value: ok ? 1 : 0, threshold: "== 1", unit: "bool")] + shot.metrics)
+            return (shot.path, [.flag("banner.corrupt_and_start_fresh", passed: ok)] + shot.metrics)
         }
 
         private static func checkUnsafeBanner(prefix: String, on harness: ScratchpadDogfoodHarness) async -> (path: String?, metrics: [DogfoodMetricJSON]) {
             let fileURL = harness.controller.model.store.fileURL
-            try? Data("Safe after chmod".utf8).write(to: fileURL)
-            _ = chmod(fileURL.path, 0o644)
+            let wrote = writeFixture(Data("Safe after chmod".utf8), to: fileURL, mode: ScratchpadDogfoodThreshold.unsafeFileMode)
             _ = harness.controller.model.store.retryLoad()
             await harness.settleLayout()
             let reg = ScratchpadDogfoodFrameRegistry.shared
-            let shown = harness.controller.model.loadState == .refusedUnsafe && reg.frame(for: .bannerRetry) != nil && reg.frame(for: .bannerStartFresh) == nil
+            let ids = ScratchpadTokens.Identifier.self
+            let shown = wrote
+                && harness.controller.model.loadState == .refusedUnsafe
+                && reg.frame(for: ids.bannerRetry) != nil
+                && reg.frame(for: ids.bannerStartFresh) == nil
             let shot = await harness.captureScreenshot(named: "\(prefix)_unsafe")
-            _ = chmod(fileURL.path, ScratchpadDogfoodThreshold.fileMode)
+            let restoredMode = chmod(fileURL.path, ScratchpadDogfoodThreshold.fileMode) == 0
             harness.controller.model.retry()
             await harness.settleLayout()
-            let ok = shown && harness.controller.model.loadState == .active
-            return (shot.path, [DogfoodMetricJSON(name: "banner.unsafe_and_retry_recovers", passed: ok, value: ok ? 1 : 0, threshold: "== 1", unit: "bool")] + shot.metrics)
+            let ok = shown && restoredMode && harness.controller.model.loadState == .active
+            return (shot.path, [.flag("banner.unsafe_and_retry_recovers", passed: ok)] + shot.metrics)
+        }
+
+        private static func writeFixture(_ data: Data, to url: URL, mode: mode_t) -> Bool {
+            do {
+                try data.write(to: url)
+                return chmod(url.path, mode) == 0
+            } catch {
+                return false
+            }
         }
     }
 #endif

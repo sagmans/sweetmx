@@ -1,8 +1,8 @@
 // Retina `@2x` ScreenCaptureKit window capture and rendered-pixel WCAG 2.1 contrast analysis.
 //
 // Captures real WindowServer-composited pixels (including macOS 26 Liquid Glass over controlled
-// backdrops), verifies `@2x` Retina resolution, saves PNG evidence files, and computes contrast
-// ratios directly from the rendered sRGB pixels of text and local surface background regions.
+// backdrops), verifies `@2x` Retina resolution, saves PNG evidence files into a verified `0700`
+// screenshots subdirectory, and computes contrast ratios directly from rendered sRGB pixels.
 
 #if DEBUG
     import AppKit
@@ -52,16 +52,27 @@
 
         private let logger = Logger(subsystem: LogSubsystem.name, category: "scratchpad-dogfood-capture")
         private let screenshotsDir: URL
+        private let screenshotsDirValid: Bool
         private var cachedShareableDisplays: [SCDisplay] = []
         private var cachedTargetWindows: [CGWindowID: SCWindow] = [:]
 
         init(outputDir: URL) {
             screenshotsDir = outputDir.appendingPathComponent("screenshots", isDirectory: true)
-            try? FileManager.default.createDirectory(
-                at: screenshotsDir,
-                withIntermediateDirectories: true,
-                attributes: [.posixPermissions: ScratchpadDogfoodThreshold.directoryMode]
-            )
+            if !FileManager.default.fileExists(atPath: screenshotsDir.path) {
+                do {
+                    try FileManager.default.createDirectory(
+                        at: screenshotsDir,
+                        withIntermediateDirectories: false,
+                        attributes: [.posixPermissions: ScratchpadDogfoodThreshold.directoryMode]
+                    )
+                } catch {
+                    logger.error("Failed to create screenshots directory: \(error.localizedDescription, privacy: .public)")
+                }
+            }
+            screenshotsDirValid = ScratchpadDogfoodConfiguration.isVerifiedPrivateDirectory(screenshotsDir.path)
+            if !screenshotsDirValid {
+                logger.error("Screenshots directory failed non-symlink owner-0700 check")
+            }
         }
 
         /// Captures only our isolated backdrop window and `ScratchpadPanel` composited at `@2x` Retina
@@ -73,35 +84,28 @@
             screen: NSScreen,
             contrastZones: [DogfoodContrastZone] = []
         ) async -> DogfoodCaptureResult? {
-            guard let displayID = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID else {
-                logger.error("Unable to resolve CGDirectDisplayID for target screen")
+            guard screenshotsDirValid else {
+                logger.error("Skipping capture \(name, privacy: .public): screenshots directory failed security check")
                 return nil
             }
-            let targetIDs = [CGWindowID(backdropWindow.windowNumber), CGWindowID(panel.windowNumber)]
-            guard let (scDisplay, includedWindows) = await resolveDisplayAndWindows(displayID: displayID, windowIDs: targetIDs) else {
+            guard let displayID = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID,
+                  let backdropID = CGWindowID(exactly: backdropWindow.windowNumber),
+                  let panelID = CGWindowID(exactly: panel.windowNumber)
+            else {
+                logger.error("Unable to resolve display or window IDs for \(name, privacy: .public)")
+                return nil
+            }
+            guard let (scDisplay, includedWindows) = await resolveDisplayAndWindows(displayID: displayID, windowIDs: [backdropID, panelID]) else {
                 logger.error("ScreenCaptureKit did not return display or target windows for \(name, privacy: .public)")
                 return nil
             }
 
             let margin = ScratchpadDogfoodThreshold.captureMarginPoints
-            let captureCocoa = panel.frame.insetBy(dx: -margin, dy: -margin)
-            let primaryHeight = NSScreen.screens.first?.frame.height ?? screen.frame.height
-            let captureCG = CGRect(
-                x: captureCocoa.minX,
-                y: primaryHeight - captureCocoa.maxY,
-                width: captureCocoa.width,
-                height: captureCocoa.height
-            )
-            let sourceRect = CGRect(
-                x: max(0, captureCG.minX - scDisplay.frame.minX),
-                y: max(0, captureCG.minY - scDisplay.frame.minY),
-                width: min(captureCG.width, scDisplay.frame.width),
-                height: min(captureCG.height, scDisplay.frame.height)
-            )
-
+            let sourceRect = resolveSourceRect(for: panel, margin: margin, on: screen, display: scDisplay)
             let scale = max(ScratchpadDogfoodThreshold.backingScaleMinimum, screen.backingScaleFactor)
             let expectedW = Int((sourceRect.width * scale).rounded())
             let expectedH = Int((sourceRect.height * scale).rounded())
+            guard expectedW > 0, expectedH > 0 else { return nil }
 
             let filter = SCContentFilter(display: scDisplay, including: includedWindows)
             let config = SCStreamConfiguration()
@@ -142,6 +146,32 @@
             )
         }
 
+        private func resolveSourceRect(
+            for panel: NSWindow,
+            margin: CGFloat,
+            on screen: NSScreen,
+            display: SCDisplay
+        ) -> CGRect {
+            let captureCocoa = panel.frame.insetBy(dx: -margin, dy: -margin)
+            let primaryHeight = NSScreen.screens.first?.frame.height ?? screen.frame.height
+            let captureCG = CGRect(
+                x: captureCocoa.minX,
+                y: primaryHeight - captureCocoa.maxY,
+                width: captureCocoa.width,
+                height: captureCocoa.height
+            )
+            let originX = max(0, captureCG.minX - display.frame.minX)
+            let originY = max(0, captureCG.minY - display.frame.minY)
+            let remainingW = max(0, display.frame.width - originX)
+            let remainingH = max(0, display.frame.height - originY)
+            return CGRect(
+                x: originX,
+                y: originY,
+                width: min(captureCG.width, remainingW),
+                height: min(captureCG.height, remainingH)
+            )
+        }
+
         private func resolveDisplayAndWindows(
             displayID: CGDirectDisplayID,
             windowIDs: [CGWindowID]
@@ -159,7 +189,7 @@
             for window in content.windows where windowIDs.contains(window.windowID) {
                 cachedTargetWindows[window.windowID] = window
             }
-            guard let display = content.displays.first(where: { $0.displayID == displayID }) ?? content.displays.first else {
+            guard let display = content.displays.first(where: { $0.displayID == displayID }) else {
                 return nil
             }
             let matched = windowIDs.compactMap { cachedTargetWindows[$0] }
@@ -173,8 +203,7 @@
             }
             CGImageDestinationAddImage(destination, image, nil)
             guard CGImageDestinationFinalize(destination) else { return false }
-            _ = chmod(url.path, ScratchpadDogfoodThreshold.fileMode)
-            return true
+            return chmod(url.path, ScratchpadDogfoodThreshold.fileMode) == 0
         }
 
         private func evaluateContrastZones(
@@ -183,24 +212,32 @@
             panelOriginOffset: CGPoint,
             scale: CGFloat
         ) -> [DogfoodMetricJSON] {
-            guard !zones.isEmpty, let rgba = extractSRGBPixels(from: image) else {
-                return []
+            guard !zones.isEmpty else { return [] }
+            guard let rgba = extractSRGBPixels(from: image) else {
+                return zones.map { zone in
+                    DogfoodMetricJSON(
+                        name: "contrast.\(zone.name)",
+                        passed: false,
+                        value: 0,
+                        threshold: ">= \(zone.minRatio):1",
+                        unit: "ratio",
+                        detail: "Failed to extract sRGB pixels from captured image"
+                    )
+                }
             }
-            var metrics: [DogfoodMetricJSON] = []
-            for zone in zones {
-                let textLums = sampleLuminances(
-                    in: zone.textRect,
-                    buffer: rgba,
-                    offset: panelOriginOffset,
-                    scale: scale
-                )
-                let bgLums = sampleLuminances(
-                    in: zone.backgroundRect,
-                    buffer: rgba,
-                    offset: panelOriginOffset,
-                    scale: scale
-                )
-                guard !textLums.isEmpty, !bgLums.isEmpty else { continue }
+            return zones.map { zone in
+                let textLums = sampleLuminances(in: zone.textRect, buffer: rgba, offset: panelOriginOffset, scale: scale)
+                let bgLums = sampleLuminances(in: zone.backgroundRect, buffer: rgba, offset: panelOriginOffset, scale: scale)
+                guard !textLums.isEmpty, !bgLums.isEmpty else {
+                    return DogfoodMetricJSON(
+                        name: "contrast.\(zone.name)",
+                        passed: false,
+                        value: 0,
+                        threshold: ">= \(zone.minRatio):1",
+                        unit: "ratio",
+                        detail: "Empty sample region (text=\(textLums.count) bg=\(bgLums.count))"
+                    )
+                }
                 let sortedText = textLums.sorted()
                 let sortedBG = bgLums.sorted()
                 let bgMedian = sortedBG[sortedBG.count / 2]
@@ -211,16 +248,15 @@
                 let lighter = max(fgLum, bgMedian)
                 let darker = min(fgLum, bgMedian)
                 let ratio = (lighter + PixelConst.contrastOffset) / (darker + PixelConst.contrastOffset)
-                metrics.append(DogfoodMetricJSON(
+                return DogfoodMetricJSON(
                     name: "contrast.\(zone.name)",
                     passed: ratio >= zone.minRatio,
                     value: ratio,
                     threshold: ">= \(zone.minRatio):1",
                     unit: "ratio",
                     detail: String(format: "fgLum=%.3f bgLum=%.3f", fgLum, bgMedian)
-                ))
+                )
             }
-            return metrics
         }
 
         private struct RGBABuffer {

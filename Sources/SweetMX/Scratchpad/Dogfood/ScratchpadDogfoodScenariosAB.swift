@@ -9,10 +9,6 @@
 
     /// Group A (Empty State, Chrome, Liquid Glass Contrast) and Group B (Tasks & Checkboxes) scenarios.
     enum ScratchpadDogfoodScenariosAB {
-        static let minSize = CGSize(width: 320, height: 420)
-        static let defaultSize = ScratchpadTokens.Layout.defaultSize
-        static let wideSize = CGSize(width: 680, height: 640)
-
         static func runAll(on harness: ScratchpadDogfoodHarness) async {
             await runGroupA(on: harness)
             await runGroupB(on: harness)
@@ -30,15 +26,21 @@
         }
 
         private static func runEmptyScenario(id: String, title: String, dark: Bool, on harness: ScratchpadDogfoodHarness) async {
-            await harness.runScenario(id: id, group: "A", title: title, size: defaultSize, dark: dark) {
+            await harness.runScenario(id: id, group: "A", title: title, size: ScratchpadDogfoodThreshold.defaultPanelSize, dark: dark) {
                 await harness.loadDocument("")
-                let placeholderFrame = ScratchpadDogfoodFrameRegistry.shared.frame(for: .placeholder)
+                let placeholderFrame = ScratchpadDogfoodFrameRegistry.shared.frame(for: ScratchpadTokens.Identifier.placeholder)
                 let emptyCaret = ScratchpadDogfoodMetrics.caretRect(in: harness.textView, atUTF16: 0).map {
                     ScratchpadDogfoodMetrics.panelTopLeftRect(fromTextViewRect: $0, in: harness.textView, panel: harness.panel)
                 }
+                let t = ScratchpadDogfoodThreshold.self
                 let placeholderZone: [DogfoodContrastZone] = placeholderFrame.map { frame in
-                    let bg = CGRect(x: frame.minX, y: frame.maxY + 18, width: 140, height: 18)
-                    return [DogfoodContrastZone(name: "placeholder", textRect: frame, backgroundRect: bg, isDarkAppearance: dark, minRatio: ScratchpadDogfoodThreshold.minPlaceholderContrastRatio)]
+                    let bg = CGRect(
+                        x: frame.minX,
+                        y: frame.maxY + t.placeholderContrastGapY,
+                        width: t.placeholderContrastBGWidth,
+                        height: t.placeholderContrastBGHeight
+                    )
+                    return [DogfoodContrastZone(name: "placeholder", textRect: frame, backgroundRect: bg, isDarkAppearance: dark, minRatio: t.minPlaceholderContrastRatio)]
                 } ?? []
                 let shot = await harness.captureScreenshot(named: id, contrastZones: placeholderZone)
 
@@ -65,7 +67,7 @@
                 group: "A",
                 title: title,
                 doc: "- [x] Ship alignment fixes\n- [ ] Verify narrow footer fit",
-                size: minSize,
+                size: ScratchpadDogfoodThreshold.minPanelSize,
                 dark: dark
             ) {
                 ScratchpadDogfoodMetrics.measureChromeFit(expectBadge: true, expectClearDone: true)
@@ -80,7 +82,7 @@
                 group: "A",
                 title: "Wide panel layout & card alignment (680x640 Dark)",
                 doc: doc,
-                size: wideSize,
+                size: ScratchpadDogfoodThreshold.widePanelSize,
                 dark: true
             ) {
                 ScratchpadDogfoodMetrics.measureChromeFit(expectBadge: true, expectClearDone: false)
@@ -92,10 +94,11 @@
             let id = "A06_busy_backdrop_contrast"
             guard harness.shouldRun(id) else { return }
             let doc = "# Glass Readability\n\nBody text remains sharp over busy wallpaper patterns.\n- [ ] Active task item with **bold** and `code`\n> Quoted reminder line\n\n```swift\nlet contrast = verifyLiquidGlass()\n```"
+            let size = ScratchpadDogfoodThreshold.defaultPanelSize
             var shots: [String] = []
             var metrics: [DogfoodMetricJSON] = []
             for (suffix, dark, backdrop) in [("dark", true, ScratchpadDogfoodBackdrop.busyDark), ("light", false, ScratchpadDogfoodBackdrop.busyLight)] {
-                await harness.configure(size: defaultSize, dark: dark, backdrop: backdrop)
+                await harness.configure(size: size, dark: dark, backdrop: backdrop)
                 await harness.loadDocument(doc, selection: NSRange(location: 0, length: 0))
                 let zones = [
                     harness.makeContrastZone(name: "\(suffix)_heading", forUTF16Line: 0, isDark: dark),
@@ -103,12 +106,17 @@
                     harness.makeContrastZone(name: "\(suffix)_code", forUTF16Line: 7, isDark: dark),
                 ].compactMap(\.self)
                 let shot = await harness.captureScreenshot(named: "\(id)_\(suffix)", contrastZones: zones)
-                if let p = shot.path {
-                    shots.append(p)
+                if let path = shot.path {
+                    shots.append(path)
                 }
                 metrics.append(contentsOf: shot.metrics)
             }
-            harness.recordScenario(id: id, group: "A", title: "Liquid Glass WCAG contrast over busy Dark & Light backdrops", screenshots: shots, metrics: metrics)
+            let meta = ScratchpadDogfoodHarness.VariantMetadata(
+                appearance: "dark+light",
+                backdrop: "busyDark+busyLight",
+                panelSize: "\(Int(size.width))x\(Int(size.height))"
+            )
+            harness.recordScenario(id: id, group: "A", title: "Liquid Glass WCAG contrast over busy Dark & Light backdrops", metadata: meta, screenshots: shots, metrics: metrics)
         }
 
         // MARK: - Group B: Tasks, Checkboxes, Nesting & Clear Done
@@ -148,24 +156,28 @@
             let id = "B02_task_horizontal_toggle_jitter"
             await harness.runScenario(id: id, group: "B", title: "Zero horizontal body jitter on Cmd+Return & click toggle") {
                 await harness.loadDocument("- [ ] Toggle without horizontal drift\n- [ ] Second task line", selection: NSRange(location: 8, length: 0))
-                let beforeX = ScratchpadDogfoodMetrics.firstLineVisualTextRect(in: harness.textView, atUTF16: 6)?.minX ?? 0
+                let bodyStart = MarkdownSyntax.Token.taskMarkerLength
+                let beforeX = ScratchpadDogfoodMetrics.firstLineVisualTextRect(in: harness.textView, atUTF16: bodyStart)?.minX ?? 0
                 await harness.triggerShortcut(.toggleTask)
-                let afterCmdX = ScratchpadDogfoodMetrics.firstLineVisualTextRect(in: harness.textView, atUTF16: 6)?.minX ?? 0
+                let afterCmdX = ScratchpadDogfoodMetrics.firstLineVisualTextRect(in: harness.textView, atUTF16: bodyStart)?.minX ?? 0
                 let checkedAfterCmd = harness.textView.string.hasPrefix("- [x] ")
                 if let target = harness.textView.debugGeometrySnapshot().checkboxTargets.first {
                     await harness.clickTextView(at: NSPoint(x: target.boxRect.midX, y: target.boxRect.midY))
                 }
-                let afterClickX = ScratchpadDogfoodMetrics.firstLineVisualTextRect(in: harness.textView, atUTF16: 6)?.minX ?? 0
+                let afterClickX = ScratchpadDogfoodMetrics.firstLineVisualTextRect(in: harness.textView, atUTF16: bodyStart)?.minX ?? 0
                 let uncheckedAfterClick = harness.textView.string.hasPrefix("- [ ] ")
                 let jitter = max(abs(afterCmdX - beforeX), abs(afterClickX - beforeX))
                 let shot = await harness.captureScreenshot(named: id)
-                var metrics = [
-                    DogfoodMetricJSON(name: "checkbox.toggle_jitter_x", passed: jitter <= ScratchpadDogfoodThreshold.checkboxToggleMaxJitterX, value: Double(jitter), threshold: "<= 0.25", unit: "pt", detail: String(format: "before=%.2f cmd=%.2f click=%.2f", beforeX, afterCmdX, afterClickX)),
-                    DogfoodMetricJSON(name: "checkbox.cmd_return_toggled", passed: checkedAfterCmd, value: checkedAfterCmd ? 1 : 0, threshold: "== 1", unit: "bool"),
-                    DogfoodMetricJSON(name: "checkbox.click_toggled_back", passed: uncheckedAfterClick, value: uncheckedAfterClick ? 1 : 0, threshold: "== 1", unit: "bool"),
-                ]
-                metrics.append(contentsOf: ScratchpadDogfoodMetrics.measureTaskCheckboxes(in: harness.textView))
-                metrics.append(contentsOf: shot.metrics)
+                let metrics = [
+                    DogfoodMetricJSON.atMost(
+                        "checkbox.toggle_jitter_x",
+                        value: jitter,
+                        limit: ScratchpadDogfoodThreshold.checkboxToggleMaxJitterX,
+                        detail: String(format: "before=%.2f cmd=%.2f click=%.2f", beforeX, afterCmdX, afterClickX)
+                    ),
+                    .flag("checkbox.cmd_return_toggled", passed: checkedAfterCmd),
+                    .flag("checkbox.click_toggled_back", passed: uncheckedAfterClick),
+                ] + ScratchpadDogfoodMetrics.measureTaskCheckboxes(in: harness.textView) + shot.metrics
                 return (shot.path.map { [$0] } ?? [], metrics)
             }
         }
@@ -184,9 +196,9 @@
                 let expected = "- [ ] First via brackets\n- [x] Second continued\n* [ ] Asterisk task"
                 let exactMatch = harness.textView.string == expected
                 let shot = await harness.captureScreenshot(named: id)
-                var metrics = [DogfoodMetricJSON(name: "task.authoring_exact_text", passed: exactMatch, value: exactMatch ? 1 : 0, threshold: "== 1", unit: "bool", detail: exactMatch ? "matched" : "got: \(harness.textView.string)")]
-                metrics.append(contentsOf: ScratchpadDogfoodMetrics.measureTaskCheckboxes(in: harness.textView))
-                metrics.append(contentsOf: shot.metrics)
+                let metrics = [
+                    DogfoodMetricJSON.flag("task.authoring_exact_text", passed: exactMatch, detail: exactMatch ? "matched" : "got: \(harness.textView.string)"),
+                ] + ScratchpadDogfoodMetrics.measureTaskCheckboxes(in: harness.textView) + shot.metrics
                 return (shot.path.map { [$0] } ?? [], metrics)
             }
         }
@@ -222,8 +234,9 @@
                 selection: NSRange(location: (doc as NSString).length, length: 0)
             ) {
                 let caretH = ScratchpadDogfoodMetrics.caretRect(in: harness.textView, atUTF16: (doc as NSString).length)?.height ?? 0
-                return [DogfoodMetricJSON(name: "task.empty_caret_height", passed: caretH >= ScratchpadDogfoodThreshold.minCaretHeight, value: Double(caretH), threshold: ">= 14.0", unit: "pt")]
-                    + ScratchpadDogfoodMetrics.measureTaskCheckboxes(in: harness.textView)
+                return [
+                    DogfoodMetricJSON.atLeast("task.empty_caret_height", value: caretH, minimum: ScratchpadDogfoodThreshold.minCaretHeight),
+                ] + ScratchpadDogfoodMetrics.measureTaskCheckboxes(in: harness.textView)
             }
         }
 
@@ -240,15 +253,15 @@
                     hoverHand = harness.hoverTextView(at: NSPoint(x: first.boxRect.midX, y: first.boxRect.midY)) == NSCursor.pointingHand
                     await harness.clickTextView(at: NSPoint(x: first.boxRect.midX, y: first.boxRect.midY))
                     clickedFirst = harness.textView.string.hasPrefix("- [x] ")
-                    await harness.clickTextView(at: NSPoint(x: first.boxRect.maxX + 60, y: first.boxRect.midY))
+                    await harness.clickTextView(at: NSPoint(x: first.boxRect.maxX + ScratchpadDogfoodThreshold.bodyClickOffsetX, y: first.boxRect.midY))
                     missedBodyNoToggle = harness.textView.string.hasPrefix("- [x] ")
                 }
                 let shot = await harness.captureScreenshot(named: id)
                 let metrics = [
-                    DogfoodMetricJSON(name: "checkbox.accepts_first_mouse", passed: acceptsFirst, value: acceptsFirst ? 1 : 0, threshold: "== 1", unit: "bool"),
-                    DogfoodMetricJSON(name: "checkbox.hover_pointing_hand", passed: hoverHand, value: hoverHand ? 1 : 0, threshold: "== 1", unit: "bool"),
-                    DogfoodMetricJSON(name: "checkbox.click_wrapped_toggles", passed: clickedFirst, value: clickedFirst ? 1 : 0, threshold: "== 1", unit: "bool"),
-                    DogfoodMetricJSON(name: "checkbox.body_click_no_toggle", passed: missedBodyNoToggle, value: missedBodyNoToggle ? 1 : 0, threshold: "== 1", unit: "bool"),
+                    DogfoodMetricJSON.flag("checkbox.accepts_first_mouse", passed: acceptsFirst),
+                    .flag("checkbox.hover_pointing_hand", passed: hoverHand),
+                    .flag("checkbox.click_wrapped_toggles", passed: clickedFirst),
+                    .flag("checkbox.body_click_no_toggle", passed: missedBodyNoToggle),
                 ] + shot.metrics
                 return (shot.path.map { [$0] } ?? [], metrics)
             }
@@ -292,8 +305,8 @@
                 let undoOK = harness.textView.string == doc
                 let shot = await harness.captureScreenshot(named: id)
                 let metrics = [
-                    DogfoodMetricJSON(name: "clear_done.subtree_preservation", passed: clearOK, value: clearOK ? 1 : 0, threshold: "== 1", unit: "bool", detail: "clearable=\(beforeSummary.clearable)"),
-                    DogfoodMetricJSON(name: "clear_done.undo_restores", passed: undoOK, value: undoOK ? 1 : 0, threshold: "== 1", unit: "bool"),
+                    DogfoodMetricJSON.flag("clear_done.subtree_preservation", passed: clearOK, detail: "clearable=\(beforeSummary.clearable)"),
+                    .flag("clear_done.undo_restores", passed: undoOK),
                 ] + shot.metrics
                 return (shot.path.map { [$0] } ?? [], metrics)
             }
@@ -330,7 +343,7 @@
                 group: "B",
                 title: "Nested wrapped tasks at narrowest 320pt panel width",
                 doc: doc,
-                size: minSize
+                size: ScratchpadDogfoodThreshold.minPanelSize
             ) {
                 ScratchpadDogfoodMetrics.measureTaskCheckboxes(in: harness.textView)
                     + ScratchpadDogfoodMetrics.measureListHangingIndents(in: harness.textView)

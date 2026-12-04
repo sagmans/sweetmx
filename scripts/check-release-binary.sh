@@ -1,19 +1,18 @@
 #!/usr/bin/env bash
-# Proves that a built program holds no development-only window manager code.
+# Proves that a built release program holds no development-only code.
 #
-# A development build has a control socket, so `wmctl` can send commands to
-# the window manager and act out faults. The shipped app must not have it: a
-# socket that moves windows on request is an attack surface. The code sits in
-# `#if DEBUG`, and this check reads the built program to prove that the
-# compiler left it out.
+# Development builds include the window manager control socket (`wmctl`) and the
+# isolated Quick Scratchpad dogfood runner. Neither may ship in Release builds:
+# both sit behind `#if DEBUG`, and this check reads raw symbols, demangled Swift
+# symbols, and strings in the built binary to prove the compiler left them out.
 #
-# It fails closed: a name that is no longer in the sources fails the check
-# too, because a list of stale names would pass any program.
+# It fails closed: a name that is no longer in the sources fails the check too,
+# because a stale list would silently pass any program.
 # Usage: scripts/check-release-binary.sh <program>   (make release-check)
 set -euo pipefail
 
-# Types that exist only in the development-only code. A type that was compiled
-# in leaves its name in the symbols, even when nothing calls it.
+# Types that exist only in development-only code. A type that was compiled in
+# leaves its name in raw or demangled symbols even when nothing calls it.
 readonly DEV_ONLY_TYPES=(
 	ControlSocket
 	ControlWire
@@ -22,13 +21,23 @@ readonly DEV_ONLY_TYPES=(
 	ScratchpadDogfoodAppDelegate
 	ScratchpadDogfoodCapture
 	ScratchpadDogfoodFrameProbe
+	ScratchpadDogfoodFrameRegistry
+	ScratchpadDogfoodHarness
+	ScratchpadDogfoodMetrics
+	ScratchpadDogfoodLaunch
 )
-# Text that only that code holds: control socket and dogfood environment keys.
+# Text that only development-only code holds: control socket and dogfood keys.
 readonly DEV_ONLY_TEXT=(
 	SWEETMX_WM_SOCKET
 	control.sock
 	SWEETMX_SCRATCHPAD_DOGFOOD_DIR
 	SWEETMX_SCRATCHPAD_DOGFOOD_OUT
+	SWEETMX_SCRATCHPAD_DOGFOOD_FILTER
+	ScratchpadDogfoodRootSpace
+)
+# Case-insensitive symbol/string prefixes that must never appear in Release.
+readonly DEV_ONLY_PREFIXES=(
+	ScratchpadDogfood
 )
 # Where that code lives; each name must still be found there.
 readonly DEV_ONLY_SOURCES=(
@@ -45,11 +54,11 @@ fail() {
 [[ $# -eq 1 ]] || fail "usage: $0 <program>"
 readonly program=$1
 [[ -f "$program" ]] || fail "$program is not a file; build it first"
-for tool in nm strings; do
+for tool in nm strings swift; do
 	command -v "$tool" >/dev/null 2>&1 || fail "$tool is not installed"
 done
 
-for name in "${DEV_ONLY_TYPES[@]}" "${DEV_ONLY_TEXT[@]}"; do
+for name in "${DEV_ONLY_TYPES[@]}" "${DEV_ONLY_TEXT[@]}" "${DEV_ONLY_PREFIXES[@]}"; do
 	grep -rqF -- "$name" "${DEV_ONLY_SOURCES[@]}" ||
 		fail "'$name' is not in ${DEV_ONLY_SOURCES[*]}; update the names in $0"
 done
@@ -57,10 +66,12 @@ done
 # Symbols only, without the debug map: that map lists the path of every object
 # file, and a file that compiled to nothing is still listed there.
 symbols=$(nm "$program") || fail "cannot read the symbols of $program"
+demangled=$(swift demangle <<<"$symbols") || fail "cannot demangle symbols of $program"
 text=$(strings -a - "$program" | grep -v '\.o$') || fail "cannot read $program"
+
 found=()
 for name in "${DEV_ONLY_TYPES[@]}"; do
-	if grep -qF -- "$name" <<<"$symbols"; then
+	if grep -qF -- "$name" <<<"$symbols" || grep -qF -- "$name" <<<"$demangled"; then
 		found+=("$name")
 	fi
 done
@@ -69,7 +80,14 @@ for name in "${DEV_ONLY_TEXT[@]}"; do
 		found+=("$name")
 	fi
 done
+for prefix in "${DEV_ONLY_PREFIXES[@]}"; do
+	if grep -qiF -- "$prefix" <<<"$symbols" ||
+		grep -qiF -- "$prefix" <<<"$demangled" ||
+		grep -qiF -- "$prefix" <<<"$text"; then
+		found+=("prefix:$prefix")
+	fi
+done
 if [[ ${#found[@]} -gt 0 ]]; then
 	fail "$program holds development-only code: ${found[*]}"
 fi
-printf 'Release program holds no control socket code: %s\n' "$program"
+printf 'Release program holds no control socket or dogfood code: %s\n' "$program"

@@ -18,7 +18,7 @@ under `#if DEBUG` and never touches a user's live environment:
   `RelaunchHandoff`, `LegacyDataMigration`, `AppSettingsStore`,
   `HotkeyManager`, `ClipboardManager`, `ApplicationIndexer`, and
   `WindowManagerController`.
-- Never stops, signals, or replaces `/Users/dev/Applications/SweetMX.app` or
+- Never stops, signals, or replaces `~/Applications/SweetMX.app` or
   any already-running `SweetMX` process.
 - Uses a fresh `0700` temporary working directory with an isolated `0600`
   `scratchpad.md` and an ephemeral `UserDefaults` suite removed on exit.

@@ -19,7 +19,27 @@ fail() {
 	exit 1
 }
 
-for tool in swift jq timeout; do
+strip_trailing_slashes() {
+	local p="$1"
+	while [[ ${#p} -gt 1 && "$p" == */ ]]; do
+		p="${p%/}"
+	done
+	printf '%s' "$p"
+}
+
+verify_existing_private_dir() {
+	local dir="$1"
+	[[ ! -L "$dir" ]] || fail "refusing symlink output path: $dir"
+	[[ -d "$dir" ]] || fail "output path exists and is not a directory: $dir"
+	local owner mode my_uid
+	my_uid=$(id -u)
+	owner=$(stat -f '%u' "$dir") || fail "cannot stat output directory: $dir"
+	mode=$(stat -f '%Lp' "$dir") || fail "cannot read mode of output directory: $dir"
+	[[ "$owner" == "$my_uid" ]] || fail "refusing output directory not owned by current user: $dir"
+	[[ "$mode" == "$PRIVATE_DIR_MODE" ]] || fail "refusing existing output directory with mode $mode (expected $PRIVATE_DIR_MODE): $dir"
+}
+
+for tool in swift jq timeout stat id; do
 	command -v "$tool" >/dev/null 2>&1 || fail "$tool is not installed"
 done
 
@@ -41,12 +61,31 @@ trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-out_dir="${DOGFOOD_OUT:-$repo_root/$DEFAULT_OUT_DIR}"
-if [[ -L "$out_dir" ]]; then
-	fail "refusing symlink output path: $out_dir"
+out_dir=$(strip_trailing_slashes "${DOGFOOD_OUT:-$repo_root/$DEFAULT_OUT_DIR}")
+[[ -n "$out_dir" ]] || fail "output path must not be empty"
+if [[ -e "$out_dir" || -L "$out_dir" ]]; then
+	verify_existing_private_dir "$out_dir"
+else
+	parent_dir=$(dirname -- "$out_dir")
+	mkdir -p -- "$parent_dir"
+	mkdir -m "$PRIVATE_DIR_MODE" -- "$out_dir"
 fi
-mkdir -p "$out_dir"
-chmod "$PRIVATE_DIR_MODE" "$out_dir"
+
+live_data_dir="$HOME/Library/Application Support/SweetMX"
+if [[ -d "$live_data_dir" ]]; then
+	resolved_out=$(cd -- "$out_dir" && pwd -P)
+	resolved_live=$(cd -- "$live_data_dir" && pwd -P)
+	if [[ "$resolved_out" == "$resolved_live" || "$resolved_out" == "$resolved_live/"* ]]; then
+		fail "refusing output directory inside live SweetMX Application Support: $resolved_out"
+	fi
+fi
+
+report_json="$out_dir/report.json"
+summary_txt="$out_dir/summary.txt"
+for stale in "$report_json" "$summary_txt"; do
+	[[ ! -L "$stale" ]] || fail "refusing symlink report file: $stale"
+	rm -f -- "$stale"
+done
 
 filter_csv=''
 if [[ $# -gt 0 ]]; then
@@ -70,8 +109,6 @@ SWEETMX_SCRATCHPAD_DOGFOOD_DIR="$work_dir" \
 	SWEETMX_SCRATCHPAD_DOGFOOD_FILTER="$filter_csv" \
 	timeout "$RUN_TIMEOUT_SECONDS" "$app_bin" || status=$?
 
-report_json="$out_dir/report.json"
-summary_txt="$out_dir/summary.txt"
 [[ -s "$report_json" ]] || fail "dogfood run produced no report.json (exit $status)"
 
 if [[ -f "$summary_txt" ]]; then

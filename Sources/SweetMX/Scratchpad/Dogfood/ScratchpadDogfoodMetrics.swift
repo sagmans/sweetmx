@@ -39,7 +39,7 @@
                 return NSRect(
                     x: origin.x + extra.minX + textContainer.lineFragmentPadding,
                     y: origin.y + extra.minY,
-                    width: max(1, extra.width - textContainer.lineFragmentPadding * 2),
+                    width: max(1, extra.width - textContainer.lineFragmentPadding * ScratchpadTokens.Editor.pairFactor),
                     height: extra.height
                 )
             }
@@ -50,9 +50,12 @@
             let font = (textView.textStorage?.attribute(.font, at: safeLoc, effectiveRange: nil) as? NSFont)
                 ?? ScratchpadStylePalette.shared.bodyFont
             let baselineY = origin.y + frag.minY + loc.y
-            let topY = baselineY - font.ascender
-            let visualH = font.ascender - font.descender
-            return NSRect(x: origin.x + loc.x, y: topY, width: max(1, frag.width - loc.x), height: visualH)
+            return NSRect(
+                x: origin.x + loc.x,
+                y: baselineY - font.ascender,
+                width: max(1, frag.width - loc.x),
+                height: font.ascender - font.descender
+            )
         }
 
         static func caretRect(in textView: ScratchpadTextView, atUTF16 location: Int) -> NSRect? {
@@ -63,14 +66,16 @@
             let origin = textView.textContainerOrigin
             let nsText = textView.string as NSString
             let clamped = min(max(0, location), nsText.length)
-            let isAtTrailingNewline = nsText.length == 0 || (clamped == nsText.length && nsText.character(at: nsText.length - 1) == MarkdownSyntax.CodeUnit.newline)
+            let caretW = ScratchpadDogfoodThreshold.caretWidth
+            let isAtTrailingNewline = nsText.length == 0
+                || (clamped == nsText.length && nsText.character(at: nsText.length - 1) == MarkdownSyntax.CodeUnit.newline)
             if isAtTrailingNewline {
                 let extra = layoutManager.extraLineFragmentRect
                 guard !extra.isNull, !extra.isEmpty else { return nil }
                 return NSRect(
                     x: origin.x + extra.minX + textContainer.lineFragmentPadding,
                     y: origin.y + extra.minY,
-                    width: 2,
+                    width: caretW,
                     height: extra.height
                 )
             }
@@ -82,9 +87,8 @@
             let caretX = clamped < nsText.length ? (origin.x + loc.x) : (origin.x + used.maxX)
             let font = (textView.textStorage?.attribute(.font, at: probeLoc, effectiveRange: nil) as? NSFont)
                 ?? ScratchpadStylePalette.shared.bodyFont
-            let lineH = max(used.height, font.ascender - font.descender)
-            let height = min(frag.height, lineH)
-            return NSRect(x: caretX, y: origin.y + frag.minY, width: 2, height: height)
+            let height = min(frag.height, max(used.height, font.ascender - font.descender))
+            return NSRect(x: caretX, y: origin.y + frag.minY, width: caretW, height: height)
         }
 
         // MARK: - Placeholder & Chrome Metrics
@@ -98,40 +102,27 @@
                   let glyph = firstTypedGlyphPanelRect,
                   let caret = emptyCaretPanelRect
             else {
-                return [DogfoodMetricJSON(
-                    name: "placeholder.available",
-                    passed: false,
-                    value: 0,
-                    threshold: "== 1",
-                    unit: "bool",
-                    detail: "Missing placeholder or caret frame"
-                )]
+                return [.flag("placeholder.available", passed: false, detail: "Missing placeholder or caret frame")]
             }
             let dx = abs(placeholder.minX - glyph.minX)
             let dy = abs(placeholder.midY - glyph.midY)
             return [
-                DogfoodMetricJSON(
-                    name: "placeholder.dx",
-                    passed: dx <= ScratchpadDogfoodThreshold.placeholderMaxDX,
-                    value: Double(dx),
-                    threshold: "<= \(ScratchpadDogfoodThreshold.placeholderMaxDX)",
-                    unit: "pt",
+                .atMost(
+                    "placeholder.dx",
+                    value: dx,
+                    limit: ScratchpadDogfoodThreshold.placeholderMaxDX,
                     detail: String(format: "placeholder.x=%.2f glyph.x=%.2f", placeholder.minX, glyph.minX)
                 ),
-                DogfoodMetricJSON(
-                    name: "placeholder.dy",
-                    passed: dy <= ScratchpadDogfoodThreshold.placeholderMaxDY,
-                    value: Double(dy),
-                    threshold: "<= \(ScratchpadDogfoodThreshold.placeholderMaxDY)",
-                    unit: "pt",
+                .atMost(
+                    "placeholder.dy",
+                    value: dy,
+                    limit: ScratchpadDogfoodThreshold.placeholderMaxDY,
                     detail: String(format: "placeholder.midY=%.2f glyph.midY=%.2f", placeholder.midY, glyph.midY)
                 ),
-                DogfoodMetricJSON(
-                    name: "caret.empty_height",
-                    passed: caret.height >= ScratchpadDogfoodThreshold.minCaretHeight,
-                    value: Double(caret.height),
-                    threshold: ">= \(ScratchpadDogfoodThreshold.minCaretHeight)",
-                    unit: "pt",
+                .atLeast(
+                    "caret.empty_height",
+                    value: caret.height,
+                    minimum: ScratchpadDogfoodThreshold.minCaretHeight,
                     detail: String(format: "caret.h=%.2f", caret.height)
                 ),
             ]
@@ -142,31 +133,25 @@
             expectClearDone: Bool
         ) -> [DogfoodMetricJSON] {
             let reg = ScratchpadDogfoodFrameRegistry.shared
-            var metrics: [DogfoodMetricJSON] = []
-            metrics.append(contentsOf: checkBarRow(
+            let ids = ScratchpadTokens.Identifier.self
+            var metrics = checkBarRow(
                 barName: "header",
-                barFrame: reg.frame(for: .header),
-                itemKeys: expectBadge ? [.headerTitle, .headerBadge, .headerClose] : [.headerTitle, .headerClose],
+                barFrame: reg.frame(for: ids.header),
+                itemIDs: expectBadge ? [ids.headerTitle, ids.headerBadge, ids.headerClose] : [ids.headerTitle, ids.headerClose],
                 registry: reg
-            ))
-            let footerKeys: [ScratchpadDogfoodFrameKey] = expectClearDone
-                ? [.footerTaskHint, .footerBoldHint, .footerCloseHint, .footerClearDone]
-                : [.footerTaskHint, .footerBoldHint, .footerCloseHint]
+            )
+            let footerIDs = expectClearDone
+                ? [ids.footerTaskHint, ids.footerBoldHint, ids.footerCloseHint, ids.clearDone]
+                : [ids.footerTaskHint, ids.footerBoldHint, ids.footerCloseHint]
             metrics.append(contentsOf: checkBarRow(
                 barName: "footer",
-                barFrame: reg.frame(for: .footer),
-                itemKeys: footerKeys,
+                barFrame: reg.frame(for: ids.footer),
+                itemIDs: footerIDs,
+                maxItemHeight: ScratchpadDogfoodThreshold.maxFooterItemHeight,
                 registry: reg
             ))
             if !expectClearDone {
-                let clearHidden = reg.frame(for: .footerClearDone) == nil
-                metrics.append(DogfoodMetricJSON(
-                    name: "footer.clear_done_hidden",
-                    passed: clearHidden,
-                    value: clearHidden ? 1 : 0,
-                    threshold: "== 1",
-                    unit: "bool"
-                ))
+                metrics.append(.flag("footer.clear_done_hidden", passed: reg.frame(for: ids.clearDone) == nil))
             }
             return metrics
         }
@@ -174,28 +159,48 @@
         private static func checkBarRow(
             barName: String,
             barFrame: CGRect?,
-            itemKeys: [ScratchpadDogfoodFrameKey],
+            itemIDs: [String],
+            maxItemHeight: CGFloat? = nil,
             registry: ScratchpadDogfoodFrameRegistry
         ) -> [DogfoodMetricJSON] {
             guard let bar = barFrame, bar.width > 0 else {
-                return [DogfoodMetricJSON(
-                    name: "\(barName).frame_present",
-                    passed: false,
-                    value: 0,
-                    threshold: "== 1",
-                    unit: "bool",
-                    detail: "Missing \(barName) frame"
-                )]
+                return [.flag("\(barName).frame_present", passed: false, detail: "Missing \(barName) frame")]
             }
-            var frames: [CGRect] = []
-            var missingCount = 0
-            for key in itemKeys {
-                if let frame = registry.frame(for: key) {
-                    frames.append(frame)
-                } else {
-                    missingCount += 1
-                }
+            let frames = itemIDs.compactMap { registry.frame(for: $0) }
+            let missingCount = itemIDs.count - frames.count
+            let stats = measureRowBounds(frames: frames, inside: bar)
+            var checks: [DogfoodMetricJSON] = [
+                .equal("\(barName).items_visible", value: frames.count, expected: itemIDs.count, detail: "missing=\(missingCount)"),
+                .atMost(
+                    "\(barName).overflow",
+                    value: stats.maxOverflow,
+                    limit: ScratchpadDogfoodThreshold.chromeOverlapTolerance,
+                    detail: String(format: "barW=%.1f minItemW=%.1f", bar.width, stats.minWidth)
+                ),
+                .atMost(
+                    "\(barName).overlap",
+                    value: stats.maxOverlap,
+                    limit: ScratchpadDogfoodThreshold.chromeOverlapTolerance,
+                    detail: String(format: "maxOverlap=%.2f", stats.maxOverlap)
+                ),
+                .atLeast("\(barName).min_item_width", value: stats.minWidth, minimum: ScratchpadDogfoodThreshold.minChromeMinWidth),
+            ]
+            if let maxAllowedHeight = maxItemHeight {
+                checks.append(.atMost(
+                    "\(barName).max_item_height",
+                    value: stats.maxHeight,
+                    limit: maxAllowedHeight,
+                    passed: stats.maxHeight > 0 && stats.maxHeight <= maxAllowedHeight,
+                    detail: String(format: "maxH=%.2f", stats.maxHeight)
+                ))
             }
+            return checks
+        }
+
+        private static func measureRowBounds(
+            frames: [CGRect],
+            inside bar: CGRect
+        ) -> (maxOverflow: CGFloat, maxOverlap: CGFloat, minWidth: CGFloat, maxHeight: CGFloat) {
             var maxOverflow: CGFloat = 0
             var maxOverlap: CGFloat = 0
             var minWidth: CGFloat = .greatestFiniteMagnitude
@@ -204,61 +209,18 @@
                 let frame = frames[index]
                 minWidth = min(minWidth, frame.width)
                 maxHeight = max(maxHeight, frame.height)
-                let leftOverflow = max(0, bar.minX - frame.minX)
-                let rightOverflow = max(0, frame.maxX - bar.maxX)
-                let topOverflow = max(0, bar.minY - frame.minY)
-                let bottomOverflow = max(0, frame.maxY - bar.maxY)
-                maxOverflow = max(maxOverflow, leftOverflow, rightOverflow, topOverflow, bottomOverflow)
+                maxOverflow = max(
+                    maxOverflow,
+                    max(0, bar.minX - frame.minX),
+                    max(0, frame.maxX - bar.maxX),
+                    max(0, bar.minY - frame.minY),
+                    max(0, frame.maxY - bar.maxY)
+                )
                 if index + 1 < frames.count {
-                    let overlap = max(0, frame.maxX - frames[index + 1].minX)
-                    maxOverlap = max(maxOverlap, overlap)
+                    maxOverlap = max(maxOverlap, max(0, frame.maxX - frames[index + 1].minX))
                 }
             }
-            let resolvedMinW = frames.isEmpty ? 0 : minWidth
-            var checks = [
-                DogfoodMetricJSON(
-                    name: "\(barName).items_visible",
-                    passed: missingCount == 0,
-                    value: Double(frames.count),
-                    threshold: "== \(itemKeys.count)",
-                    unit: "count",
-                    detail: "missing=\(missingCount)"
-                ),
-                DogfoodMetricJSON(
-                    name: "\(barName).overflow",
-                    passed: maxOverflow <= ScratchpadDogfoodThreshold.chromeOverlapTolerance,
-                    value: Double(maxOverflow),
-                    threshold: "<= \(ScratchpadDogfoodThreshold.chromeOverlapTolerance)",
-                    unit: "pt",
-                    detail: String(format: "barW=%.1f minItemW=%.1f", bar.width, resolvedMinW)
-                ),
-                DogfoodMetricJSON(
-                    name: "\(barName).overlap",
-                    passed: maxOverlap <= ScratchpadDogfoodThreshold.chromeOverlapTolerance,
-                    value: Double(maxOverlap),
-                    threshold: "<= \(ScratchpadDogfoodThreshold.chromeOverlapTolerance)",
-                    unit: "pt",
-                    detail: String(format: "maxOverlap=%.2f", maxOverlap)
-                ),
-                DogfoodMetricJSON(
-                    name: "\(barName).min_item_width",
-                    passed: resolvedMinW >= ScratchpadDogfoodThreshold.minChromeMinWidth,
-                    value: Double(resolvedMinW),
-                    threshold: ">= \(ScratchpadDogfoodThreshold.minChromeMinWidth)",
-                    unit: "pt"
-                ),
-            ]
-            if barName == "footer" {
-                checks.append(DogfoodMetricJSON(
-                    name: "footer.max_item_height",
-                    passed: maxHeight > 0 && maxHeight <= ScratchpadDogfoodThreshold.maxFooterItemHeight,
-                    value: Double(maxHeight),
-                    threshold: "<= \(ScratchpadDogfoodThreshold.maxFooterItemHeight)",
-                    unit: "pt",
-                    detail: String(format: "maxH=%.2f", maxHeight)
-                ))
-            }
-            return checks
+            return (maxOverflow, maxOverlap, frames.isEmpty ? 0 : minWidth, maxHeight)
         }
 
         // MARK: - Task Checkbox & List Hanging-Indent Metrics
@@ -267,6 +229,7 @@
             withLaidOutSnapshot(in: textView) { layoutManager, snapshot in
                 let origin = textView.textContainerOrigin
                 let bodyFont = ScratchpadStylePalette.shared.bodyFont
+                let half = ScratchpadTokens.Editor.halfFactor
                 let targetsByLine = Dictionary(uniqueKeysWithValues: snapshot.checkboxTargets.map { ($0.lineIndex, $0) })
                 var offsets: [CGFloat] = []
                 var gaps: [CGFloat] = []
@@ -283,8 +246,7 @@
                     let frag = layoutManager.lineFragmentRect(forGlyphAt: glyphIdx, effectiveRange: nil)
                     let loc = layoutManager.location(forGlyphAt: glyphIdx)
                     let baselineY = origin.y + frag.minY + loc.y
-                    let opticalCenterY = baselineY - bodyFont.capHeight * 0.5
-                    offsets.append(target.boxRect.midY - opticalCenterY)
+                    offsets.append(target.boxRect.midY - (baselineY - bodyFont.capHeight * half))
                     if task.bodyRange.length > 0 {
                         gaps.append((origin.x + loc.x) - target.boxRect.maxX)
                     }
@@ -298,17 +260,24 @@
             gaps: [CGFloat],
             missingTargets: Int
         ) -> [DogfoodMetricJSON] {
-            let maxAbsOffset = offsets.map { abs($0) }.max() ?? 99
+            let maxAbsOffset = offsets.map { abs($0) }.max() ?? ScratchpadDogfoodThreshold.sentinelFailureValue
             let spread = (offsets.max() ?? 0) - (offsets.min() ?? 0)
             let minGap = gaps.min() ?? 0
             let maxGap = gaps.max() ?? 0
             let gapOK = gaps.isEmpty || (minGap >= ScratchpadDogfoodThreshold.checkboxGapMin && maxGap <= ScratchpadDogfoodThreshold.checkboxGapMax)
             let offsetSummary = offsets.map { String(format: "%.2f", $0) }.joined(separator: ",")
             return [
-                DogfoodMetricJSON(name: "checkbox.targets_present", passed: missingTargets == 0 && !offsets.isEmpty, value: Double(offsets.count), threshold: "missing == 0", unit: "count", detail: "missing=\(missingTargets)"),
-                DogfoodMetricJSON(name: "checkbox.max_vertical_offset", passed: maxAbsOffset <= ScratchpadDogfoodThreshold.checkboxMaxVerticalOffset, value: Double(maxAbsOffset), threshold: "<= \(ScratchpadDogfoodThreshold.checkboxMaxVerticalOffset)", unit: "pt", detail: "offsets=[\(offsetSummary)]"),
-                DogfoodMetricJSON(name: "checkbox.vertical_spread", passed: spread <= ScratchpadDogfoodThreshold.checkboxMaxVerticalSpread, value: Double(spread), threshold: "<= \(ScratchpadDogfoodThreshold.checkboxMaxVerticalSpread)", unit: "pt", detail: "offsets=[\(offsetSummary)]"),
-                DogfoodMetricJSON(name: "checkbox.body_gap", passed: gapOK, value: Double(minGap), threshold: "[\(ScratchpadDogfoodThreshold.checkboxGapMin), \(ScratchpadDogfoodThreshold.checkboxGapMax)]", unit: "pt", detail: String(format: "min=%.2f max=%.2f", minGap, maxGap)),
+                DogfoodMetricJSON(
+                    name: "checkbox.targets_present",
+                    passed: missingTargets == 0 && !offsets.isEmpty,
+                    value: Double(offsets.count),
+                    threshold: "missing == 0",
+                    unit: "count",
+                    detail: "missing=\(missingTargets)"
+                ),
+                .atMost("checkbox.max_vertical_offset", value: maxAbsOffset, limit: ScratchpadDogfoodThreshold.checkboxMaxVerticalOffset, detail: "offsets=[\(offsetSummary)]"),
+                .atMost("checkbox.vertical_spread", value: spread, limit: ScratchpadDogfoodThreshold.checkboxMaxVerticalSpread, detail: "offsets=[\(offsetSummary)]"),
+                .inRange("checkbox.body_gap", value: minGap, min: ScratchpadDogfoodThreshold.checkboxGapMin, max: ScratchpadDogfoodThreshold.checkboxGapMax, passed: gapOK, detail: String(format: "min=%.2f max=%.2f", minGap, maxGap)),
             ]
         }
 
@@ -343,7 +312,13 @@
                 }
                 return [
                     DogfoodMetricJSON(name: "list.wrapped_lines_measured", passed: wrappedChecked > 0, value: Double(wrappedChecked), threshold: "> 0", unit: "count"),
-                    DogfoodMetricJSON(name: "list.hanging_indent_max_drift", passed: wrappedChecked > 0 && maxDrift <= ScratchpadDogfoodThreshold.hangingIndentMaxDrift, value: Double(maxDrift), threshold: "<= \(ScratchpadDogfoodThreshold.hangingIndentMaxDrift)", unit: "pt", detail: details.isEmpty ? "all within threshold" : details.prefix(6).joined(separator: " ")),
+                    .atMost(
+                        "list.hanging_indent_max_drift",
+                        value: maxDrift,
+                        limit: ScratchpadDogfoodThreshold.hangingIndentMaxDrift,
+                        passed: wrappedChecked > 0 && maxDrift <= ScratchpadDogfoodThreshold.hangingIndentMaxDrift,
+                        detail: details.isEmpty ? "all within threshold" : details.prefix(6).joined(separator: " ")
+                    ),
                 ]
             }
         }
@@ -363,7 +338,7 @@
             switch kind {
             case let .task(task):
                 (task.indentRange.length, task.bodyRange.location)
-            case let .bullet(indentRange, markerRange):
+            case let .bullet(indentRange, markerRange, _):
                 (indentRange.length, NSMaxRange(markerRange))
             case let .ordered(indentRange, markerRange, _):
                 (indentRange.length, NSMaxRange(markerRange))
@@ -380,99 +355,53 @@
             expectInactiveFencesCollapsed: Bool,
             checkOuterClearance: Bool = true
         ) -> [DogfoodMetricJSON] {
-            guard let layoutManager = textView.layoutManager,
-                  let textContainer = textView.textContainer,
-                  let storage = textView.textStorage
-            else { return [] }
-            layoutManager.ensureLayout(for: textContainer)
-            let snapshot = textView.debugGeometrySnapshot()
-            let cards = snapshot.codeBlockRects
-
-            var metrics: [DogfoodMetricJSON] = [
-                DogfoodMetricJSON(
-                    name: "code.card_count",
-                    passed: cards.count == expectedCardCount,
-                    value: Double(cards.count),
-                    threshold: "== \(expectedCardCount)",
-                    unit: "count",
-                    detail: "cards=\(cards.count)"
-                ),
-            ]
-
-            if expectInactiveFencesCollapsed {
-                metrics.append(contentsOf: measureInactiveFenceCollapse(
-                    snapshot: snapshot,
-                    textView: textView,
-                    layoutManager: layoutManager,
-                    storage: storage
-                ))
+            withLaidOutSnapshot(in: textView) { layoutManager, snapshot in
+                guard let storage = textView.textStorage else { return [] }
+                let cards = snapshot.codeBlockRects
+                var metrics: [DogfoodMetricJSON] = [
+                    .equal("code.card_count", value: cards.count, expected: expectedCardCount, detail: "cards=\(cards.count)"),
+                ]
+                if expectInactiveFencesCollapsed {
+                    metrics.append(contentsOf: measureInactiveFenceCollapse(snapshot: snapshot, layoutManager: layoutManager, storage: storage))
+                }
+                if checkOuterClearance, !cards.isEmpty {
+                    metrics.append(contentsOf: measureCodeCardSpacing(cards: cards, snapshot: snapshot, textView: textView, layoutManager: layoutManager))
+                }
+                return metrics
             }
-
-            if checkOuterClearance, !cards.isEmpty {
-                metrics.append(contentsOf: measureCodeCardSpacing(
-                    cards: cards,
-                    snapshot: snapshot,
-                    textView: textView,
-                    layoutManager: layoutManager
-                ))
-            }
-            return metrics
         }
 
         private static func measureInactiveFenceCollapse(
             snapshot: ScratchpadStyler.DebugGeometrySnapshot,
-            textView: ScratchpadTextView,
             layoutManager: NSLayoutManager,
             storage: NSTextStorage
         ) -> [DogfoodMetricJSON] {
-            let nsText = textView.string as NSString
-            var visibleBacktickCount = 0
-            var maxPlainFenceHeight: CGFloat = 0
+            var visibleFenceCount = 0
+            var maxCollapsedFenceHeight: CGFloat = 0
 
             for (index, line) in snapshot.parsedLines.enumerated() {
-                guard case .codeFence = line.kind else { continue }
-                if snapshot.activeLines?.contains(index) == true {
-                    continue
-                }
-                let rawLine = nsText.substring(with: line.range).trimmingCharacters(in: .whitespaces)
-                let backtickPrefixLen = rawLine.prefix { $0 == "`" }.count
-                if backtickPrefixLen > 0, line.range.length > 0 {
-                    let tickCharLoc = line.range.location
-                    let font = storage.attribute(.font, at: tickCharLoc, effectiveRange: nil) as? NSFont
-                    let color = storage.attribute(.foregroundColor, at: tickCharLoc, effectiveRange: nil) as? NSColor
-                    let fontSize = font?.pointSize ?? 0
-                    let alpha = color?.usingColorSpace(.sRGB)?.alphaComponent ?? 1
-                    if fontSize > ScratchpadDogfoodThreshold.inactiveFenceMaxFontSize, alpha > 0.05 {
-                        visibleBacktickCount += 1
+                guard case .codeFence = line.kind, snapshot.activeLines?.contains(index) != true else { continue }
+                if line.range.length > 0 {
+                    let loc = line.range.location
+                    let fontSize = (storage.attribute(.font, at: loc, effectiveRange: nil) as? NSFont)?.pointSize ?? 0
+                    let alpha = (storage.attribute(.foregroundColor, at: loc, effectiveRange: nil) as? NSColor)?
+                        .usingColorSpace(.sRGB)?.alphaComponent ?? 1
+                    if fontSize > ScratchpadDogfoodThreshold.inactiveFenceMaxFontSize, alpha > ScratchpadDogfoodThreshold.visibleAlphaFloor {
+                        visibleFenceCount += 1
                     }
                 }
-                let hasLanguageTag = rawLine.count > backtickPrefixLen
-                if !hasLanguageTag, line.fullRange.length > 0 {
+                if line.fullRange.length > 0 {
                     let glyphRange = layoutManager.glyphRange(forCharacterRange: line.fullRange, actualCharacterRange: nil)
                     if glyphRange.length > 0 {
                         let frag = layoutManager.lineFragmentRect(forGlyphAt: glyphRange.location, effectiveRange: nil)
-                        maxPlainFenceHeight = max(maxPlainFenceHeight, frag.height)
+                        maxCollapsedFenceHeight = max(maxCollapsedFenceHeight, frag.height)
                     }
                 }
             }
 
             return [
-                DogfoodMetricJSON(
-                    name: "code.inactive_raw_fences_visible",
-                    passed: visibleBacktickCount == 0,
-                    value: Double(visibleBacktickCount),
-                    threshold: "== 0",
-                    unit: "count",
-                    detail: "visibleRawFenceLines=\(visibleBacktickCount)"
-                ),
-                DogfoodMetricJSON(
-                    name: "code.inactive_plain_fence_height",
-                    passed: maxPlainFenceHeight <= ScratchpadDogfoodThreshold.inactiveFenceMaxHeight,
-                    value: Double(maxPlainFenceHeight),
-                    threshold: "<= \(ScratchpadDogfoodThreshold.inactiveFenceMaxHeight)",
-                    unit: "pt",
-                    detail: String(format: "maxPlainFenceH=%.2f", maxPlainFenceHeight)
-                ),
+                .equal("code.inactive_raw_fences_visible", value: visibleFenceCount, expected: 0, detail: "visibleRawFenceLines=\(visibleFenceCount)"),
+                .atMost("code.inactive_plain_fence_height", value: maxCollapsedFenceHeight, limit: ScratchpadDogfoodThreshold.inactiveFenceMaxHeight, detail: String(format: "maxFenceH=%.2f", maxCollapsedFenceHeight)),
             ]
         }
 
@@ -484,17 +413,14 @@
         ) -> [DogfoodMetricJSON] {
             var result: [DogfoodMetricJSON] = []
             if let outerGap = minCodeCardOuterGap(cards: cards, snapshot: snapshot, textView: textView, layoutManager: layoutManager) {
-                result.append(DogfoodMetricJSON(
-                    name: "code.card_outer_gap",
-                    passed: outerGap >= ScratchpadDogfoodThreshold.codeCardMinOuterGap,
-                    value: Double(outerGap),
-                    threshold: ">= \(ScratchpadDogfoodThreshold.codeCardMinOuterGap)",
-                    unit: "pt",
+                result.append(.atLeast(
+                    "code.card_outer_gap",
+                    value: outerGap,
+                    minimum: ScratchpadDogfoodThreshold.codeCardMinOuterGap,
                     detail: String(format: "minOuterGap=%.2f", outerGap)
                 ))
             }
-            let inner = measureCodeCardInnerPadding(cards: cards, snapshot: snapshot, textView: textView, layoutManager: layoutManager)
-            result.append(contentsOf: inner)
+            result.append(contentsOf: measureCodeCardInnerPadding(cards: cards, snapshot: snapshot, textView: textView, layoutManager: layoutManager))
             return result
         }
 
@@ -510,7 +436,9 @@
                 minGap = min(minGap, cards[index + 1].minY - cards[index].maxY)
             }
             for (index, line) in snapshot.parsedLines.enumerated() where !isCodeKind(line.kind) && line.range.length > 0 {
-                guard let bounds = lineVisualVerticalBounds(line, textView: textView, layoutManager: layoutManager, origin: origin) else {
+                let font = (textView.textStorage?.attribute(.font, at: line.range.location, effectiveRange: nil) as? NSFont)
+                    ?? ScratchpadStylePalette.shared.bodyFont
+                guard let bounds = glyphVisualBounds(for: line.range, font: font, layoutManager: layoutManager, origin: origin) else {
                     continue
                 }
                 let nextIsCode = index + 1 < snapshot.parsedLines.count && isCodeKind(snapshot.parsedLines[index + 1].kind)
@@ -523,20 +451,6 @@
                 }
             }
             return minGap < .greatestFiniteMagnitude ? minGap : nil
-        }
-
-        private static func lineVisualVerticalBounds(
-            _ line: MarkdownSyntax.LineInfo,
-            textView: ScratchpadTextView,
-            layoutManager: NSLayoutManager,
-            origin: NSPoint
-        ) -> (top: CGFloat, bottom: CGFloat)? {
-            let font = (textView.textStorage?.attribute(.font, at: line.range.location, effectiveRange: nil) as? NSFont)
-                ?? ScratchpadStylePalette.shared.bodyFont
-            guard let bounds = glyphVisualBounds(for: line.range, font: font, layoutManager: layoutManager, origin: origin) else {
-                return nil
-            }
-            return (bounds.top, bounds.bottom)
         }
 
         private static func glyphVisualBounds(
@@ -553,9 +467,11 @@
             let lastFrag = layoutManager.lineFragmentRect(forGlyphAt: lastGlyph, effectiveRange: nil)
             let firstLoc = layoutManager.location(forGlyphAt: firstGlyph)
             let lastLoc = layoutManager.location(forGlyphAt: lastGlyph)
-            let top = origin.y + firstFrag.minY + firstLoc.y - font.ascender
-            let bottom = origin.y + lastFrag.minY + lastLoc.y - font.descender
-            return (top, bottom, origin.x + firstLoc.x)
+            return (
+                origin.y + firstFrag.minY + firstLoc.y - font.ascender,
+                origin.y + lastFrag.minY + lastLoc.y - font.descender,
+                origin.x + firstLoc.x
+            )
         }
 
         private static func measureCodeCardInnerPadding(
@@ -566,6 +482,7 @@
         ) -> [DogfoodMetricJSON] {
             let origin = textView.textContainerOrigin
             let codeFont = ScratchpadStylePalette.shared.codeFont
+            let half = ScratchpadTokens.Editor.halfFactor
             var minPadX: CGFloat = .greatestFiniteMagnitude
             var minPadY: CGFloat = .greatestFiniteMagnitude
             var maxAsymmetry: CGFloat = 0
@@ -578,7 +495,7 @@
                     guard let bounds = codeBodyLineBounds(line, layoutManager: layoutManager, origin: origin, codeFont: codeFont) else {
                         continue
                     }
-                    let midY = (bounds.top + bounds.bottom) * 0.5
+                    let midY = (bounds.top + bounds.bottom) * half
                     guard midY >= card.minY, midY <= card.maxY else { continue }
                     topY = min(topY, bounds.top)
                     bottomY = max(bottomY, bounds.bottom)
@@ -595,11 +512,11 @@
             }
             var result: [DogfoodMetricJSON] = []
             if minPadX < .greatestFiniteMagnitude {
-                result.append(DogfoodMetricJSON(name: "code.card_inner_pad_x", passed: minPadX >= ScratchpadDogfoodThreshold.codeCardMinInnerPadX, value: Double(minPadX), threshold: ">= \(ScratchpadDogfoodThreshold.codeCardMinInnerPadX)", unit: "pt"))
+                result.append(.atLeast("code.card_inner_pad_x", value: minPadX, minimum: ScratchpadDogfoodThreshold.codeCardMinInnerPadX))
             }
             if minPadY < .greatestFiniteMagnitude {
-                result.append(DogfoodMetricJSON(name: "code.card_inner_pad_y", passed: minPadY >= ScratchpadDogfoodThreshold.codeCardMinInnerPadY, value: Double(minPadY), threshold: ">= \(ScratchpadDogfoodThreshold.codeCardMinInnerPadY)", unit: "pt", detail: String(format: "asymmetry=%.2f", maxAsymmetry)))
-                result.append(DogfoodMetricJSON(name: "code.card_pad_y_asymmetry", passed: maxAsymmetry <= ScratchpadDogfoodThreshold.codeCardMaxPadYAsymmetry, value: Double(maxAsymmetry), threshold: "<= \(ScratchpadDogfoodThreshold.codeCardMaxPadYAsymmetry)", unit: "pt"))
+                result.append(.atLeast("code.card_inner_pad_y", value: minPadY, minimum: ScratchpadDogfoodThreshold.codeCardMinInnerPadY, detail: String(format: "asymmetry=%.2f", maxAsymmetry)))
+                result.append(.atMost("code.card_pad_y_asymmetry", value: maxAsymmetry, limit: ScratchpadDogfoodThreshold.codeCardMaxPadYAsymmetry))
             }
             return result
         }
@@ -664,11 +581,12 @@
                     let style = textView.textStorage?.attribute(.paragraphStyle, at: line.range.location, effectiveRange: nil) as? NSParagraphStyle
                     maxLineHeightDiff = max(maxLineHeightDiff, abs((style?.minimumLineHeight ?? 0) - expectedLineHeight))
                 }
-                let gapOK = minGap >= ScratchpadDogfoodThreshold.blockquoteGapMin && maxGap <= ScratchpadDogfoodThreshold.blockquoteGapMax
+                let hasGap = minGap < .greatestFiniteMagnitude
+                let gapOK = hasGap && minGap >= ScratchpadDogfoodThreshold.blockquoteGapMin && maxGap <= ScratchpadDogfoodThreshold.blockquoteGapMax
                 return [
-                    DogfoodMetricJSON(name: "blockquote.continuous_bar_count", passed: bars.count == expectedGroups, value: Double(bars.count), threshold: "== \(expectedGroups)", unit: "count", detail: "bars=\(bars.count) expectedGroups=\(expectedGroups)"),
-                    DogfoodMetricJSON(name: "blockquote.bar_to_text_gap", passed: minGap < .greatestFiniteMagnitude && gapOK, value: Double(minGap < .greatestFiniteMagnitude ? minGap : 0), threshold: "[\(ScratchpadDogfoodThreshold.blockquoteGapMin), \(ScratchpadDogfoodThreshold.blockquoteGapMax)]", unit: "pt", detail: String(format: "min=%.2f max=%.2f", minGap, maxGap)),
-                    DogfoodMetricJSON(name: "blockquote.min_line_height_diff", passed: maxLineHeightDiff <= ScratchpadDogfoodThreshold.blockquoteLineHeightMaxDiff, value: Double(maxLineHeightDiff), threshold: "<= \(ScratchpadDogfoodThreshold.blockquoteLineHeightMaxDiff)", unit: "pt"),
+                    .equal("blockquote.continuous_bar_count", value: bars.count, expected: expectedGroups, detail: "bars=\(bars.count) expectedGroups=\(expectedGroups)"),
+                    .inRange("blockquote.bar_to_text_gap", value: hasGap ? minGap : 0, min: ScratchpadDogfoodThreshold.blockquoteGapMin, max: ScratchpadDogfoodThreshold.blockquoteGapMax, passed: gapOK, detail: String(format: "min=%.2f max=%.2f", minGap, maxGap)),
+                    .atMost("blockquote.min_line_height_diff", value: maxLineHeightDiff, limit: ScratchpadDogfoodThreshold.blockquoteLineHeightMaxDiff),
                 ]
             }
         }
@@ -678,15 +596,17 @@
             labelText: String,
             followingWord: String
         ) -> DogfoodMetricJSON {
+            let limit = ScratchpadDogfoodThreshold.linkPhantomMaxExtraWidth
+            let sentinel = ScratchpadDogfoodThreshold.sentinelFailureValue
             guard let layoutManager = textView.layoutManager, let textContainer = textView.textContainer else {
-                return DogfoodMetricJSON(name: "link.phantom_gap", passed: false, value: 99, threshold: "<= 0.5", unit: "pt")
+                return .atMost("link.phantom_gap", value: sentinel, limit: limit, passed: false)
             }
             layoutManager.ensureLayout(for: textContainer)
             let nsText = textView.string as NSString
             let labelRange = nsText.range(of: labelText)
             let nextRange = nsText.range(of: followingWord)
             guard labelRange.location != NSNotFound, nextRange.location != NSNotFound else {
-                return DogfoodMetricJSON(name: "link.phantom_gap", passed: false, value: 99, threshold: "<= 0.5", unit: "pt", detail: "tokens not found")
+                return .atMost("link.phantom_gap", value: sentinel, limit: limit, passed: false, detail: "tokens not found")
             }
             let labelGlyphs = layoutManager.glyphRange(forCharacterRange: labelRange, actualCharacterRange: nil)
             let nextGlyphs = layoutManager.glyphRange(forCharacterRange: nextRange, actualCharacterRange: nil)
@@ -695,12 +615,11 @@
             let spaceWidth = (" " as NSString).size(withAttributes: [.font: ScratchpadStylePalette.shared.bodyFont]).width
             let actualGap = nextRect.minX - labelRect.maxX
             let extraPhantom = actualGap - spaceWidth
-            return DogfoodMetricJSON(
-                name: "link.phantom_extra_width",
-                passed: abs(extraPhantom) <= ScratchpadDogfoodThreshold.linkPhantomMaxExtraWidth,
-                value: Double(extraPhantom),
-                threshold: "<= \(ScratchpadDogfoodThreshold.linkPhantomMaxExtraWidth)",
-                unit: "pt",
+            return .atMost(
+                "link.phantom_extra_width",
+                value: extraPhantom,
+                limit: limit,
+                passed: abs(extraPhantom) <= limit,
                 detail: String(format: "actualGap=%.2f normalSpace=%.2f", actualGap, spaceWidth)
             )
         }

@@ -9,6 +9,12 @@
 
     /// Shared scenario execution harness operating on the live isolated `ScratchpadPanel`.
     final class ScratchpadDogfoodHarness {
+        struct VariantMetadata {
+            let appearance: String
+            let backdrop: String
+            let panelSize: String
+        }
+
         let configuration: ScratchpadDogfoodConfiguration
         let controller: ScratchpadController
         let preferences: UserDefaults
@@ -18,9 +24,7 @@
         let capture: ScratchpadDogfoodCapture
 
         private(set) var scenarioReports: [DogfoodScenarioJSON] = []
-        private var currentAppearanceName = "dark"
-        private var currentBackdropName = "cleanDark"
-        private var currentSizeLabel = "440x520"
+        private var lastMetadata = VariantMetadata(appearance: "dark", backdrop: "cleanDark", panelSize: "440x520")
 
         init(
             configuration: ScratchpadDogfoodConfiguration,
@@ -67,25 +71,29 @@
         }
 
         func configure(
-            size: CGSize = ScratchpadTokens.Layout.defaultSize,
+            size: CGSize = ScratchpadDogfoodThreshold.defaultPanelSize,
             dark: Bool = true,
             backdrop: ScratchpadDogfoodBackdrop? = nil
         ) async {
             let resolvedBackdrop = backdrop ?? (dark ? .cleanDark : .cleanLight)
-            currentAppearanceName = dark ? "dark" : "light"
-            currentBackdropName = resolvedBackdrop.rawValue
-            currentSizeLabel = "\(Int(size.width))x\(Int(size.height))"
+            lastMetadata = VariantMetadata(
+                appearance: dark ? "dark" : "light",
+                backdrop: resolvedBackdrop.rawValue,
+                panelSize: "\(Int(size.width))x\(Int(size.height))"
+            )
 
             controller.show()
             let activePanel = panel
             activePanel.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
 
+            let half = ScratchpadTokens.Editor.halfFactor
             let origin = NSPoint(
-                x: floor(screen.visibleFrame.midX - size.width * 0.5),
-                y: floor(screen.visibleFrame.midY - size.height * 0.5)
+                x: floor(screen.visibleFrame.midX - size.width * half),
+                y: floor(screen.visibleFrame.midY - size.height * half)
             )
             let panelFrame = NSRect(origin: origin, size: size)
-            let backdropFrame = panelFrame.insetBy(dx: -48, dy: -48)
+            let backdropInset = -ScratchpadDogfoodThreshold.backdropInsetMargin
+            let backdropFrame = panelFrame.insetBy(dx: backdropInset, dy: backdropInset)
             backdropView.style = resolvedBackdrop
             backdropWindow.setFrame(backdropFrame, display: true)
             backdropWindow.orderFront(nil)
@@ -100,21 +108,16 @@
         func loadDocument(_ markdown: String, selection: NSRange? = nil) async {
             let tv = textView
             tv.loadDocumentText(markdown, moveCaretToEnd: false)
-            let summary = tv.restyleAfterTextChange()
-            controller.model.userDidEditText(markdown, taskSummary: summary)
+            controller.model.userDidEditText(markdown, taskSummary: MarkdownSyntax.taskSummary(in: markdown))
             let targetSel = selection ?? NSRange(location: (markdown as NSString).length, length: 0)
-            tv.setSelectedRange(targetSel)
+            tv.setSelectedRange(targetSel.clamped(toUTF16Length: (markdown as NSString).length))
             _ = tv.restyleAfterSelectionChange()
             tv.scroll(.zero)
             await settleLayout()
         }
 
         func moveCaret(toUTF16 location: Int) async {
-            let tv = textView
-            let safeLoc = min(max(0, location), (tv.string as NSString).length)
-            tv.setSelectedRange(NSRange(location: safeLoc, length: 0))
-            _ = tv.restyleAfterSelectionChange()
-            await settleLayout()
+            await setSelection(NSRange(location: max(0, location), length: 0))
         }
 
         func setSelection(_ range: NSRange) async {
@@ -173,6 +176,13 @@
             await settleLayout()
         }
 
+        /// Runs `body` with an isolated private `NSPasteboard` that never touches `NSPasteboard.general`.
+        func withIsolatedPasteboard<T>(_ body: (NSPasteboard) async -> T) async -> T {
+            let pboard = NSPasteboard(name: NSPasteboard.Name("sweetmx.dogfood.\(UUID().uuidString)"))
+            defer { pboard.releaseGlobally() }
+            return await body(pboard)
+        }
+
         func clickTextView(at viewPoint: NSPoint) async {
             let tv = textView
             let winPoint = tv.convert(viewPoint, to: nil)
@@ -192,7 +202,7 @@
                       with: .leftMouseUp,
                       location: winPoint,
                       modifierFlags: [],
-                      timestamp: now + 0.005,
+                      timestamp: now + ScratchpadDogfoodThreshold.clickReleaseDelaySeconds,
                       windowNumber: panel.windowNumber,
                       context: nil,
                       eventNumber: 2,
@@ -230,17 +240,14 @@
         }
 
         func scrollToBottom() async {
-            let tv = textView
-            if let layoutManager = tv.layoutManager, let textContainer = tv.textContainer {
-                layoutManager.ensureLayout(for: textContainer)
-            }
-            let maxY = max(0, tv.bounds.height - (tv.enclosingScrollView?.contentView.bounds.height ?? 0))
-            tv.scroll(NSPoint(x: 0, y: maxY))
-            await settleLayout()
+            await scrollToFraction(1)
         }
 
         func scrollToFraction(_ fraction: CGFloat) async {
             let tv = textView
+            if let layoutManager = tv.layoutManager, let textContainer = tv.textContainer {
+                layoutManager.ensureLayout(for: textContainer)
+            }
             let maxY = max(0, tv.bounds.height - (tv.enclosingScrollView?.contentView.bounds.height ?? 0))
             tv.scroll(NSPoint(x: 0, y: floor(maxY * min(max(0, fraction), 1))))
             await settleLayout()
@@ -271,17 +278,11 @@
                 screen: screen,
                 contrastZones: contrastZones
             ) else {
-                return (nil, [DogfoodMetricJSON(
-                    name: "screenshot.\(name)",
-                    passed: false,
-                    value: 0,
-                    threshold: "== 1",
-                    unit: "bool",
-                    detail: "Capture failed"
-                )])
+                return (nil, [DogfoodMetricJSON.flag("screenshot.\(name)", passed: false, detail: "Capture failed")])
             }
-            let retinaOK = abs(result.pixelWidth - result.expectedPixelWidth) <= 2
-                && abs(result.pixelHeight - result.expectedPixelHeight) <= 2
+            let tol = ScratchpadDogfoodThreshold.retinaPixelTolerance
+            let retinaOK = abs(result.pixelWidth - result.expectedPixelWidth) <= tol
+                && abs(result.pixelHeight - result.expectedPixelHeight) <= tol
             var metrics = [
                 DogfoodMetricJSON(
                     name: "screenshot.\(name).retina_2x",
@@ -300,17 +301,19 @@
             id: String,
             group: String,
             title: String,
+            metadata: VariantMetadata? = nil,
             screenshots: [String],
             metrics: [DogfoodMetricJSON]
         ) {
+            let resolved = metadata ?? lastMetadata
             let allPassed = !metrics.isEmpty && metrics.allSatisfy(\.passed)
             scenarioReports.append(DogfoodScenarioJSON(
                 id: id,
                 group: group,
                 title: title,
-                appearance: currentAppearanceName,
-                backdrop: currentBackdropName,
-                panelSize: currentSizeLabel,
+                appearance: resolved.appearance,
+                backdrop: resolved.backdrop,
+                panelSize: resolved.panelSize,
                 passed: allPassed,
                 screenshots: screenshots,
                 metrics: metrics
@@ -322,7 +325,7 @@
             id: String,
             group: String,
             title: String,
-            size: CGSize = ScratchpadTokens.Layout.defaultSize,
+            size: CGSize = ScratchpadDogfoodThreshold.defaultPanelSize,
             dark: Bool = true,
             backdrop: ScratchpadDogfoodBackdrop? = nil,
             body: () async -> (screenshots: [String], metrics: [DogfoodMetricJSON])
@@ -339,7 +342,7 @@
             group: String,
             title: String,
             doc: String,
-            size: CGSize = ScratchpadTokens.Layout.defaultSize,
+            size: CGSize = ScratchpadDogfoodThreshold.defaultPanelSize,
             dark: Bool = true,
             selection: NSRange = NSRange(location: 0, length: 0),
             contrastLines: [(name: String, line: Int)] = [],
@@ -363,14 +366,16 @@
             doc: String,
             caretAtEnd: Bool = false,
             contrastLine: Int? = nil,
-            evaluate: (Bool) -> [DogfoodMetricJSON]
+            evaluate: (Bool) -> [DogfoodMetricJSON],
+            postCapture: (() async -> [DogfoodMetricJSON])? = nil
         ) async {
             guard shouldRun(id) else { return }
             let sel = caretAtEnd ? NSRange(location: (doc as NSString).length, length: 0) : NSRange(location: 0, length: 0)
             var shots: [String] = []
             var metrics: [DogfoodMetricJSON] = []
+            let size = ScratchpadDogfoodThreshold.defaultPanelSize
             for (suffix, dark) in [("dark", true), ("light", false)] {
-                await configure(size: ScratchpadTokens.Layout.defaultSize, dark: dark)
+                await configure(size: size, dark: dark)
                 await loadDocument(doc, selection: sel)
                 let zones = contrastLine.flatMap { makeContrastZone(name: "\(suffix)_line", forUTF16Line: $0, isDark: dark) }.map { [$0] } ?? []
                 let shot = await captureScreenshot(named: "\(id)_\(suffix)", contrastZones: zones)
@@ -380,7 +385,15 @@
                 metrics.append(contentsOf: evaluate(dark))
                 metrics.append(contentsOf: shot.metrics)
             }
-            recordScenario(id: id, group: group, title: title, screenshots: shots, metrics: metrics)
+            if let postCapture {
+                await metrics.append(contentsOf: postCapture())
+            }
+            let meta = VariantMetadata(
+                appearance: "dark+light",
+                backdrop: "cleanDark+cleanLight",
+                panelSize: "\(Int(size.width))x\(Int(size.height))"
+            )
+            recordScenario(id: id, group: group, title: title, metadata: meta, screenshots: shots, metrics: metrics)
         }
 
         func makeContrastZone(
@@ -402,8 +415,19 @@
             guard glyphs.length > 0 else { return nil }
             let used = layoutManager.lineFragmentUsedRect(forGlyphAt: glyphs.location, effectiveRange: nil)
             let origin = tv.textContainerOrigin
-            let textRectTV = NSRect(x: origin.x + used.minX, y: origin.y + used.minY, width: min(used.width, 180), height: used.height)
-            let bgRectTV = NSRect(x: max(origin.x + used.maxX + 8, tv.bounds.width - 56), y: origin.y + used.minY + 2, width: 32, height: max(6, used.height - 4))
+            let t = ScratchpadDogfoodThreshold.self
+            let textRectTV = NSRect(
+                x: origin.x + used.minX,
+                y: origin.y + used.minY,
+                width: min(used.width, t.contrastSampleMaxWidth),
+                height: used.height
+            )
+            let bgRectTV = NSRect(
+                x: max(origin.x + used.maxX + t.contrastBackgroundGapX, tv.bounds.width - t.contrastBackgroundRightMargin),
+                y: origin.y + used.minY + t.contrastBackgroundInsetY,
+                width: t.contrastBackgroundWidth,
+                height: max(t.contrastBackgroundMinHeight, used.height - t.contrastBackgroundInsetY * ScratchpadTokens.Editor.pairFactor)
+            )
             return DogfoodContrastZone(
                 name: name,
                 textRect: ScratchpadDogfoodMetrics.panelTopLeftRect(fromTextViewRect: textRectTV, in: tv, panel: panel),

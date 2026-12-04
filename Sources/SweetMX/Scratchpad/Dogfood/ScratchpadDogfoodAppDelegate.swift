@@ -21,12 +21,31 @@
     /// Custom backdrop view drawing either calm wallpaper gradients or high-contrast stress patterns.
     final class ScratchpadDogfoodBackdropView: NSView {
         private enum Visual {
+            static let gradientAngle: CGFloat = -45
             static let stripeWidth: CGFloat = 28
             static let blockHeight: CGFloat = 34
             static let textFontSize: CGFloat = 14
+            static let textOriginOffset: CGFloat = 8
             static let textRowStep: CGFloat = 24
             static let textColStep: CGFloat = 140
             static let busySample = "AaBb 1234 #!@%"
+
+            static let cleanDarkStart = NSColor(srgbRed: 0.08, green: 0.09, blue: 0.16, alpha: 1)
+            static let cleanDarkEnd = NSColor(srgbRed: 0.17, green: 0.12, blue: 0.27, alpha: 1)
+            static let cleanLightStart = NSColor(srgbRed: 0.87, green: 0.88, blue: 0.95, alpha: 1)
+            static let cleanLightEnd = NSColor(srgbRed: 0.96, green: 0.92, blue: 0.97, alpha: 1)
+            static let busyDarkSwatches = [
+                NSColor(srgbRed: 0.05, green: 0.06, blue: 0.12, alpha: 1),
+                NSColor(srgbRed: 0.85, green: 0.25, blue: 0.45, alpha: 1),
+                NSColor(srgbRed: 0.12, green: 0.65, blue: 0.72, alpha: 1),
+                NSColor(srgbRed: 0.95, green: 0.88, blue: 0.30, alpha: 1),
+            ]
+            static let busyLightSwatches = [
+                NSColor(srgbRed: 0.98, green: 0.98, blue: 1.0, alpha: 1),
+                NSColor(srgbRed: 0.15, green: 0.12, blue: 0.35, alpha: 1),
+                NSColor(srgbRed: 0.88, green: 0.32, blue: 0.18, alpha: 1),
+                NSColor(srgbRed: 0.12, green: 0.55, blue: 0.35, alpha: 1),
+            ]
         }
 
         var style: ScratchpadDogfoodBackdrop = .cleanDark {
@@ -36,15 +55,9 @@
         override func draw(_: NSRect) {
             switch style {
             case .cleanDark:
-                drawGradient(
-                    from: NSColor(srgbRed: 0.08, green: 0.09, blue: 0.16, alpha: 1),
-                    to: NSColor(srgbRed: 0.17, green: 0.12, blue: 0.27, alpha: 1)
-                )
+                drawGradient(from: Visual.cleanDarkStart, to: Visual.cleanDarkEnd)
             case .cleanLight:
-                drawGradient(
-                    from: NSColor(srgbRed: 0.87, green: 0.88, blue: 0.95, alpha: 1),
-                    to: NSColor(srgbRed: 0.96, green: 0.92, blue: 0.97, alpha: 1)
-                )
+                drawGradient(from: Visual.cleanLightStart, to: Visual.cleanLightEnd)
             case .busyDark:
                 drawBusyPattern(isDark: true)
             case .busyLight:
@@ -53,23 +66,11 @@
         }
 
         private func drawGradient(from start: NSColor, to end: NSColor) {
-            NSGradient(starting: start, ending: end)?.draw(in: bounds, angle: -45)
+            NSGradient(starting: start, ending: end)?.draw(in: bounds, angle: Visual.gradientAngle)
         }
 
         private func drawBusyPattern(isDark: Bool) {
-            let swatches: [NSColor] = isDark
-                ? [
-                    NSColor(srgbRed: 0.05, green: 0.06, blue: 0.12, alpha: 1),
-                    NSColor(srgbRed: 0.85, green: 0.25, blue: 0.45, alpha: 1),
-                    NSColor(srgbRed: 0.12, green: 0.65, blue: 0.72, alpha: 1),
-                    NSColor(srgbRed: 0.95, green: 0.88, blue: 0.30, alpha: 1),
-                ]
-                : [
-                    NSColor(srgbRed: 0.98, green: 0.98, blue: 1.0, alpha: 1),
-                    NSColor(srgbRed: 0.15, green: 0.12, blue: 0.35, alpha: 1),
-                    NSColor(srgbRed: 0.88, green: 0.32, blue: 0.18, alpha: 1),
-                    NSColor(srgbRed: 0.12, green: 0.55, blue: 0.35, alpha: 1),
-                ]
+            let swatches = isDark ? Visual.busyDarkSwatches : Visual.busyLightSwatches
             var y: CGFloat = 0
             var row = 0
             while y < bounds.height {
@@ -88,9 +89,9 @@
                 .font: NSFont.boldSystemFont(ofSize: Visual.textFontSize),
                 .foregroundColor: isDark ? NSColor.white : NSColor.black,
             ]
-            var ty: CGFloat = 8
+            var ty = Visual.textOriginOffset
             while ty < bounds.height {
-                var tx: CGFloat = 8
+                var tx = Visual.textOriginOffset
                 while tx < bounds.width {
                     (Visual.busySample as NSString).draw(at: NSPoint(x: tx, y: ty), withAttributes: attrs)
                     tx += Visual.textColStep
@@ -116,6 +117,8 @@
 
         func applicationDidFinishLaunching(_: Notification) {
             logger.info("Starting isolated Quick Scratchpad dogfood run")
+            ScratchpadDogfoodFrameRegistry.shared.isEnabled = true
+
             let suiteName = "com.sagmans.sweetmx.scratchpad-dogfood.\(UUID().uuidString)"
             guard let ephemeralDefaults = UserDefaults(suiteName: suiteName) else {
                 logger.error("Failed to create ephemeral UserDefaults suite")
@@ -163,7 +166,9 @@
         }
 
         private func makeBackdropWindow(on screen: NSScreen) -> (window: NSWindow, view: ScratchpadDogfoodBackdropView) {
-            let initialFrame = NSRect(x: screen.visibleFrame.midX - 380, y: screen.visibleFrame.midY - 380, width: 760, height: 760)
+            let side = ScratchpadDogfoodThreshold.backdropInitialSide
+            let half = side * ScratchpadTokens.Editor.halfFactor
+            let initialFrame = NSRect(x: screen.visibleFrame.midX - half, y: screen.visibleFrame.midY - half, width: side, height: side)
             let window = NSWindow(
                 contentRect: initialFrame,
                 styleMask: [.borderless],
