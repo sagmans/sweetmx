@@ -32,14 +32,14 @@ extension TilingRun {
             clearPendingActivation()
         }
         reconcileWindows([processID])
-        followSystemFocus(trigger: .explicit(processID), isRetry: false, allowFallback: false, deferMismatch: true)
+        followSystemFocus(trigger: .explicit(processID), isRetry: false, isActivation: true)
     }
 
     /// The model follows the window that has the keyboard, switching workspaces or widening zoom
     /// when an external activation brings a managed window forward while avoiding bounce-backs
     /// caused by SweetMX's own workspace switches.
     func followSystemFocus(trigger: FocusTracker.Trigger) {
-        followSystemFocus(trigger: trigger, isRetry: false, allowFallback: false, deferMismatch: false)
+        followSystemFocus(trigger: trigger, isRetry: false, isActivation: false)
     }
 
     /// Resets all pending-activation fields and bumps the generation counter so any already-queued
@@ -75,14 +75,13 @@ extension TilingRun {
             clearPendingActivation()
             return false
         }
-        let allowFallback = pendingActivationAttempt >= Timing.activationRetryLimit
         // Drain any debounced window/focus reconcile first so newly opened windows from an
         // external link are tracked before focus resolution runs.
         let hadPendingReconcile = pendingReconcile.removeValue(forKey: processID) != nil
         if reconcileFirst || hadPendingReconcile {
             reconcileWindows([processID])
         }
-        followSystemFocus(trigger: .explicit(processID), isRetry: true, allowFallback: allowFallback, deferMismatch: true)
+        followSystemFocus(trigger: .explicit(processID), isRetry: true, isActivation: true)
         if pendingActivationPID == processID, !pendingActivationTimerArmed, isAnswering(processID) {
             clearPendingActivation()
         }
@@ -92,14 +91,13 @@ extension TilingRun {
     private func followSystemFocus(
         trigger: FocusTracker.Trigger,
         isRetry: Bool,
-        allowFallback: Bool,
-        deferMismatch: Bool
+        isActivation: Bool
     ) {
         guard phase.isActive else { return }
         let currentFocus = state.currentWorkspace.focusedWindow
         let frontmostPID = AccessibleApplication.focusedProcess()
         if let expectedPID = trigger.processID, frontmostPID != expectedPID {
-            if deferMismatch {
+            if isActivation {
                 deferActivationFollow(for: expectedPID, isRetry: isRetry)
             }
             return
@@ -110,18 +108,24 @@ extension TilingRun {
             return
         }
         let isExplicit = trigger.processID != nil
+        let hasActivePending = pendingActivationPID == processID && pendingActivationDeadline > .now()
         // Yield passive checks while an unexpired explicit activation for `processID` is active so
         // background reconciles neither cancel the retry/backoff nor clobber `lastObserved`.
         if !isExplicit, pendingActivationPID == processID {
-            guard pendingActivationDeadline <= .now() else { return }
+            guard !hasActivePending else { return }
             clearPendingActivation()
         }
+        let allowFallback = isRetry && pendingActivationAttempt >= Timing.activationRetryLimit
+        // Allow deferral only for genuine activations, retries, or explicit notifications while
+        // `processID` already owns an unexpired pending activation so non-activation window events
+        // (e.g. closing a window or dismissing a dialog) never arm fallback workspace switches.
+        let canDefer = isActivation || (isExplicit && hasActivePending)
         guard let focusedResult = attempt(processID, { () throws(AccessibilityFailure) -> WindowID? in
             try activeWindow(for: processID, application: watched.application, allowFallback: allowFallback)
         }) else {
-            // Preserve an explicit activation only while the app is stalled or in backoff so
-            // `retry(_:)` recovers once Accessibility answers; non-stall errors clear pending state.
-            if isExplicit, !isAnswering(processID) {
+            // Preserve an activation only while the app is stalled or in backoff so `retry(_:)`
+            // recovers once Accessibility answers; non-stall errors clear pending state.
+            if canDefer, !isAnswering(processID) {
                 deferActivationFollow(for: processID, isRetry: isRetry)
             } else {
                 clearPendingActivation(for: processID)
@@ -130,7 +134,7 @@ extension TilingRun {
         }
         guard let focused = focusedResult ?? resolveUnreportedFocus(
             for: processID,
-            isExplicit: isExplicit,
+            canDefer: canDefer,
             isRetry: isRetry,
             allowFallback: allowFallback,
             currentFocus: currentFocus
@@ -162,29 +166,28 @@ extension TilingRun {
     }
 
     /// Handles a frontmost app that reported neither focused nor main window: defers short retries
-    /// for an explicitly activated app with live managed windows, falls back to
+    /// when activation deferral is allowed and live managed windows exist, falls back to
     /// `WMState.preferredWindow` on the final attempt, or records unmanaged focus otherwise.
     private func resolveUnreportedFocus(
         for processID: pid_t,
-        isExplicit: Bool,
+        canDefer: Bool,
         isRetry: Bool,
         allowFallback: Bool,
         currentFocus: WindowID?
     ) -> WindowID? {
-        if isExplicit {
+        if canDefer {
             let candidates = managedCandidates(for: [processID])
             if !candidates.isEmpty {
-                if allowFallback {
-                    if let fallback = state.preferredWindow(among: candidates) {
-                        return fallback
-                    }
-                } else {
+                if !allowFallback {
                     deferActivationFollow(for: processID, isRetry: isRetry)
                     return nil
                 }
+                if let fallback = state.preferredWindow(among: candidates) {
+                    return fallback
+                }
             }
-            clearPendingActivation(for: processID)
         }
+        clearPendingActivation(for: processID)
         focusTracker.noteUnmanagedFocus(currentFocus: currentFocus)
         return nil
     }
@@ -213,11 +216,13 @@ extension TilingRun {
         case .ignore:
             return
         case .follow:
-            clearPendingActivation()
             step([.event(.focused(focused))], raise: false)
             if wasHidden {
+                // Only a cross-workspace reveal supersedes another app's pending activation;
+                // same-workspace focus updates must not cancel a concurrent cross-workspace handoff.
                 // Hidden windows revealed by external activation need an explicit raise for z-order
                 // plus outgoing suppression so late echoes from the departing app cannot bounce back.
+                clearPendingActivation()
                 raiseAndTrack(focused, outgoing: currentFocus ?? previousObserved?.window, awaitingArrival: false)
             }
         case let .restore(target):
