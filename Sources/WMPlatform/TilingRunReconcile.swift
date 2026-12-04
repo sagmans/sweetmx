@@ -231,7 +231,9 @@ extension TilingRun {
     /// by per-app rule, or no longer a window to tile.
     func reconcile(
         _ processes: [pid_t],
-        trigger: FocusTracker.Trigger = .passive
+        trigger: FocusTracker.Trigger = .passive,
+        isRetry: Bool = false,
+        allowFallback: Bool = false
     ) {
         guard phase.isActive else { return }
         var batch = ReconcileBatch()
@@ -270,7 +272,7 @@ extension TilingRun {
             }
         }
         step(batch.inputs, raise: false)
-        followSystemFocus(trigger: trigger)
+        followSystemFocus(trigger: trigger, isRetry: isRetry, allowFallback: allowFallback)
     }
 
     private func reconcileProcess(_ processID: pid_t, into batch: inout ReconcileBatch) {

@@ -8,8 +8,9 @@ import WMCore
 /// that was scheduled for a run finds it ended and does nothing. Everything here is used on the
 /// engine's queue only, which is why the compiler is told to trust it across threads.
 ///
-/// Lifecycle/sleep/display coordination lives in `TilingRunLifecycle.swift` and window discovery /
-/// full-screen / geometry reconciliation lives in `TilingRunReconcile.swift`.
+/// Lifecycle/sleep/display coordination lives in `TilingRunLifecycle.swift`, focus following and
+/// activation retries live in `TilingRunFocus.swift`, and window discovery / full-screen /
+/// geometry reconciliation lives in `TilingRunReconcile.swift`.
 final class TilingRun: @unchecked Sendable {
     enum Timing {
         /// Several notifications arrive for one change (a new window also takes the focus), so
@@ -145,6 +146,8 @@ final class TilingRun: @unchecked Sendable {
     var pendingSettle: Set<pid_t> = []
     /// One in-flight explicit app activation waiting for macOS Accessibility focus to settle,
     /// bounded by generation, retry count, and deadline so stale retries cannot steal focus.
+    /// Stored as flat scalar fields rather than a nested struct to avoid Swift nominal-type
+    /// metadata/value-witness overhead pushing the release binary across an arm64 `__TEXT` page.
     var pendingActivationPID: pid_t?
     var pendingActivationGeneration: UInt64 = 0
     var pendingActivationDeadline = DispatchTime(uptimeNanoseconds: 0)
@@ -365,7 +368,7 @@ final class TilingRun: @unchecked Sendable {
                 }
             case let .raiseAndFocus(window):
                 if raise {
-                    raiseAndTrack(window, outgoing: outgoingFocus)
+                    raiseAndTrack(window, outgoing: windowRef(for: outgoingFocus))
                 }
             }
         }
@@ -450,11 +453,15 @@ final class TilingRun: @unchecked Sendable {
 
     /// Raises `target` and records the transition in `focusTracker` only when raising succeeded.
     @discardableResult
-    func raiseAndTrack(_ target: WindowID, outgoing: WindowID?, awaitingArrival: Bool = true) -> Bool {
+    func raiseAndTrack(
+        _ target: WindowID,
+        outgoing: FocusTracker.WindowRef?,
+        awaitingArrival: Bool = true
+    ) -> Bool {
         guard focus(target), let targetRef = windowRef(for: target) else { return false }
         focusTracker.noteRaised(
             target: targetRef,
-            outgoing: windowRef(for: outgoing),
+            outgoing: outgoing,
             awaitingArrival: awaitingArrival
         )
         return true

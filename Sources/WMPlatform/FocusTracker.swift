@@ -67,8 +67,9 @@ struct FocusTracker {
     /// Outgoing processes whose late hidden-window reports are ignored until their deadlines.
     private var suppressedProcesses: [pid_t: DispatchTime] = [:]
     /// Last managed window observed as focused by macOS; keeps unchanged OS focus behind an empty
-    /// workspace from looking like a fresh activation.
-    private var lastObserved: WindowRef?
+    /// workspace from looking like a fresh activation, and identifies the outgoing window when an
+    /// external activation leaves an empty workspace.
+    private(set) var lastObserved: WindowRef?
 
     /// Records a SweetMX-initiated raise after raising succeeded, suppressing outgoing windows and
     /// any previously observed OS-focused window until asynchronous activation settles.
@@ -109,7 +110,7 @@ struct FocusTracker {
 
     /// True while `processID` sits inside an outgoing suppression window so late activation
     /// notifications from superseded workspace switches do not arm follow-up retries.
-    func isProcessSuppressed(_ processID: pid_t, now: DispatchTime) -> Bool {
+    func isProcessSuppressed(_ processID: pid_t, now: DispatchTime = .now()) -> Bool {
         suppressedProcesses[processID].map { $0 > now } ?? false
     }
 

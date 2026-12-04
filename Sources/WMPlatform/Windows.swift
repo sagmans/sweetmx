@@ -8,7 +8,7 @@ import WMCore
 enum WindowChange: Equatable, Sendable {
     /// A window opened, closed, was minimized, or the app was hidden/shown: reconcile its windows.
     case windows
-    /// The app changed which window holds keyboard or main focus; reconcile and follow focus.
+    /// The app activated or changed which window holds keyboard or main focus; reconcile and follow focus.
     case focus
     /// A window moved or changed size, by the user or by the app.
     case geometry
