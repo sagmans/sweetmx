@@ -1,75 +1,15 @@
 // Live Markdown attribute styling, incremental diffing, and fenced-block tracking for `ScratchpadTextView`.
 //
 // Encapsulates parsing and attribute-update state privately inside `ScratchpadStyler`, delegating
-// viewport-scoped geometry caching and Retina vector drawing to `ScratchpadViewportRenderer` via
-// immutable document snapshots. Normal edits diff against the previous parse with 3-line fence
+// viewport-scoped geometry caching and Retina vector drawing one-way to `ScratchpadViewportRenderer`
+// via immutable document snapshots. Normal edits diff against the previous parse with 3-line fence
 // context parity so unchanged lines keep their `NSTextStorage` attributes untouched, caret moves
-// never re-parse, and every styling pass stays strictly O(N) on valid `<= 512 KiB` documents.
+// never re-parse, and fenced-code roles derive from `ScratchpadFencedCodeBlock.lineRole` in O(log B).
 
 import AppKit
 
-/// Immutable document snapshot passed from `ScratchpadStyler` to `ScratchpadViewportRenderer`.
-struct ScratchpadViewportDocument {
-    let parsedLines: [MarkdownSyntax.LineInfo]
-    let codeBlocks: [ScratchpadStyler.FencedCodeBlock]
-    let activeLines: ClosedRange<Int>?
-    let hasTasks: Bool
-    let hasBlockquotes: Bool
-    let hasInlineCode: Bool
-
-    static let empty = ScratchpadViewportDocument(
-        parsedLines: [],
-        codeBlocks: [],
-        activeLines: nil,
-        hasTasks: false,
-        hasBlockquotes: false,
-        hasInlineCode: false
-    )
-}
-
 /// Private styling and active-line reveal collaborator for `ScratchpadTextView`.
 final class ScratchpadStyler {
-    /// Cached geometry for one rendered task checkbox in view coordinates.
-    struct CheckboxTarget {
-        let lineIndex: Int
-        let boxRect: NSRect
-        let hitRect: NSRect
-        let checked: Bool
-    }
-
-    /// Visible line span of a fenced code block after accounting for active-line fence expansion.
-    struct VisibleCodeSpan {
-        let startLine: Int
-        let endLine: Int
-        let openActive: Bool
-    }
-
-    /// Distinct fenced code block span tracked per parse so adjacent blocks never merge cards.
-    struct FencedCodeBlock {
-        let openLine: Int
-        let closeLine: Int?
-        let endLine: Int
-        let language: String
-
-        var hasBodyLines: Bool {
-            let bodyEnd = closeLine.map { $0 - 1 } ?? endLine
-            return bodyEnd > openLine
-        }
-
-        /// Single source of truth for which lines of this fenced block are currently expanded on screen.
-        func visibleSpan(activeLines: ClosedRange<Int>?) -> VisibleCodeSpan {
-            let openActive = activeLines?.contains(openLine) ?? false
-            let closeActive = closeLine.map { activeLines?.contains($0) ?? false } ?? false
-            let visibleStart = (openActive || !hasBodyLines) ? openLine : openLine + 1
-            let visibleEnd: Int = if let close = closeLine {
-                (closeActive || !hasBodyLines) ? close : max(visibleStart, close - 1)
-            } else {
-                endLine
-            }
-            return VisibleCodeSpan(startLine: visibleStart, endLine: visibleEnd, openActive: openActive)
-        }
-    }
-
     private struct PendingEdit {
         let range: NSRange
         let delta: Int
@@ -85,15 +25,17 @@ final class ScratchpadStyler {
     private enum FenceParity: Equatable {
         case openingFence(Int)
         case closingFence(Int)
-        case codeBlockLine
+        /// Tracks whether a code body line has backed UTF-16 storage so typing on a trailing EOF line
+        /// invalidates the opening fence's parity and collapses it with full incremental fidelity.
+        case codeBlockLine(backed: Bool)
         case other
 
-        init(_ kind: MarkdownSyntax.LineKind) {
-            switch kind {
+        init(_ line: MarkdownSyntax.LineInfo) {
+            switch line.kind {
             case let .codeFence(fence):
                 self = fence.isOpening ? .openingFence(fence.backtickCount) : .closingFence(fence.backtickCount)
             case .codeBlockLine:
-                self = .codeBlockLine
+                self = .codeBlockLine(backed: line.fullRange.length > 0)
             case .paragraph, .heading, .task, .bullet, .ordered, .blockquote:
                 self = .other
             }
@@ -123,7 +65,7 @@ final class ScratchpadStyler {
 
     private let renderer = ScratchpadViewportRenderer()
     private var parsedLines: [MarkdownSyntax.LineInfo] = []
-    private var codeBlocks: [FencedCodeBlock] = []
+    private var codeBlocks: [ScratchpadFencedCodeBlock] = []
     private var lastTaskSummary = MarkdownSyntax.TaskSummary(completed: 0, total: 0, clearable: 0)
     private var hasBlockquotes = false
     private var hasInlineCode = false
@@ -158,7 +100,7 @@ final class ScratchpadStyler {
     }
 
     /// Returns the checkbox target whose hit rect contains `point`, rebuilding visible geometry only if dirty.
-    func checkboxTarget(in textView: ScratchpadTextView, at point: NSPoint) -> CheckboxTarget? {
+    func checkboxTarget(in textView: ScratchpadTextView, at point: NSPoint) -> ScratchpadCheckboxTarget? {
         renderer.checkboxTarget(in: textView, at: point)
     }
 
@@ -173,11 +115,8 @@ final class ScratchpadStyler {
     }
 
     #if DEBUG
-        /// Read-only snapshot of cached styling geometry exposed strictly to isolated debug dogfood runs.
-        typealias DebugGeometrySnapshot = ScratchpadViewportRenderer.DebugGeometrySnapshot
-
         /// Rebuilds visible geometry if dirty and returns the live rects used by `drawBackground` / `drawOverlay`.
-        func debugGeometrySnapshot(in textView: ScratchpadTextView) -> DebugGeometrySnapshot {
+        func debugGeometrySnapshot(in textView: ScratchpadTextView) -> ScratchpadViewportRenderer.DebugGeometrySnapshot {
             renderer.debugGeometrySnapshot(in: textView)
         }
     #endif
@@ -234,7 +173,7 @@ final class ScratchpadStyler {
         codeBlocks = Self.extractCodeBlocks(from: lines, units: units)
         lastTaskSummary = summary
         lastActiveLines = activeLines
-        hasBlockquotes = lines.contains { Self.isBlockquote($0.kind) }
+        hasBlockquotes = lines.contains { $0.kind.isBlockquote }
         hasInlineCode = lines.contains { line in line.inlineSpans.contains { $0.kind == .inlineCode } }
 
         let styles = ScratchpadStylePalette.shared
@@ -243,7 +182,7 @@ final class ScratchpadStyler {
             if forceFull {
                 storage.setAttributes(styles.bodyAttributes, range: NSRange(location: 0, length: storage.length))
                 for index in lines.indices {
-                    applyLineStyle(at: index, isActive: activeLines.contains(index), to: storage, styles: styles)
+                    applyLineStyle(at: index, activeLines: activeLines, to: storage, styles: styles)
                 }
             } else if let edit {
                 restyleIncrementalDiff(
@@ -295,7 +234,7 @@ final class ScratchpadStyler {
         let changed = selectionChangedLineIndices(previous: previousLines, current: activeLines)
         withRestyleTransaction(in: textView, storage: storage) {
             for index in changed {
-                restyleLine(at: index, isActive: activeLines.contains(index), in: storage, styles: styles)
+                restyleLine(at: index, activeLines: activeLines, in: storage, styles: styles)
             }
         }
         publishViewportSnapshot(to: textView)
@@ -385,7 +324,7 @@ final class ScratchpadStyler {
         let dirtyRange = prefixCount ..< (newLines.count - suffixCount)
         var extraIndices: Set<Int> = []
         for index in dirtyRange {
-            restyleLine(at: index, isActive: diff.newActive.contains(index), in: storage, styles: styles)
+            restyleLine(at: index, activeLines: diff.newActive, in: storage, styles: styles)
             // When a dirty fence line toggles active state or gains/loses body lines, its adjacent
             // body line outside `dirtyRange` may switch between `.middle` and `.first`/`.last`/`.single`.
             insertWithFenceNeighbor(index, into: &extraIndices)
@@ -407,13 +346,13 @@ final class ScratchpadStyler {
             }
         }
         for index in extraIndices where !dirtyRange.contains(index) {
-            restyleLine(at: index, isActive: diff.newActive.contains(index), in: storage, styles: styles)
+            restyleLine(at: index, activeLines: diff.newActive, in: storage, styles: styles)
         }
     }
 
     private func restyleLine(
         at index: Int,
-        isActive: Bool,
+        activeLines: ClosedRange<Int>,
         in storage: NSTextStorage,
         styles: ScratchpadStylePalette
     ) {
@@ -423,22 +362,22 @@ final class ScratchpadStyler {
         if resetRange.length > 0 {
             storage.setAttributes(styles.bodyAttributes, range: resetRange)
         }
-        applyLineStyle(at: index, isActive: isActive, to: storage, styles: styles)
+        applyLineStyle(at: index, activeLines: activeLines, to: storage, styles: styles)
     }
 
     private func applyLineStyle(
         at index: Int,
-        isActive: Bool,
+        activeLines: ClosedRange<Int>,
         to storage: NSTextStorage,
         styles: ScratchpadStylePalette
     ) {
         let line = parsedLines[index]
         let fullRange = line.fullRange.clamped(toUTF16Length: storage.length)
+        let isActive = activeLines.contains(index)
 
         guard line.range.length > 0 else {
             if fullRange.length > 0, case .codeBlockLine = line.kind {
-                storage.addAttributes(styles.codeBlockAttributes, range: fullRange)
-                storage.addAttribute(.paragraphStyle, value: styles.codeBodyParagraph(for: codeBodyRole(at: index)), range: fullRange)
+                applyFencedCodeLineStyle(at: index, activeLines: activeLines, isFence: false, to: storage, styles: styles)
             }
             return
         }
@@ -465,12 +404,10 @@ final class ScratchpadStyler {
         case let .blockquote(markerRange):
             storage.addAttributes(styles.blockquoteAttributes, range: fullRange)
             styleSyntaxRange(markerRange, isActive: isActive, to: storage, styles: styles)
-        case let .codeFence(fence):
-            applyCodeFenceStyle(at: index, fence: fence, isActive: isActive, to: storage, styles: styles)
+        case .codeFence:
+            applyFencedCodeLineStyle(at: index, activeLines: activeLines, isFence: true, to: storage, styles: styles)
         case .codeBlockLine:
-            let role = codeBodyRole(at: index)
-            storage.addAttributes(styles.codeBlockAttributes, range: line.range)
-            storage.addAttribute(.paragraphStyle, value: styles.codeBodyParagraph(for: role), range: fullRange)
+            applyFencedCodeLineStyle(at: index, activeLines: activeLines, isFence: false, to: storage, styles: styles)
         }
 
         let context = InlineStyleContext(
@@ -500,73 +437,29 @@ final class ScratchpadStyler {
         storage.addAttribute(.paragraphStyle, value: hanging, range: fullRange)
     }
 
-    /// Styles opening and closing code fences in O(1) using immediate neighbor lines so large
-    /// fenced documents never degrade into quadratic scans on `@MainActor`.
-    private func applyCodeFenceStyle(
+    /// Styles code fences and body lines via `ScratchpadFencedCodeBlock.lineRole` so collapse and
+    /// positional card clearance share one single source of truth with `ScratchpadViewportRenderer`.
+    private func applyFencedCodeLineStyle(
         at index: Int,
-        fence: MarkdownSyntax.CodeFence,
-        isActive: Bool,
+        activeLines: ClosedRange<Int>,
+        isFence: Bool,
         to storage: NSTextStorage,
         styles: ScratchpadStylePalette
     ) {
         let line = parsedLines[index]
         let fullRange = line.fullRange.clamped(toUTF16Length: storage.length)
-        let blockHasBody = fenceBlockHasBody(at: index, isOpening: fence.isOpening)
-        if isActive || !blockHasBody {
-            storage.addAttributes(styles.codeFenceAttributes, range: line.range)
-            let role: ScratchpadStylePalette.CodeBodyRole
-            if fence.isOpening {
-                let hasFollowingLine = index + 1 < parsedLines.count && !isNonCodeLine(at: index + 1)
-                role = hasFollowingLine ? .first : .single
-            } else {
-                role = .last
-            }
-            storage.addAttribute(.paragraphStyle, value: styles.codeBodyParagraph(for: role), range: fullRange)
-        } else {
+        let role = ScratchpadFencedCodeBlock.containing(lineIndex: index, in: codeBlocks)?
+            .lineRole(at: index, activeLines: activeLines) ?? .visible(.middle)
+
+        switch role {
+        case .collapsed:
             storage.addAttributes(styles.collapsedSyntaxAttributes, range: fullRange)
             storage.addAttribute(.paragraphStyle, value: styles.collapsedFenceParagraph, range: fullRange)
-        }
-    }
-
-    private func fenceBlockHasBody(at index: Int, isOpening: Bool) -> Bool {
-        let neighbor = isOpening ? index + 1 : index - 1
-        guard parsedLines.indices.contains(neighbor) else { return false }
-        if case .codeBlockLine = parsedLines[neighbor].kind {
-            return true
-        }
-        return false
-    }
-
-    private func isNonCodeLine(at index: Int) -> Bool {
-        switch parsedLines[index].kind {
-        case .codeBlockLine:
-            false
-        case let .codeFence(fence):
-            fence.isOpening
-        case .paragraph, .heading, .task, .bullet, .ordered, .blockquote:
-            true
-        }
-    }
-
-    private func codeBodyRole(at index: Int) -> ScratchpadStylePalette.CodeBodyRole {
-        let isFirstVisible: Bool = {
-            guard index > 0, case let .codeFence(fence) = parsedLines[index - 1].kind, fence.isOpening else {
-                return false
-            }
-            return !(lastActiveLines?.contains(index - 1) ?? false)
-        }()
-        let isLastVisible: Bool = {
-            guard index + 1 < parsedLines.count else { return true }
-            guard case let .codeFence(fence) = parsedLines[index + 1].kind, !fence.isOpening else {
-                return false
-            }
-            return !(lastActiveLines?.contains(index + 1) ?? false)
-        }()
-        switch (isFirstVisible, isLastVisible) {
-        case (true, true): return .single
-        case (true, false): return .first
-        case (false, true): return .last
-        case (false, false): return .middle
+        case let .visible(bodyRole):
+            let textRange = line.range.length > 0 ? line.range : fullRange
+            let baseAttrs = isFence ? styles.codeFenceAttributes : styles.codeBlockAttributes
+            storage.addAttributes(baseAttrs, range: textRange)
+            storage.addAttribute(.paragraphStyle, value: styles.codeBodyParagraph(for: bodyRole), range: fullRange)
         }
     }
 
@@ -624,37 +517,52 @@ final class ScratchpadStyler {
         return false
     }
 
-    static func isBlockquote(_ kind: MarkdownSyntax.LineKind) -> Bool {
-        if case .blockquote = kind {
-            return true
-        }
-        return false
-    }
-
-    private static func extractCodeBlocks(from lines: [MarkdownSyntax.LineInfo], units: [UInt16]) -> [FencedCodeBlock] {
-        var blocks: [FencedCodeBlock] = []
+    private static func extractCodeBlocks(from lines: [MarkdownSyntax.LineInfo], units: [UInt16]) -> [ScratchpadFencedCodeBlock] {
+        var blocks: [ScratchpadFencedCodeBlock] = []
         var openLine: Int?
         var openLanguage = ""
+        var openHasBackedBody = false
 
         for (index, line) in lines.enumerated() {
-            if case let .codeFence(fence) = line.kind {
+            switch line.kind {
+            case let .codeFence(fence):
                 switch fence {
                 case let .opening(_, languageRange):
                     openLine = index
                     let start = languageRange.location
                     let end = NSMaxRange(languageRange)
                     openLanguage = end > start ? String(decoding: units[start ..< end], as: UTF16.self) : ""
+                    openHasBackedBody = false
                 case .closing:
                     if let start = openLine {
-                        blocks.append(FencedCodeBlock(openLine: start, closeLine: index, endLine: index, language: openLanguage))
+                        blocks.append(ScratchpadFencedCodeBlock(
+                            openLine: start,
+                            closeLine: index,
+                            endLine: index,
+                            language: openLanguage,
+                            hasBodyLines: openHasBackedBody
+                        ))
                         openLine = nil
                         openLanguage = ""
+                        openHasBackedBody = false
                     }
                 }
+            case .codeBlockLine:
+                if openLine != nil, line.fullRange.length > 0 {
+                    openHasBackedBody = true
+                }
+            case .paragraph, .heading, .task, .bullet, .ordered, .blockquote:
+                break
             }
         }
         if let start = openLine, !lines.isEmpty {
-            blocks.append(FencedCodeBlock(openLine: start, closeLine: nil, endLine: lines.count - 1, language: openLanguage))
+            blocks.append(ScratchpadFencedCodeBlock(
+                openLine: start,
+                closeLine: nil,
+                endLine: lines.count - 1,
+                language: openLanguage,
+                hasBodyLines: openHasBackedBody
+            ))
         }
         return blocks
     }
@@ -680,9 +588,9 @@ final class ScratchpadStyler {
 
     private static func contextParity(in lines: [MarkdownSyntax.LineInfo], at index: Int) -> LineContextParity {
         LineContextParity(
-            prev: index >= 1 ? FenceParity(lines[index - 1].kind) : .other,
-            current: FenceParity(lines[index].kind),
-            next: index + 1 < lines.count ? FenceParity(lines[index + 1].kind) : .other
+            prev: index >= 1 ? FenceParity(lines[index - 1]) : .other,
+            current: FenceParity(lines[index]),
+            next: index + 1 < lines.count ? FenceParity(lines[index + 1]) : .other
         )
     }
 

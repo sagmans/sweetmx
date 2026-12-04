@@ -401,7 +401,7 @@ final class ScratchpadTextView: ClipboardSourceTextView {
 
     #if DEBUG
         /// Returns the live cached geometry rects used to draw checkboxes, code cards, and blockquote bars.
-        func debugGeometrySnapshot() -> ScratchpadStyler.DebugGeometrySnapshot {
+        func debugGeometrySnapshot() -> ScratchpadViewportRenderer.DebugGeometrySnapshot {
             styler.debugGeometrySnapshot(in: self)
         }
 

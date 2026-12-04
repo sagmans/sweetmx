@@ -495,33 +495,28 @@ extension MarkdownSyntax {
         return spaces
     }
 
-    /// Counts visual leading indentation columns in `text`, expanding each tab to `Token.tabIndentWidth`
-    /// so hanging indents match TextKit's `defaultTabInterval` on pasted tab-indented lists.
+    /// Counts visual leading indentation columns in `text`, snapping each tab to the next
+    /// `Token.tabIndentWidth` column so hanging indents match TextKit's `defaultTabInterval`.
     static func visualIndentWidth(in text: NSString, range: NSRange) -> Int {
         let clamped = range.clamped(toUTF16Length: text.length)
-        var cursor = clamped.location
-        let limit = NSMaxRange(clamped)
-        var width = 0
-        while cursor < limit {
-            switch text.character(at: cursor) {
-            case CodeUnit.space: width += 1
-            case CodeUnit.tab: width += Token.tabIndentWidth
-            default: return width
-            }
-            cursor += 1
-        }
-        return width
+        return visualIndentWidth(start: clamped.location, end: NSMaxRange(clamped)) { text.character(at: $0) }
     }
 
     private static func visualIndent(_ units: [UInt16], range: NSRange) -> Int {
-        var cursor = range.location
-        let limit = NSMaxRange(range)
+        visualIndentWidth(start: range.location, end: NSMaxRange(range)) { units[$0] }
+    }
+
+    private static func visualIndentWidth(start: Int, end: Int, unitAt: (Int) -> UInt16) -> Int {
+        var cursor = start
         var width = 0
-        while cursor < limit {
-            switch units[cursor] {
-            case CodeUnit.space: width += 1
-            case CodeUnit.tab: width += Token.tabIndentWidth
-            default: return width
+        while cursor < end {
+            switch unitAt(cursor) {
+            case CodeUnit.space:
+                width += 1
+            case CodeUnit.tab:
+                width += Token.tabIndentWidth - (width % Token.tabIndentWidth)
+            default:
+                return width
             }
             cursor += 1
         }

@@ -54,6 +54,13 @@ nonisolated enum MarkdownSyntax {
         case blockquote(markerRange: NSRange)
         case codeFence(CodeFence)
         case codeBlockLine
+
+        var isBlockquote: Bool {
+            if case .blockquote = self {
+                return true
+            }
+            return false
+        }
     }
 
     /// Inline formatting constructs recognized outside fenced code blocks and inline code.
