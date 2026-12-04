@@ -95,7 +95,7 @@ final class ScratchpadStyler {
     /// Applies styling deferred during IME composition when marked text closes without `textDidChange`,
     /// returning the refreshed task summary only when a restyle ran.
     func flushDeferredIMEIfNeeded(in textView: ScratchpadTextView) -> MarkdownSyntax.TaskSummary? {
-        guard !textView.hasMarkedText() else { return nil }
+        guard !textView.isComposingMarkedText else { return nil }
         switch restyleState {
         case .clean:
             return nil
@@ -110,7 +110,7 @@ final class ScratchpadStyler {
         guard !isApplyingStyles, let storage = textView.textStorage else {
             return lastTaskSummary
         }
-        if textView.hasMarkedText() {
+        if textView.isComposingMarkedText {
             switch restyleState {
             case .clean:
                 restyleState = .deferredDuringIME(nil)
@@ -189,7 +189,7 @@ final class ScratchpadStyler {
     /// pass instead of racing ahead with a duplicate full restyle. Returns a refreshed `TaskSummary`
     /// only when a deferred IME or fallback restyle ran so `Coordinator` can sync the model.
     func restyleAfterSelectionChange(in textView: ScratchpadTextView) -> MarkdownSyntax.TaskSummary? {
-        guard !isApplyingStyles, !textView.hasMarkedText(), let storage = textView.textStorage else { return nil }
+        guard !isApplyingStyles, !textView.isComposingMarkedText, let storage = textView.textStorage else { return nil }
         switch restyleState {
         case .deferredDuringIME:
             return restyleAfterTextChange(in: textView)

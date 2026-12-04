@@ -62,9 +62,15 @@ final class ScratchpadTextView: ClipboardSourceTextView {
     private let styler = ScratchpadStyler()
     private var hoverTrackingArea: NSTrackingArea?
     private var isUpdatingMarkedText = false
+    private(set) var isUnmarkingText = false
     /// Invoked when deferred IME styling flushes outside `textDidChange` so `Coordinator` keeps
     /// `ScratchpadModel` and `ScratchpadStore` synchronized with the editor buffer.
     var onDeferredTextSync: ((_ text: String, _ summary: MarkdownSyntax.TaskSummary) -> Void)?
+
+    /// True while IME marked text is active or transitioning inside AppKit `setMarkedText`/`unmarkText`.
+    var isComposingMarkedText: Bool {
+        isUpdatingMarkedText || isUnmarkingText || hasMarkedText()
+    }
 
     /// Exports only plain UTF-8 Markdown on copy, cut, and drag so hidden `0.1pt` syntax markers
     /// and clear task prefixes never leak as broken RTF into rich-text apps.
@@ -124,17 +130,30 @@ final class ScratchpadTextView: ClipboardSourceTextView {
         isUpdatingMarkedText = true
         super.setMarkedText(string, selectedRange: selectedRange, replacementRange: replacementRange)
         isUpdatingMarkedText = false
-        if !hasMarkedText() {
+        if !isUnmarkingText, !hasMarkedText() {
             flushDeferredIMEAndSync()
         }
     }
 
-    /// Flushes styling and model sync deferred during IME composition when marked text closes without `textDidChange`.
+    /// Flushes styling and model sync once after AppKit completes its internal unmark sequence,
+    /// suppressing transient intermediate notifications emitted mid-`super.unmarkText()`.
     override func unmarkText() {
         let hadMarked = hasMarkedText()
+        isUnmarkingText = true
         super.unmarkText()
+        isUnmarkingText = false
         if hadMarked, !hasMarkedText() {
             flushDeferredIMEAndSync()
+        }
+    }
+
+    /// Notifies the OS input-method server to end conversion and commits active marked text before
+    /// programmatic edits or synchronous hide/sleep/exit persistence flushes.
+    func commitMarkedTextIfNeeded() {
+        guard hasMarkedText() else { return }
+        inputContext?.discardMarkedText()
+        if hasMarkedText() {
+            unmarkText()
         }
     }
 
@@ -178,9 +197,7 @@ final class ScratchpadTextView: ClipboardSourceTextView {
     override func mouseDown(with event: NSEvent) {
         let point = convert(event.locationInWindow, from: nil)
         if isEditable, styler.checkboxTarget(in: self, at: point) != nil {
-            if hasMarkedText() {
-                unmarkText()
-            }
+            commitMarkedTextIfNeeded()
             if let target = styler.checkboxTarget(in: self, at: point) {
                 toggleCheckbox(atLineIndex: target.lineIndex)
                 return
@@ -252,9 +269,7 @@ final class ScratchpadTextView: ClipboardSourceTextView {
     /// Inserts plain text from Clipboard History at the current selection as one undoable edit.
     @discardableResult
     func insertPastedText(_ text: String) -> Bool {
-        if hasMarkedText() {
-            unmarkText()
-        }
+        commitMarkedTextIfNeeded()
         let targetRange = selectedRange()
         let nextCaret = targetRange.location + text.utf16.count
         return applyTextEdit(
@@ -267,9 +282,27 @@ final class ScratchpadTextView: ClipboardSourceTextView {
         )
     }
 
+    /// Commits any active IME composition and removes all clearable completed tasks as one undoable edit.
+    func clearCompletedTasks() {
+        commitMarkedTextIfNeeded()
+        let result = MarkdownSyntax.clearCompletedTasks(in: string)
+        guard result.removedCount > 0 else { return }
+        let fullRange = NSRange(location: 0, length: (string as NSString).length)
+        let collapsedCaret = NSRange(location: selectedRange().location, length: 0)
+        applyTextEdit(
+            MarkdownSyntax.TextEdit(
+                range: fullRange,
+                replacement: result.text,
+                selection: collapsedCaret,
+                scrollsToSelection: false
+            ),
+            undoActionName: ScratchpadTokens.Copy.undoClearDone
+        )
+    }
+
     /// Toggles the task checkbox at `lineIndex` via a minimal 1-code-unit undoable replacement.
     @discardableResult
-    func toggleCheckbox(atLineIndex lineIndex: Int) -> Bool {
+    private func toggleCheckbox(atLineIndex lineIndex: Int) -> Bool {
         guard let edit = MarkdownSyntax.toggleTaskAtLine(in: string, lineIndex: lineIndex) else {
             return false
         }
@@ -278,11 +311,9 @@ final class ScratchpadTextView: ClipboardSourceTextView {
 
     /// Applies any minimal-range edit through `NSTextView`'s single native undoable editing path.
     @discardableResult
-    func applyTextEdit(_ edit: MarkdownSyntax.TextEdit, undoActionName: String?) -> Bool {
+    private func applyTextEdit(_ edit: MarkdownSyntax.TextEdit, undoActionName: String?) -> Bool {
         guard isEditable else { return false }
-        if hasMarkedText() {
-            unmarkText()
-        }
+        commitMarkedTextIfNeeded()
         let currentLength = (string as NSString).length
         let safeRange = edit.range.clamped(toUTF16Length: currentLength)
         let preservedSelection = selectedRange()
@@ -308,6 +339,9 @@ final class ScratchpadTextView: ClipboardSourceTextView {
 
     /// Loads external document text (initial load, retry, or `Start Fresh`) without adding an undo step.
     func loadDocumentText(_ newText: String, moveCaretToEnd: Bool) {
+        if hasMarkedText() {
+            inputContext?.discardMarkedText()
+        }
         let previousSelection = selectedRange()
         undoManager?.disableUndoRegistration()
         textStorage?.setAttributedString(NSAttributedString(string: newText, attributes: styler.baseTypingAttributes))
@@ -328,7 +362,7 @@ final class ScratchpadTextView: ClipboardSourceTextView {
 
     /// Records the edited character range before `textDidChange` so restyling skips unchanged lines.
     func recordEditedCharacters(range: NSRange, changeInLength delta: Int) {
-        styler.recordEditedCharacters(range: range, changeInLength: delta, duringIME: isUpdatingMarkedText || hasMarkedText())
+        styler.recordEditedCharacters(range: range, changeInLength: delta, duringIME: isComposingMarkedText)
     }
 
     /// Parses and restyles changed lines after text mutations, returning the updated task summary for the model.
@@ -484,23 +518,7 @@ struct ScratchpadEditorView: NSViewRepresentable {
                 model.userDidEditText(updatedText, taskSummary: summary)
             }
             model.onApplyClearDone = { [weak view] in
-                guard let view else { return }
-                if view.hasMarkedText() {
-                    view.unmarkText()
-                }
-                let result = MarkdownSyntax.clearCompletedTasks(in: view.string)
-                guard result.removedCount > 0 else { return }
-                let fullRange = NSRange(location: 0, length: (view.string as NSString).length)
-                let collapsedCaret = NSRange(location: view.selectedRange().location, length: 0)
-                view.applyTextEdit(
-                    MarkdownSyntax.TextEdit(
-                        range: fullRange,
-                        replacement: result.text,
-                        selection: collapsedCaret,
-                        scrollsToSelection: false
-                    ),
-                    undoActionName: ScratchpadTokens.Copy.undoClearDone
-                )
+                view?.clearCompletedTasks()
             }
             sync(model: model)
         }
@@ -538,7 +556,10 @@ struct ScratchpadEditorView: NSViewRepresentable {
         }
 
         func textDidChange(_ notification: Notification) {
-            guard !isSyncingFromModel, let view = notification.object as? ScratchpadTextView else { return }
+            guard !isSyncingFromModel,
+                  let view = notification.object as? ScratchpadTextView,
+                  !view.isUnmarkingText
+            else { return }
             let summary = view.restyleAfterTextChange()
             model.userDidEditText(view.string, taskSummary: summary)
         }

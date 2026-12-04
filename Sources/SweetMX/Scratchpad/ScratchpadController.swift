@@ -112,8 +112,10 @@ final class ScratchpadController: NSObject, NSWindowDelegate, InProcessPasteTarg
         }
     }
 
-    /// Synchronously persists any pending user frame move/resize and `scratchpad.md` edits before hide, sleep, or exit.
+    /// Synchronously commits active IME composition and persists any pending frame or document edits
+    /// before hide, sleep, or exit.
     func flushPendingPersistence() {
+        textView?.commitMarkedTextIfNeeded()
         flushPendingFrameSave()
         model.flushSynchronously()
     }
