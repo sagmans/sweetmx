@@ -112,10 +112,25 @@ struct AccessibleWindow {
         AXUIElementSetMessagingTimeout(element, AccessibleApplication.messageTimeout)
     }
 
-    /// True while macOS holds this window in a native full-screen Space. Used when probing a
-    /// retained window element that disappeared from the desktop Space's `kAXWindowsAttribute`.
-    func isFullScreen() throws(AccessibilityFailure) -> Bool {
-        try Accessibility.value(element, Accessibility.fullScreenAttribute) ?? false
+    /// True when both wrappers refer to the same live Accessibility window object (`CFEqual`).
+    ///
+    /// Windows retained across close (`isReleasedWhenClosed = false` / `orderOut`) reuse their
+    /// `CGWindowID` when reopened while allocating a fresh `AXUIElement`, leaving the older handle
+    /// permanently invalid (`kAXErrorInvalidUIElement`).
+    func hasSameElement(as other: Self) -> Bool {
+        CFEqual(element, other.element)
+    }
+
+    /// True while this retained handle is alive in native full screen, false while alive outside
+    /// the active desktop Space (such as another macOS Space). Throws `.gone` once closed.
+    func isFullScreenIfAlive() throws(AccessibilityFailure) -> Bool {
+        if let fullScreen: Bool = try Accessibility.value(element, Accessibility.fullScreenAttribute) {
+            return fullScreen
+        }
+        // Toolkits without `AXFullScreen` report nil above; querying a universal attribute still
+        // validates the element and surfaces `kAXErrorInvalidUIElement` (`.gone`) once closed.
+        let _: String? = try Accessibility.value(element, kAXRoleAttribute)
+        return false
     }
 
     /// Classifies this window in a single Accessibility attribute pass so `AXFullScreen` is never
@@ -124,7 +139,7 @@ struct AccessibleWindow {
         let role: String? = try Accessibility.value(element, kAXRoleAttribute)
         let subrole: String? = try Accessibility.value(element, kAXSubroleAttribute)
         guard role == kAXWindowRole, subrole == kAXStandardWindowSubrole else { return .floating }
-        if try isFullScreen() {
+        if try Accessibility.value(element, Accessibility.fullScreenAttribute) ?? false {
             return .fullScreen
         }
         for state in [kAXMinimizedAttribute, kAXModalAttribute] {

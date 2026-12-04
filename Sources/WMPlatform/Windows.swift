@@ -73,7 +73,8 @@ final class ApplicationObserver {
         CFRunLoopAddSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(observer), .commonModes)
     }
 
-    /// Asks for the news that only a window itself reports. Once for each window.
+    /// Asks for the news that only a window itself reports. Callers `forget(_:)` before re-watching
+    /// when a retained window reopens under the same `WindowID` with a new `AXUIElement`.
     func watch(_ window: AccessibleWindow) throws(AccessibilityFailure) {
         guard !watched.contains(window.id) else { return }
         for notification in Self.windowNotifications {
@@ -123,12 +124,6 @@ enum WindowServer {
         else { return nil }
         let pid = pid_t(owner.int32Value)
         return pid > 0 ? pid : nil
-    }
-
-    /// False once a window is closed. The Accessibility API cannot tell: it lists only the windows
-    /// of the desktop in view, so a window on another desktop is missing from its list too.
-    static func holds(_ window: WindowID) -> Bool {
-        ownerPID(of: window) != nil
     }
 
     /// True while the main mouse button is down: the user may be moving a window, and a frame set
