@@ -267,6 +267,7 @@
             guard let result = await capture.capture(
                 name: name,
                 panel: panel,
+                backdropWindow: backdropWindow,
                 screen: screen,
                 contrastZones: contrastZones
             ) else {

@@ -531,7 +531,21 @@
             layoutManager: NSLayoutManager,
             origin: NSPoint
         ) -> (top: CGFloat, bottom: CGFloat)? {
-            let glyphRange = layoutManager.glyphRange(forCharacterRange: line.range, actualCharacterRange: nil)
+            let font = (textView.textStorage?.attribute(.font, at: line.range.location, effectiveRange: nil) as? NSFont)
+                ?? ScratchpadStylePalette.shared.bodyFont
+            guard let bounds = glyphVisualBounds(for: line.range, font: font, layoutManager: layoutManager, origin: origin) else {
+                return nil
+            }
+            return (bounds.top, bounds.bottom)
+        }
+
+        private static func glyphVisualBounds(
+            for range: NSRange,
+            font: NSFont,
+            layoutManager: NSLayoutManager,
+            origin: NSPoint
+        ) -> (top: CGFloat, bottom: CGFloat, leftX: CGFloat)? {
+            let glyphRange = layoutManager.glyphRange(forCharacterRange: range, actualCharacterRange: nil)
             guard glyphRange.length > 0 else { return nil }
             let firstGlyph = glyphRange.location
             let lastGlyph = NSMaxRange(glyphRange) - 1
@@ -539,11 +553,9 @@
             let lastFrag = layoutManager.lineFragmentRect(forGlyphAt: lastGlyph, effectiveRange: nil)
             let firstLoc = layoutManager.location(forGlyphAt: firstGlyph)
             let lastLoc = layoutManager.location(forGlyphAt: lastGlyph)
-            let font = (textView.textStorage?.attribute(.font, at: line.range.location, effectiveRange: nil) as? NSFont)
-                ?? ScratchpadStylePalette.shared.bodyFont
             let top = origin.y + firstFrag.minY + firstLoc.y - font.ascender
             let bottom = origin.y + lastFrag.minY + lastLoc.y - font.descender
-            return (top, bottom)
+            return (top, bottom, origin.x + firstLoc.x)
         }
 
         private static func measureCodeCardInnerPadding(
@@ -562,16 +574,17 @@
                 var topY: CGFloat = .greatestFiniteMagnitude
                 var bottomY: CGFloat = -.greatestFiniteMagnitude
                 var leftX: CGFloat = .greatestFiniteMagnitude
-                for line in snapshot.parsedLines where isCodeBodyKind(line.kind) && line.range.length > 0 {
-                    let glyphRange = layoutManager.glyphRange(forCharacterRange: line.range, actualCharacterRange: nil)
-                    guard glyphRange.length > 0 else { continue }
-                    let frag = layoutManager.lineFragmentRect(forGlyphAt: glyphRange.location, effectiveRange: nil)
-                    let loc = layoutManager.location(forGlyphAt: glyphRange.location)
-                    let midY = origin.y + frag.minY + loc.y * 0.5
+                for line in snapshot.parsedLines where isCodeBodyKind(line.kind) {
+                    guard let bounds = codeBodyLineBounds(line, layoutManager: layoutManager, origin: origin, codeFont: codeFont) else {
+                        continue
+                    }
+                    let midY = (bounds.top + bounds.bottom) * 0.5
                     guard midY >= card.minY, midY <= card.maxY else { continue }
-                    topY = min(topY, origin.y + frag.minY + loc.y - codeFont.ascender)
-                    bottomY = max(bottomY, origin.y + frag.minY + loc.y - codeFont.descender)
-                    leftX = min(leftX, origin.x + loc.x)
+                    topY = min(topY, bounds.top)
+                    bottomY = max(bottomY, bounds.bottom)
+                    if let x = bounds.leftX {
+                        leftX = min(leftX, x)
+                    }
                 }
                 guard topY < .greatestFiniteMagnitude else { continue }
                 let topPad = topY - card.minY
@@ -589,6 +602,25 @@
                 result.append(DogfoodMetricJSON(name: "code.card_pad_y_asymmetry", passed: maxAsymmetry <= ScratchpadDogfoodThreshold.codeCardMaxPadYAsymmetry, value: Double(maxAsymmetry), threshold: "<= \(ScratchpadDogfoodThreshold.codeCardMaxPadYAsymmetry)", unit: "pt"))
             }
             return result
+        }
+
+        private static func codeBodyLineBounds(
+            _ line: MarkdownSyntax.LineInfo,
+            layoutManager: NSLayoutManager,
+            origin: NSPoint,
+            codeFont: NSFont
+        ) -> (top: CGFloat, bottom: CGFloat, leftX: CGFloat?)? {
+            let query = line.range.length > 0 ? line.range : line.fullRange
+            if query.length > 0 {
+                guard let bounds = glyphVisualBounds(for: query, font: codeFont, layoutManager: layoutManager, origin: origin) else {
+                    return nil
+                }
+                return (bounds.top, bounds.bottom, line.range.length > 0 ? bounds.leftX : nil)
+            }
+            let extra = layoutManager.extraLineFragmentRect
+            guard !extra.isNull, !extra.isEmpty else { return nil }
+            let top = origin.y + extra.minY + max(0, extra.height - (codeFont.ascender - codeFont.descender))
+            return (top, origin.y + extra.maxY, nil)
         }
 
         private static func isCodeKind(_ kind: MarkdownSyntax.LineKind) -> Bool {

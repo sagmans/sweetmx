@@ -53,6 +53,7 @@
         private let logger = Logger(subsystem: LogSubsystem.name, category: "scratchpad-dogfood-capture")
         private let screenshotsDir: URL
         private var cachedShareableDisplays: [SCDisplay] = []
+        private var cachedTargetWindows: [CGWindowID: SCWindow] = [:]
 
         init(outputDir: URL) {
             screenshotsDir = outputDir.appendingPathComponent("screenshots", isDirectory: true)
@@ -63,10 +64,12 @@
             )
         }
 
-        /// Captures the on-screen panel rect (with Liquid Glass backdrop border) as a `@2x` PNG.
+        /// Captures only our isolated backdrop window and `ScratchpadPanel` composited at `@2x` Retina
+        /// so unrelated desktop windows, notifications, or lock overlays never intrude into evidence.
         func capture(
             name: String,
             panel: NSWindow,
+            backdropWindow: NSWindow,
             screen: NSScreen,
             contrastZones: [DogfoodContrastZone] = []
         ) async -> DogfoodCaptureResult? {
@@ -74,8 +77,9 @@
                 logger.error("Unable to resolve CGDirectDisplayID for target screen")
                 return nil
             }
-            guard let scDisplay = await resolveDisplay(displayID: displayID) else {
-                logger.error("ScreenCaptureKit did not return display \(displayID, privacy: .public)")
+            let targetIDs = [CGWindowID(backdropWindow.windowNumber), CGWindowID(panel.windowNumber)]
+            guard let (scDisplay, includedWindows) = await resolveDisplayAndWindows(displayID: displayID, windowIDs: targetIDs) else {
+                logger.error("ScreenCaptureKit did not return display or target windows for \(name, privacy: .public)")
                 return nil
             }
 
@@ -99,7 +103,7 @@
             let expectedW = Int((sourceRect.width * scale).rounded())
             let expectedH = Int((sourceRect.height * scale).rounded())
 
-            let filter = SCContentFilter(display: scDisplay, excludingWindows: [])
+            let filter = SCContentFilter(display: scDisplay, including: includedWindows)
             let config = SCStreamConfiguration()
             config.sourceRect = sourceRect
             config.width = expectedW
@@ -138,15 +142,29 @@
             )
         }
 
-        private func resolveDisplay(displayID: CGDirectDisplayID) async -> SCDisplay? {
-            if let cached = cachedShareableDisplays.first(where: { $0.displayID == displayID }) {
-                return cached
+        private func resolveDisplayAndWindows(
+            displayID: CGDirectDisplayID,
+            windowIDs: [CGWindowID]
+        ) async -> (SCDisplay, [SCWindow])? {
+            if let display = cachedShareableDisplays.first(where: { $0.displayID == displayID }) {
+                let cached = windowIDs.compactMap { cachedTargetWindows[$0] }
+                if cached.count == windowIDs.count {
+                    return (display, cached)
+                }
             }
-            guard let content = try? await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true) else {
+            guard let content = try? await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: false) else {
                 return nil
             }
             cachedShareableDisplays = content.displays
-            return content.displays.first(where: { $0.displayID == displayID }) ?? content.displays.first
+            for window in content.windows where windowIDs.contains(window.windowID) {
+                cachedTargetWindows[window.windowID] = window
+            }
+            guard let display = content.displays.first(where: { $0.displayID == displayID }) ?? content.displays.first else {
+                return nil
+            }
+            let matched = windowIDs.compactMap { cachedTargetWindows[$0] }
+            guard matched.count == windowIDs.count else { return nil }
+            return (display, matched)
         }
 
         private func writePNG(_ image: CGImage, to url: URL) -> Bool {

@@ -203,6 +203,9 @@
                 if tag == "440_dark" || tag == "440_light" {
                     metrics.append(contentsOf: ScratchpadDogfoodMetrics.measureTaskCheckboxes(in: harness.textView))
                     metrics.append(contentsOf: ScratchpadDogfoodMetrics.measureListHangingIndents(in: harness.textView))
+                    metrics.append(contentsOf: ScratchpadDogfoodMetrics.measureBlockquotes(in: harness.textView, expectedGroups: 1))
+                } else if tag == "680_dark" {
+                    metrics.append(contentsOf: ScratchpadDogfoodMetrics.measureTaskCheckboxes(in: harness.textView))
                     metrics.append(contentsOf: ScratchpadDogfoodMetrics.measureCodeBlocks(in: harness.textView, expectedCardCount: 2, expectInactiveFencesCollapsed: true))
                     metrics.append(contentsOf: ScratchpadDogfoodMetrics.measureBlockquotes(in: harness.textView, expectedGroups: 1))
                 }
