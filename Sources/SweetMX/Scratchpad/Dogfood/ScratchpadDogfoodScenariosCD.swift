@@ -25,13 +25,15 @@
             await harness.runDocumentScenario(
                 id: "C01_bullets_markers_and_wrapping",
                 group: "C",
-                title: "Dash, asterisk & plus bullet wrapping across depths 0–8",
+                title: "Dash, asterisk, plus & tab-indented bullet wrapping across depths 0–8",
                 doc: """
                 - Dash bullet depth 0 with enough words to wrap onto a second line aligned strictly under Dash
                   * Asterisk bullet depth 2 wrapping cleanly onto a second line under Asterisk
                     + Plus bullet depth 4 wrapping cleanly onto a second line under Plus
                       - Depth 6 nested bullet wrapping cleanly onto a second line under Depth
                         - Depth 8 nested bullet wrapping cleanly onto a second line under Depth
+                \t- Tab-indented bullet wrapping cleanly onto a second line aligned strictly under Tab-indented
+                 \t- Mixed space-tab bullet wrapping cleanly onto a second line aligned strictly under Mixed
                 """
             ) {
                 ScratchpadDogfoodMetrics.measureListHangingIndents(in: harness.textView)
@@ -230,19 +232,41 @@
         }
 
         private static func runFenceUnclosedEOF(on harness: ScratchpadDogfoodHarness) async {
-            let doc = "Unclosed block:\n```js\nconst value = 42;\n"
-            await runFenceDocumentScenario(
-                FenceDocSpec(
-                    id: "D06_fence_unclosed_at_eof",
-                    title: "Unclosed fence at EOF with trailing empty line",
-                    doc: doc,
-                    expectCollapsed: false,
-                    caretAtEnd: true
-                ),
-                on: harness
-            ) {
+            let id = "D06_fence_unclosed_at_eof"
+            await harness.runScenario(id: id, group: "D", title: "Unclosed fence at EOF (populated + empty inactive trailing newline)") {
+                let doc = "Unclosed block:\n```js\nconst value = 42;\n"
+                await harness.loadDocument(doc, selection: NSRange(location: (doc as NSString).length, length: 0))
+                let shot = await harness.captureScreenshot(named: id)
                 let caretH = ScratchpadDogfoodMetrics.caretRect(in: harness.textView, atUTF16: (doc as NSString).length)?.height ?? 0
-                return [.atLeast("code.unclosed_eof_caret_height", value: caretH, minimum: ScratchpadDogfoodThreshold.minCaretHeight)]
+                var metrics = [
+                    DogfoodMetricJSON.atLeast("code.unclosed_eof_caret_height", value: caretH, minimum: ScratchpadDogfoodThreshold.minCaretHeight),
+                ] + ScratchpadDogfoodMetrics.measureCodeBlocks(
+                    in: harness.textView,
+                    expectedCardCount: 1,
+                    expectInactiveFencesCollapsed: false
+                ) + shot.metrics
+
+                // Verify an inactive unclosed opening fence followed only by a trailing newline stays visible
+                // with full outer clearance, then collapses with incremental parity once code text is typed.
+                let emptyUnclosed = "Hello\n```swift\n"
+                await harness.loadDocument(emptyUnclosed, selection: NSRange(location: 0, length: 0))
+                let openFenceLoc = (emptyUnclosed as NSString).range(of: "```swift").location
+                let openFontSize = (harness.textView.textStorage?.attribute(.font, at: openFenceLoc, effectiveRange: nil) as? NSFont)?.pointSize ?? 0
+                metrics.append(.atLeast(
+                    "empty_unclosed.open_fence_visible",
+                    value: openFontSize,
+                    minimum: ScratchpadDogfoodThreshold.activeFenceMinFontSize
+                ))
+                metrics.append(contentsOf: ScratchpadDogfoodMetrics.measureCodeBlocks(
+                    in: harness.textView,
+                    expectedCardCount: 1,
+                    expectInactiveFencesCollapsed: false
+                ).map { $0.prefixed(with: "empty_unclosed") })
+                await harness.moveCaret(toUTF16: (emptyUnclosed as NSString).length)
+                await harness.typeText("let ready = true")
+                let parityOK = await verifyIncrementalParity(on: harness)
+                metrics.append(.flag("empty_unclosed.typing_incremental_parity", passed: parityOK))
+                return (shot.path.map { [$0] } ?? [], metrics)
             }
         }
 
@@ -297,10 +321,10 @@
                 await harness.loadDocument(doc, selection: NSRange(location: 0, length: 0))
                 let topShot = await harness.captureScreenshot(named: "\(id)_top")
                 await harness.scrollToFraction(SampleConst.tallMidScrollFraction)
-                let midCards = harness.textView.debugGeometrySnapshot().codeBlockRects.count
+                let midCards = harness.textView.debugGeometrySnapshot().codeBlockCards.count
                 let midShot = await harness.captureScreenshot(named: "\(id)_mid")
                 await harness.scrollToBottom()
-                let bottomCards = harness.textView.debugGeometrySnapshot().codeBlockRects.count
+                let bottomCards = harness.textView.debugGeometrySnapshot().codeBlockCards.count
                 let bottomShot = await harness.captureScreenshot(named: "\(id)_bottom")
 
                 let plainOK = await harness.withIsolatedPasteboard { pboard in

@@ -8,6 +8,7 @@
     import AppKit
     import Darwin
     import Foundation
+    import WMPlatform
 
     /// Group E (Headings, Blockquotes, Inline & Links) and Group F (Mixed, Scroll, Persistence & Recovery) scenarios.
     enum ScratchpadDogfoodScenariosEF {
@@ -16,15 +17,6 @@
             static let scrollTaskStride = 5
             static let mixedCardCount = 2
             static let headingPrefixUTF16 = 2
-        }
-
-        private struct MixedDocVariant {
-            let tag: String
-            let size: CGSize
-            let dark: Bool
-            let measureListLayout: Bool
-            let measureBlockquotes: Bool
-            let expectedCodeCards: Int?
         }
 
         static func runAll(on harness: ScratchpadDogfoodHarness) async {
@@ -44,12 +36,6 @@
 
         private static func runHeadingsRhythm(on harness: ScratchpadDogfoodHarness) async {
             let id = "E01_headings_rhythm_and_active"
-            guard harness.shouldRun(id) else { return }
-            let size = ScratchpadDogfoodThreshold.defaultPanelSize
-            await harness.configure(size: size, dark: true)
-            await harness.loadDocument("Body baseline at line zero", selection: NSRange(location: 0, length: 0))
-            let bodyTopY = ScratchpadDogfoodMetrics.firstLineVisualTextRect(in: harness.textView, atUTF16: 0)?.minY ?? 0
-
             let doc = """
             # Line-Zero Heading Title
             Regular body paragraph underneath H1.
@@ -58,43 +44,46 @@
             Paragraph at end.
             """
             let endLoc = (doc as NSString).length
-            await harness.loadDocument(doc, selection: NSRange(location: endLoc, length: 0))
-            let h1TopY = ScratchpadDogfoodMetrics.firstLineVisualTextRect(in: harness.textView, atUTF16: SampleConst.headingPrefixUTF16)?.minY ?? 0
-            let h1ExtraTop = max(0, h1TopY - bodyTopY)
-            let storage = harness.textView.textStorage
-            let h1Size = (storage?.attribute(.font, at: SampleConst.headingPrefixUTF16, effectiveRange: nil) as? NSFont)?.pointSize ?? 0
-            let h2Size = (storage?.attribute(.font, at: (doc as NSString).range(of: "Section Two").location, effectiveRange: nil) as? NSFont)?.pointSize ?? 0
-            let h3Size = (storage?.attribute(.font, at: (doc as NSString).range(of: "Subsection Three").location, effectiveRange: nil) as? NSFont)?.pointSize ?? 0
-            let bodySize = ScratchpadStylePalette.shared.bodyFont.pointSize
-            let scaleOrdered = h1Size > h2Size && h2Size > h3Size && h3Size > bodySize
-
-            let darkShot = await harness.captureScreenshot(named: "\(id)_dark")
-            await harness.configure(size: size, dark: false)
-            await harness.loadDocument(doc, selection: NSRange(location: endLoc, length: 0))
-            let lightShot = await harness.captureScreenshot(named: "\(id)_light")
-
-            let metrics = [
-                DogfoodMetricJSON.atMost(
-                    "heading.line0_extra_top_offset",
-                    value: h1ExtraTop,
-                    limit: ScratchpadDogfoodThreshold.headingLine0MaxTopDelta,
-                    detail: String(format: "h1Top=%.2f bodyTop=%.2f", h1TopY, bodyTopY)
-                ),
-                DogfoodMetricJSON(
-                    name: "heading.scale_hierarchy",
-                    passed: scaleOrdered,
-                    value: Double(h1Size),
-                    threshold: "H1>H2>H3>Body",
-                    unit: "pt",
-                    detail: String(format: "H1=%.1f H2=%.1f H3=%.1f Body=%.1f", h1Size, h2Size, h3Size, bodySize)
-                ),
-            ] + darkShot.metrics + lightShot.metrics
-            let meta = ScratchpadDogfoodHarness.VariantMetadata(
-                appearance: "dark+light",
-                backdrop: "cleanDark+cleanLight",
-                panelSize: "\(Int(size.width))x\(Int(size.height))"
-            )
-            harness.recordScenario(id: id, group: "E", title: "Headings H1–H3 scale, line-0 top rhythm & inline emphasis", metadata: meta, screenshots: [darkShot.path, lightShot.path].compactMap(\.self), metrics: metrics)
+            let variants = [
+                ScratchpadDogfoodHarness.ScenarioVariant(tag: "dark", dark: true),
+                ScratchpadDogfoodHarness.ScenarioVariant(tag: "light", dark: false),
+            ]
+            await harness.runVariantScenario(
+                id: id,
+                group: "E",
+                title: "Headings H1–H3 scale, line-0 top rhythm & inline emphasis",
+                variants: variants
+            ) { variant in
+                await harness.loadDocument("Body baseline at line zero", selection: NSRange(location: 0, length: 0))
+                let bodyTopY = ScratchpadDogfoodMetrics.firstLineVisualTextRect(in: harness.textView, atUTF16: 0)?.minY ?? 0
+                await harness.loadDocument(doc, selection: NSRange(location: endLoc, length: 0))
+                let h1TopY = ScratchpadDogfoodMetrics.firstLineVisualTextRect(in: harness.textView, atUTF16: SampleConst.headingPrefixUTF16)?.minY ?? 0
+                let h1ExtraTop = max(0, h1TopY - bodyTopY)
+                let storage = harness.textView.textStorage
+                let h1Size = (storage?.attribute(.font, at: SampleConst.headingPrefixUTF16, effectiveRange: nil) as? NSFont)?.pointSize ?? 0
+                let h2Size = (storage?.attribute(.font, at: (doc as NSString).range(of: "Section Two").location, effectiveRange: nil) as? NSFont)?.pointSize ?? 0
+                let h3Size = (storage?.attribute(.font, at: (doc as NSString).range(of: "Subsection Three").location, effectiveRange: nil) as? NSFont)?.pointSize ?? 0
+                let bodySize = ScratchpadStylePalette.shared.bodyFont.pointSize
+                let scaleOrdered = h1Size > h2Size && h2Size > h3Size && h3Size > bodySize
+                let shot = await harness.captureScreenshot(named: "\(id)_\(variant.tag)")
+                let metrics = [
+                    DogfoodMetricJSON.atMost(
+                        "heading.line0_extra_top_offset",
+                        value: h1ExtraTop,
+                        limit: ScratchpadDogfoodThreshold.headingLine0MaxTopDelta,
+                        detail: String(format: "h1Top=%.2f bodyTop=%.2f", h1TopY, bodyTopY)
+                    ),
+                    DogfoodMetricJSON(
+                        name: "heading.scale_hierarchy",
+                        passed: scaleOrdered,
+                        value: Double(h1Size),
+                        threshold: "H1>H2>H3>Body",
+                        unit: "pt",
+                        detail: String(format: "H1=%.1f H2=%.1f H3=%.1f Body=%.1f", h1Size, h2Size, h3Size, bodySize)
+                    ),
+                ] + shot.metrics
+                return (shot.path.map { [$0] } ?? [], metrics)
+            }
         }
 
         private static func runBlockquotesContinuous(on harness: ScratchpadDogfoodHarness) async {
@@ -199,7 +188,6 @@
 
         private static func runMixedRealisticDoc(on harness: ScratchpadDogfoodHarness) async {
             let id = "F01_mixed_realistic_doc_dark_light"
-            guard harness.shouldRun(id) else { return }
             let doc = """
             # Release Checklist — Quick Scratchpad
 
@@ -224,38 +212,38 @@
             1. Run `make test` and `make release-check`
             10. Confirm 16/16 benchmark metrics stay within baseline
             """
-            let variants: [MixedDocVariant] = [
-                MixedDocVariant(tag: "320_dark", size: ScratchpadDogfoodThreshold.minPanelSize, dark: true, measureListLayout: false, measureBlockquotes: false, expectedCodeCards: nil),
-                MixedDocVariant(tag: "440_dark", size: ScratchpadDogfoodThreshold.defaultPanelSize, dark: true, measureListLayout: true, measureBlockquotes: true, expectedCodeCards: nil),
-                MixedDocVariant(tag: "440_light", size: ScratchpadDogfoodThreshold.defaultPanelSize, dark: false, measureListLayout: true, measureBlockquotes: true, expectedCodeCards: nil),
-                MixedDocVariant(tag: "680_dark", size: ScratchpadDogfoodThreshold.widePanelSize, dark: true, measureListLayout: false, measureBlockquotes: true, expectedCodeCards: SampleConst.mixedCardCount),
+            let variants = [
+                ScratchpadDogfoodHarness.ScenarioVariant(tag: "320_dark", size: ScratchpadDogfoodThreshold.minPanelSize, dark: true),
+                ScratchpadDogfoodHarness.ScenarioVariant(tag: "440_dark", size: ScratchpadDogfoodThreshold.defaultPanelSize, dark: true),
+                ScratchpadDogfoodHarness.ScenarioVariant(tag: "440_light", size: ScratchpadDogfoodThreshold.defaultPanelSize, dark: false),
+                ScratchpadDogfoodHarness.ScenarioVariant(tag: "680_dark", size: ScratchpadDogfoodThreshold.widePanelSize, dark: true),
             ]
-            var shots: [String] = []
-            var metrics: [DogfoodMetricJSON] = []
-            for variant in variants {
-                await harness.configure(size: variant.size, dark: variant.dark)
+            await harness.runVariantScenario(
+                id: id,
+                group: "F",
+                title: "Realistic mixed to-do + code document across 320/440/680 Dark & Light",
+                variants: variants
+            ) { variant in
                 await harness.loadDocument(doc, selection: NSRange(location: 0, length: 0))
                 let shot = await harness.captureScreenshot(named: "\(id)_\(variant.tag)")
-                if let path = shot.path {
-                    shots.append(path)
-                }
-                if variant.measureListLayout || variant.expectedCodeCards != nil {
-                    metrics.append(contentsOf: ScratchpadDogfoodMetrics.measureTaskCheckboxes(in: harness.textView))
-                }
-                if variant.measureListLayout {
+                var metrics = ScratchpadDogfoodMetrics.measureTaskCheckboxes(in: harness.textView)
+                if variant.size.width < ScratchpadDogfoodThreshold.widePanelSize.width {
                     metrics.append(contentsOf: ScratchpadDogfoodMetrics.measureListHangingIndents(in: harness.textView))
                 }
-                if variant.measureBlockquotes {
+                if variant.size.height >= ScratchpadDogfoodThreshold.defaultPanelSize.height {
                     metrics.append(contentsOf: ScratchpadDogfoodMetrics.measureBlockquotes(in: harness.textView, expectedGroups: 1))
                 }
-                if let expectedCards = variant.expectedCodeCards {
-                    metrics.append(contentsOf: ScratchpadDogfoodMetrics.measureCodeBlocks(in: harness.textView, expectedCardCount: expectedCards, expectInactiveFencesCollapsed: true))
+                if variant.size == ScratchpadDogfoodThreshold.widePanelSize {
+                    metrics.append(contentsOf: ScratchpadDogfoodMetrics.measureCodeBlocks(
+                        in: harness.textView,
+                        expectedCardCount: SampleConst.mixedCardCount,
+                        expectInactiveFencesCollapsed: true
+                    ))
                 }
                 metrics.append(contentsOf: ScratchpadDogfoodMetrics.measureChromeFit(expectBadge: true, expectClearDone: true))
                 metrics.append(contentsOf: shot.metrics)
+                return (shot.path.map { [$0] } ?? [], metrics)
             }
-            let meta = ScratchpadDogfoodHarness.VariantMetadata(appearance: "dark+light", backdrop: "cleanDark+cleanLight", panelSize: "320/440/680")
-            harness.recordScenario(id: id, group: "F", title: "Realistic mixed to-do + code document across 320/440/680 Dark & Light", metadata: meta, screenshots: shots, metrics: metrics)
         }
 
         private static func runLongDoc120Scroll(on harness: ScratchpadDogfoodHarness) async {
@@ -340,13 +328,13 @@
                 harness.controller.flushPendingPersistence()
                 let fileURL = harness.controller.model.store.fileURL
                 var info = stat()
-                let mode = lstat(fileURL.path, &info) == 0 ? (info.st_mode & ScratchpadDogfoodThreshold.permissionMask) : 0
+                let mode = lstat(fileURL.path, &info) == 0 ? (info.st_mode & PrivateFileStore.Limit.permissionMask) : 0
                 let reopenedStore = ScratchpadStore(fileURL: fileURL)
                 let roundTripOK = reopenedStore.retryLoad() == .active && reopenedStore.latestText == content
                 return ([], [
                     DogfoodMetricJSON(
                         name: "persistence.file_mode_0600",
-                        passed: mode == ScratchpadDogfoodThreshold.fileMode,
+                        passed: mode == PrivateFileStore.Limit.fileMode,
                         value: Double(mode),
                         threshold: "== 0600",
                         unit: "octal",
@@ -383,7 +371,7 @@
 
         private static func checkCorruptBanner(prefix: String, on harness: ScratchpadDogfoodHarness) async -> (path: String?, metrics: [DogfoodMetricJSON]) {
             let fileURL = harness.controller.model.store.fileURL
-            let wrote = writeFixture(Data([0xFF, 0xFE, 0xFD]), to: fileURL, mode: ScratchpadDogfoodThreshold.fileMode)
+            let wrote = writeFixture(Data([0xFF, 0xFE, 0xFD]), to: fileURL, mode: PrivateFileStore.Limit.fileMode)
             _ = harness.controller.model.store.retryLoad()
             await harness.settleLayout()
             let shown = wrote
@@ -408,7 +396,7 @@
                 && reg.frame(for: ids.bannerRetry) != nil
                 && reg.frame(for: ids.bannerStartFresh) == nil
             let shot = await harness.captureScreenshot(named: "\(prefix)_unsafe")
-            let restoredMode = chmod(fileURL.path, ScratchpadDogfoodThreshold.fileMode) == 0
+            let restoredMode = chmod(fileURL.path, PrivateFileStore.Limit.fileMode) == 0
             harness.controller.model.retry()
             await harness.settleLayout()
             let ok = shown && restoredMode && harness.controller.model.loadState == .active

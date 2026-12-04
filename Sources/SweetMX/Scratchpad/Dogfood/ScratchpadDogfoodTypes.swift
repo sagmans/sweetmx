@@ -8,14 +8,13 @@
     import Darwin
     import Foundation
     import SwiftUI
+    import WMPlatform
 
     /// Thresholds, panel sizes, and sampling constants governing Quick Scratchpad dogfood scenarios.
     enum ScratchpadDogfoodThreshold {
-        static let directoryMode: mode_t = 0o700
-        static let fileMode: mode_t = 0o600
         static let unsafeFileMode: mode_t = 0o644
-        static let othersMask: mode_t = 0o077
-        static let permissionMask: mode_t = 0o7777
+        static let maxReportBytes = 16 * 1024 * 1024
+        static let maxScreenshotBytes = 32 * 1024 * 1024
 
         static let minPanelSize = CGSize(width: 320, height: 420)
         static let defaultPanelSize = ScratchpadTokens.Layout.defaultSize
@@ -134,14 +133,14 @@
             return trimmed
         }
 
-        /// Verifies via `lstat` that `path` is an existing non-symlink directory owned by this user with `0700` mode.
+        /// Verifies via `lstat` that `path` is an existing non-symlink directory owned by this user with exact `0700` mode.
         static func isVerifiedPrivateDirectory(_ path: String) -> Bool {
             let clean = stripTrailingSlashes(path)
             var info = stat()
             guard lstat(clean, &info) == 0 else { return false }
             return (info.st_mode & mode_t(S_IFMT)) == mode_t(S_IFDIR)
                 && info.st_uid == geteuid()
-                && (info.st_mode & ScratchpadDogfoodThreshold.othersMask) == 0
+                && (info.st_mode & PrivateFileStore.Limit.permissionMask) == PrivateFileStore.Limit.directoryMode
         }
 
         /// Canonicalizes both paths and returns true when `path` equals or resides inside `root`.
@@ -219,6 +218,21 @@
             self.threshold = threshold
             self.unit = unit
             self.detail = detail
+        }
+
+        /// Returns a copy whose name is prefixed with `"\(tag)."` unless already variant-scoped.
+        func prefixed(with tag: String) -> DogfoodMetricJSON {
+            if name.hasPrefix("screenshot.") || name.hasPrefix("\(tag).") {
+                return self
+            }
+            return DogfoodMetricJSON(
+                name: "\(tag).\(name)",
+                passed: passed,
+                value: value,
+                threshold: threshold,
+                unit: unit,
+                detail: detail
+            )
         }
 
         static func flag(_ name: String, passed: Bool, detail: String = "") -> DogfoodMetricJSON {

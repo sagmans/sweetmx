@@ -4,9 +4,9 @@
 // verified `0700` output directory with explicit failure propagation, and returns pass/fail status.
 
 #if DEBUG
-    import Darwin
     import Foundation
     import OSLog
+    import WMPlatform
 
     /// Runs the isolated Quick Scratchpad dogfood suite and persists structured JSON/text reports.
     enum ScratchpadDogfoodRunner {
@@ -54,15 +54,23 @@
 
             do {
                 let data = try encoder.encode(report)
-                try data.write(to: reportURL, options: .atomic)
-                guard chmod(reportURL.path, ScratchpadDogfoodThreshold.fileMode) == 0 else {
-                    logger.error("Failed to chmod report.json to 0600")
+                guard PrivateFileStore.write(
+                    data,
+                    to: reportURL,
+                    tempPrefix: ".report-",
+                    maxBytes: ScratchpadDogfoodThreshold.maxReportBytes
+                ) == .written else {
+                    logger.error("Failed to atomically persist report.json with 0600 permissions")
                     return false
                 }
                 let text = renderSummary(report)
-                try Data(text.utf8).write(to: summaryURL, options: .atomic)
-                guard chmod(summaryURL.path, ScratchpadDogfoodThreshold.fileMode) == 0 else {
-                    logger.error("Failed to chmod summary.txt to 0600")
+                guard PrivateFileStore.write(
+                    Data(text.utf8),
+                    to: summaryURL,
+                    tempPrefix: ".summary-",
+                    maxBytes: ScratchpadDogfoodThreshold.maxReportBytes
+                ) == .written else {
+                    logger.error("Failed to atomically persist summary.txt with 0600 permissions")
                     return false
                 }
                 return true

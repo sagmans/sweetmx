@@ -92,31 +92,26 @@
 
         private static func runBusyBackdropContrast(on harness: ScratchpadDogfoodHarness) async {
             let id = "A06_busy_backdrop_contrast"
-            guard harness.shouldRun(id) else { return }
             let doc = "# Glass Readability\n\nBody text remains sharp over busy wallpaper patterns.\n- [ ] Active task item with **bold** and `code`\n> Quoted reminder line\n\n```swift\nlet contrast = verifyLiquidGlass()\n```"
-            let size = ScratchpadDogfoodThreshold.defaultPanelSize
-            var shots: [String] = []
-            var metrics: [DogfoodMetricJSON] = []
-            for (suffix, dark, backdrop) in [("dark", true, ScratchpadDogfoodBackdrop.busyDark), ("light", false, ScratchpadDogfoodBackdrop.busyLight)] {
-                await harness.configure(size: size, dark: dark, backdrop: backdrop)
+            let variants = [
+                ScratchpadDogfoodHarness.ScenarioVariant(tag: "dark", dark: true, backdrop: .busyDark),
+                ScratchpadDogfoodHarness.ScenarioVariant(tag: "light", dark: false, backdrop: .busyLight),
+            ]
+            await harness.runVariantScenario(
+                id: id,
+                group: "A",
+                title: "Liquid Glass WCAG contrast over busy Dark & Light backdrops",
+                variants: variants
+            ) { variant in
                 await harness.loadDocument(doc, selection: NSRange(location: 0, length: 0))
                 let zones = [
-                    harness.makeContrastZone(name: "\(suffix)_heading", forUTF16Line: 0, isDark: dark),
-                    harness.makeContrastZone(name: "\(suffix)_body", forUTF16Line: 2, isDark: dark),
-                    harness.makeContrastZone(name: "\(suffix)_code", forUTF16Line: 7, isDark: dark),
+                    harness.makeContrastZone(name: "heading", forUTF16Line: 0, isDark: variant.dark),
+                    harness.makeContrastZone(name: "body", forUTF16Line: 2, isDark: variant.dark),
+                    harness.makeContrastZone(name: "code", forUTF16Line: 7, isDark: variant.dark),
                 ].compactMap(\.self)
-                let shot = await harness.captureScreenshot(named: "\(id)_\(suffix)", contrastZones: zones)
-                if let path = shot.path {
-                    shots.append(path)
-                }
-                metrics.append(contentsOf: shot.metrics)
+                let shot = await harness.captureScreenshot(named: "\(id)_\(variant.tag)", contrastZones: zones)
+                return (shot.path.map { [$0] } ?? [], shot.metrics)
             }
-            let meta = ScratchpadDogfoodHarness.VariantMetadata(
-                appearance: "dark+light",
-                backdrop: "busyDark+busyLight",
-                panelSize: "\(Int(size.width))x\(Int(size.height))"
-            )
-            harness.recordScenario(id: id, group: "A", title: "Liquid Glass WCAG contrast over busy Dark & Light backdrops", metadata: meta, screenshots: shots, metrics: metrics)
         }
 
         // MARK: - Group B: Tasks, Checkboxes, Nesting & Clear Done

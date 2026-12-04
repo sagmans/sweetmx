@@ -12,7 +12,7 @@ set -euo pipefail
 
 readonly DEFAULT_OUT_DIR='.build/scratchpad-dogfood/latest'
 readonly RUN_TIMEOUT_SECONDS=240
-readonly PRIVATE_DIR_MODE=700
+readonly PRIVATE_DIR_MODE='0700'
 
 fail() {
 	printf '❌ scratchpad-dogfood: %s\n' "$1" >&2
@@ -27,6 +27,57 @@ strip_trailing_slashes() {
 	printf '%s' "$p"
 }
 
+resolve_canonical_future_path() {
+	local target
+	target=$(strip_trailing_slashes "$1")
+	if [[ "$target" != /* ]]; then
+		target="$PWD/$target"
+	fi
+	local suffix=''
+	local probe="$target"
+	while [[ ! -e "$probe" && ! -L "$probe" && "$probe" != "/" ]]; do
+		local base
+		base=$(basename -- "$probe")
+		if [[ -n "$suffix" ]]; then
+			suffix="$base/$suffix"
+		else
+			suffix="$base"
+		fi
+		probe=$(dirname -- "$probe")
+	done
+	if [[ -L "$probe" && ! -e "$probe" ]]; then
+		fail "refusing dangling symlink in path: $probe"
+	fi
+	case "/$suffix/" in
+	*/../* | */./*)
+		fail "refusing non-normalized traversal in non-existent path: $1"
+		;;
+	esac
+	local resolved_base
+	if [[ -d "$probe" ]]; then
+		resolved_base=$(cd -- "$probe" && pwd -P) || fail "cannot resolve directory: $probe"
+	else
+		local parent base
+		parent=$(dirname -- "$probe")
+		base=$(basename -- "$probe")
+		resolved_base=$(cd -- "$parent" && pwd -P) || fail "cannot resolve parent directory: $parent"
+		resolved_base="${resolved_base%/}/$base"
+	fi
+	if [[ -n "$suffix" ]]; then
+		printf '%s/%s' "${resolved_base%/}" "$suffix"
+	else
+		printf '%s' "$resolved_base"
+	fi
+}
+
+assert_outside_live_data() {
+	local candidate="$1"
+	local live_root="$2"
+	if [[ "$candidate" == "$live_root" || "$candidate" == "$live_root/"* ]]; then
+		fail "refusing output directory inside live SweetMX Application Support: $candidate"
+	fi
+}
+
 verify_existing_private_dir() {
 	local dir="$1"
 	[[ ! -L "$dir" ]] || fail "refusing symlink output path: $dir"
@@ -34,7 +85,7 @@ verify_existing_private_dir() {
 	local owner mode my_uid
 	my_uid=$(id -u)
 	owner=$(stat -f '%u' "$dir") || fail "cannot stat output directory: $dir"
-	mode=$(stat -f '%Lp' "$dir") || fail "cannot read mode of output directory: $dir"
+	mode=$(stat -f '%Mp%Lp' "$dir") || fail "cannot read mode of output directory: $dir"
 	[[ "$owner" == "$my_uid" ]] || fail "refusing output directory not owned by current user: $dir"
 	[[ "$mode" == "$PRIVATE_DIR_MODE" ]] || fail "refusing existing output directory with mode $mode (expected $PRIVATE_DIR_MODE): $dir"
 }
@@ -63,6 +114,11 @@ trap 'exit 143' TERM
 
 out_dir=$(strip_trailing_slashes "${DOGFOOD_OUT:-$repo_root/$DEFAULT_OUT_DIR}")
 [[ -n "$out_dir" ]] || fail "output path must not be empty"
+
+resolved_live=$(resolve_canonical_future_path "$HOME/Library/Application Support/SweetMX")
+resolved_pre_out=$(resolve_canonical_future_path "$out_dir")
+assert_outside_live_data "$resolved_pre_out" "$resolved_live"
+
 if [[ -e "$out_dir" || -L "$out_dir" ]]; then
 	verify_existing_private_dir "$out_dir"
 else
@@ -71,14 +127,8 @@ else
 	mkdir -m "$PRIVATE_DIR_MODE" -- "$out_dir"
 fi
 
-live_data_dir="$HOME/Library/Application Support/SweetMX"
-if [[ -d "$live_data_dir" ]]; then
-	resolved_out=$(cd -- "$out_dir" && pwd -P)
-	resolved_live=$(cd -- "$live_data_dir" && pwd -P)
-	if [[ "$resolved_out" == "$resolved_live" || "$resolved_out" == "$resolved_live/"* ]]; then
-		fail "refusing output directory inside live SweetMX Application Support: $resolved_out"
-	fi
-fi
+resolved_out=$(cd -- "$out_dir" && pwd -P)
+assert_outside_live_data "$resolved_out" "$resolved_live"
 
 report_json="$out_dir/report.json"
 summary_txt="$out_dir/summary.txt"

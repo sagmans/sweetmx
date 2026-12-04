@@ -12,6 +12,7 @@
     import OSLog
     import ScreenCaptureKit
     import UniformTypeIdentifiers
+    import WMPlatform
 
     /// Region inside panel top-left coordinates sampled for rendered-pixel WCAG 2.1 contrast.
     struct DogfoodContrastZone {
@@ -63,7 +64,7 @@
                     try FileManager.default.createDirectory(
                         at: screenshotsDir,
                         withIntermediateDirectories: false,
-                        attributes: [.posixPermissions: ScratchpadDogfoodThreshold.directoryMode]
+                        attributes: [.posixPermissions: PrivateFileStore.Limit.directoryMode]
                     )
                 } catch {
                     logger.error("Failed to create screenshots directory: \(error.localizedDescription, privacy: .public)")
@@ -101,7 +102,8 @@
             }
 
             let margin = ScratchpadDogfoodThreshold.captureMarginPoints
-            let sourceRect = resolveSourceRect(for: panel, margin: margin, on: screen, display: scDisplay)
+            let captureBounds = resolveSourceRect(for: panel, margin: margin, on: screen, display: scDisplay)
+            let sourceRect = captureBounds.sourceRect
             let scale = max(ScratchpadDogfoodThreshold.backingScaleMinimum, screen.backingScaleFactor)
             let expectedW = Int((sourceRect.width * scale).rounded())
             let expectedH = Int((sourceRect.height * scale).rounded())
@@ -133,7 +135,7 @@
             let contrastMetrics = evaluateContrastZones(
                 contrastZones,
                 in: cgImage,
-                panelOriginOffset: CGPoint(x: margin, y: margin),
+                panelOriginOffset: captureBounds.panelOriginOffset,
                 scale: scale
             )
             return DogfoodCaptureResult(
@@ -151,7 +153,7 @@
             margin: CGFloat,
             on screen: NSScreen,
             display: SCDisplay
-        ) -> CGRect {
+        ) -> (sourceRect: CGRect, panelOriginOffset: CGPoint) {
             let captureCocoa = panel.frame.insetBy(dx: -margin, dy: -margin)
             let primaryHeight = NSScreen.screens.first?.frame.height ?? screen.frame.height
             let captureCG = CGRect(
@@ -164,12 +166,17 @@
             let originY = max(0, captureCG.minY - display.frame.minY)
             let remainingW = max(0, display.frame.width - originX)
             let remainingH = max(0, display.frame.height - originY)
-            return CGRect(
+            let sourceRect = CGRect(
                 x: originX,
                 y: originY,
                 width: min(captureCG.width, remainingW),
                 height: min(captureCG.height, remainingH)
             )
+            let panelOriginOffset = CGPoint(
+                x: (captureCG.minX + margin) - (display.frame.minX + originX),
+                y: (captureCG.minY + margin) - (display.frame.minY + originY)
+            )
+            return (sourceRect, panelOriginOffset)
         }
 
         private func resolveDisplayAndWindows(
@@ -198,12 +205,21 @@
         }
 
         private func writePNG(_ image: CGImage, to url: URL) -> Bool {
-            guard let destination = CGImageDestinationCreateWithURL(url as CFURL, UTType.png.identifier as CFString, 1, nil) else {
-                return false
-            }
+            let encoded = NSMutableData()
+            guard let destination = CGImageDestinationCreateWithData(
+                encoded as CFMutableData,
+                UTType.png.identifier as CFString,
+                1,
+                nil
+            ) else { return false }
             CGImageDestinationAddImage(destination, image, nil)
             guard CGImageDestinationFinalize(destination) else { return false }
-            return chmod(url.path, ScratchpadDogfoodThreshold.fileMode) == 0
+            return PrivateFileStore.write(
+                encoded as Data,
+                to: url,
+                tempPrefix: ".screenshot-",
+                maxBytes: ScratchpadDogfoodThreshold.maxScreenshotBytes
+            ) == .written
         }
 
         private func evaluateContrastZones(

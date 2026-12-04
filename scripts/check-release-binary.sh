@@ -25,6 +25,10 @@ readonly DEV_ONLY_TYPES=(
 	ScratchpadDogfoodHarness
 	ScratchpadDogfoodMetrics
 	ScratchpadDogfoodLaunch
+	DebugGeometrySnapshot
+	debugGeometrySnapshot
+	debugForceFullRestyle
+	debugTextView
 )
 # Text that only development-only code holds: control socket and dogfood keys.
 readonly DEV_ONLY_TEXT=(
@@ -38,12 +42,17 @@ readonly DEV_ONLY_TEXT=(
 # Case-insensitive symbol/string prefixes that must never appear in Release.
 readonly DEV_ONLY_PREFIXES=(
 	ScratchpadDogfood
+	Dogfood
+)
+# Frameworks linked exclusively by development-only code.
+readonly DEV_ONLY_FRAMEWORKS=(
+	ScreenCaptureKit
 )
 # Where that code lives; each name must still be found there.
 readonly DEV_ONLY_SOURCES=(
 	Sources/WMControl
 	Sources/SweetMX/WindowManager
-	Sources/SweetMX/Scratchpad/Dogfood
+	Sources/SweetMX/Scratchpad
 )
 
 fail() {
@@ -54,11 +63,11 @@ fail() {
 [[ $# -eq 1 ]] || fail "usage: $0 <program>"
 readonly program=$1
 [[ -f "$program" ]] || fail "$program is not a file; build it first"
-for tool in nm strings swift; do
+for tool in nm otool strings swift; do
 	command -v "$tool" >/dev/null 2>&1 || fail "$tool is not installed"
 done
 
-for name in "${DEV_ONLY_TYPES[@]}" "${DEV_ONLY_TEXT[@]}" "${DEV_ONLY_PREFIXES[@]}"; do
+for name in "${DEV_ONLY_TYPES[@]}" "${DEV_ONLY_TEXT[@]}" "${DEV_ONLY_PREFIXES[@]}" "${DEV_ONLY_FRAMEWORKS[@]}"; do
 	grep -rqF -- "$name" "${DEV_ONLY_SOURCES[@]}" ||
 		fail "'$name' is not in ${DEV_ONLY_SOURCES[*]}; update the names in $0"
 done
@@ -68,6 +77,7 @@ done
 symbols=$(nm "$program") || fail "cannot read the symbols of $program"
 demangled=$(swift demangle <<<"$symbols") || fail "cannot demangle symbols of $program"
 text=$(strings -a - "$program" | grep -v '\.o$') || fail "cannot read $program"
+linked=$(otool -L "$program") || fail "cannot read linked libraries of $program"
 
 found=()
 for name in "${DEV_ONLY_TYPES[@]}"; do
@@ -85,6 +95,11 @@ for prefix in "${DEV_ONLY_PREFIXES[@]}"; do
 		grep -qiF -- "$prefix" <<<"$demangled" ||
 		grep -qiF -- "$prefix" <<<"$text"; then
 		found+=("prefix:$prefix")
+	fi
+done
+for fw in "${DEV_ONLY_FRAMEWORKS[@]}"; do
+	if grep -qF -- "$fw" <<<"$linked"; then
+		found+=("framework:$fw")
 	fi
 done
 if [[ ${#found[@]} -gt 0 ]]; then

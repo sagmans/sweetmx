@@ -227,6 +227,9 @@
 
         static func measureTaskCheckboxes(in textView: ScratchpadTextView) -> [DogfoodMetricJSON] {
             withLaidOutSnapshot(in: textView) { layoutManager, snapshot in
+                guard let visibleRange = snapshot.visibleLineRange else {
+                    return [.flag("checkbox.visible_range_present", passed: false, detail: "Missing visibleLineRange")]
+                }
                 let origin = textView.textContainerOrigin
                 let bodyFont = ScratchpadStylePalette.shared.bodyFont
                 let half = ScratchpadTokens.Editor.halfFactor
@@ -235,7 +238,8 @@
                 var gaps: [CGFloat] = []
                 var missingTargets = 0
 
-                for (index, line) in snapshot.parsedLines.enumerated() {
+                for index in visibleRange where snapshot.parsedLines.indices.contains(index) {
+                    let line = snapshot.parsedLines[index]
                     guard case let .task(task) = line.kind else { continue }
                     guard let target = targetsByLine[index] else {
                         missingTargets += 1
@@ -325,7 +329,7 @@
 
         private static func withLaidOutSnapshot(
             in textView: ScratchpadTextView,
-            _ body: (NSLayoutManager, ScratchpadStyler.DebugGeometrySnapshot) -> [DogfoodMetricJSON]
+            _ body: (NSLayoutManager, ScratchpadViewportRenderer.DebugGeometrySnapshot) -> [DogfoodMetricJSON]
         ) -> [DogfoodMetricJSON] {
             guard let layoutManager = textView.layoutManager, let textContainer = textView.textContainer else {
                 return []
@@ -357,7 +361,7 @@
         ) -> [DogfoodMetricJSON] {
             withLaidOutSnapshot(in: textView) { layoutManager, snapshot in
                 guard let storage = textView.textStorage else { return [] }
-                let cards = snapshot.codeBlockRects
+                let cards = snapshot.codeBlockCards
                 var metrics: [DogfoodMetricJSON] = [
                     .equal("code.card_count", value: cards.count, expected: expectedCardCount, detail: "cards=\(cards.count)"),
                 ]
@@ -372,7 +376,7 @@
         }
 
         private static func measureInactiveFenceCollapse(
-            snapshot: ScratchpadStyler.DebugGeometrySnapshot,
+            snapshot: ScratchpadViewportRenderer.DebugGeometrySnapshot,
             layoutManager: NSLayoutManager,
             storage: NSTextStorage
         ) -> [DogfoodMetricJSON] {
@@ -406,8 +410,8 @@
         }
 
         private static func measureCodeCardSpacing(
-            cards: [NSRect],
-            snapshot: ScratchpadStyler.DebugGeometrySnapshot,
+            cards: [ScratchpadViewportRenderer.DebugCodeCard],
+            snapshot: ScratchpadViewportRenderer.DebugGeometrySnapshot,
             textView: ScratchpadTextView,
             layoutManager: NSLayoutManager
         ) -> [DogfoodMetricJSON] {
@@ -424,33 +428,69 @@
             return result
         }
 
+        /// Computes exact card-to-card and card-to-neighbor-line vertical clearances directly from card line spans
+        /// so any card overlapping adjacent prose produces a negative gap and fails immediately.
         private static func minCodeCardOuterGap(
-            cards: [NSRect],
-            snapshot: ScratchpadStyler.DebugGeometrySnapshot,
+            cards: [ScratchpadViewportRenderer.DebugCodeCard],
+            snapshot: ScratchpadViewportRenderer.DebugGeometrySnapshot,
             textView: ScratchpadTextView,
             layoutManager: NSLayoutManager
         ) -> CGFloat? {
-            let origin = textView.textContainerOrigin
             var minGap: CGFloat = .greatestFiniteMagnitude
             for index in 0 ..< max(0, cards.count - 1) {
-                minGap = min(minGap, cards[index + 1].minY - cards[index].maxY)
+                minGap = min(minGap, cards[index + 1].rect.minY - cards[index].rect.maxY)
             }
-            for (index, line) in snapshot.parsedLines.enumerated() where !isCodeKind(line.kind) && line.range.length > 0 {
-                let font = (textView.textStorage?.attribute(.font, at: line.range.location, effectiveRange: nil) as? NSFont)
-                    ?? ScratchpadStylePalette.shared.bodyFont
-                guard let bounds = glyphVisualBounds(for: line.range, font: font, layoutManager: layoutManager, origin: origin) else {
-                    continue
+            for card in cards {
+                if let prevBounds = neighboringNonCodeLineBounds(
+                    startingAt: card.openLine - 1,
+                    step: -1,
+                    snapshot: snapshot,
+                    textView: textView,
+                    layoutManager: layoutManager
+                ) {
+                    minGap = min(minGap, card.rect.minY - prevBounds.bottom)
                 }
-                let nextIsCode = index + 1 < snapshot.parsedLines.count && isCodeKind(snapshot.parsedLines[index + 1].kind)
-                let prevIsCode = index > 0 && isCodeKind(snapshot.parsedLines[index - 1].kind)
-                if nextIsCode, let below = cards.first(where: { $0.minY >= bounds.top }) {
-                    minGap = min(minGap, below.minY - bounds.bottom)
-                }
-                if prevIsCode, let above = cards.last(where: { $0.maxY <= bounds.bottom }) {
-                    minGap = min(minGap, bounds.top - above.maxY)
+                if let nextBounds = neighboringNonCodeLineBounds(
+                    startingAt: card.endLine + 1,
+                    step: 1,
+                    snapshot: snapshot,
+                    textView: textView,
+                    layoutManager: layoutManager
+                ) {
+                    minGap = min(minGap, nextBounds.top - card.rect.maxY)
                 }
             }
             return minGap < .greatestFiniteMagnitude ? minGap : nil
+        }
+
+        private static func neighboringNonCodeLineBounds(
+            startingAt startIndex: Int,
+            step: Int,
+            snapshot: ScratchpadViewportRenderer.DebugGeometrySnapshot,
+            textView: ScratchpadTextView,
+            layoutManager: NSLayoutManager
+        ) -> (top: CGFloat, bottom: CGFloat, leftX: CGFloat)? {
+            var idx = startIndex
+            while snapshot.parsedLines.indices.contains(idx) {
+                let line = snapshot.parsedLines[idx]
+                switch line.kind {
+                case .codeFence, .codeBlockLine:
+                    return nil
+                case .paragraph, .heading, .task, .bullet, .ordered, .blockquote:
+                    if line.range.length > 0 {
+                        let font = (textView.textStorage?.attribute(.font, at: line.range.location, effectiveRange: nil) as? NSFont)
+                            ?? ScratchpadStylePalette.shared.bodyFont
+                        return glyphVisualBounds(
+                            for: line.range,
+                            font: font,
+                            layoutManager: layoutManager,
+                            origin: textView.textContainerOrigin
+                        )
+                    }
+                }
+                idx += step
+            }
+            return nil
         }
 
         private static func glyphVisualBounds(
@@ -474,50 +514,68 @@
             )
         }
 
+        /// Measures inner padding directly over each card's `visibleSpan`, failing explicitly when a card yields no bounds.
         private static func measureCodeCardInnerPadding(
-            cards: [NSRect],
-            snapshot: ScratchpadStyler.DebugGeometrySnapshot,
+            cards: [ScratchpadViewportRenderer.DebugCodeCard],
+            snapshot: ScratchpadViewportRenderer.DebugGeometrySnapshot,
             textView: ScratchpadTextView,
             layoutManager: NSLayoutManager
         ) -> [DogfoodMetricJSON] {
             let origin = textView.textContainerOrigin
             let codeFont = ScratchpadStylePalette.shared.codeFont
-            let half = ScratchpadTokens.Editor.halfFactor
             var minPadX: CGFloat = .greatestFiniteMagnitude
             var minPadY: CGFloat = .greatestFiniteMagnitude
             var maxAsymmetry: CGFloat = 0
+            var unmeasuredCards = 0
+            var expectedHorizontalMeasure = false
 
             for card in cards {
                 var topY: CGFloat = .greatestFiniteMagnitude
                 var bottomY: CGFloat = -.greatestFiniteMagnitude
                 var leftX: CGFloat = .greatestFiniteMagnitude
-                for line in snapshot.parsedLines where isCodeBodyKind(line.kind) {
-                    guard let bounds = codeBodyLineBounds(line, layoutManager: layoutManager, origin: origin, codeFont: codeFont) else {
-                        continue
-                    }
-                    let midY = (bounds.top + bounds.bottom) * half
-                    guard midY >= card.minY, midY <= card.maxY else { continue }
-                    topY = min(topY, bounds.top)
-                    bottomY = max(bottomY, bounds.bottom)
-                    if let x = bounds.leftX {
-                        leftX = min(leftX, x)
+                let spanStart = max(0, card.visibleSpan.startLine)
+                let spanEnd = min(snapshot.parsedLines.count - 1, card.visibleSpan.endLine)
+                if spanStart <= spanEnd {
+                    for lineIndex in spanStart ... spanEnd {
+                        let line = snapshot.parsedLines[lineIndex]
+                        if line.range.length > 0 {
+                            expectedHorizontalMeasure = true
+                        }
+                        guard let bounds = codeBodyLineBounds(line, layoutManager: layoutManager, origin: origin, codeFont: codeFont) else {
+                            continue
+                        }
+                        topY = min(topY, bounds.top)
+                        bottomY = max(bottomY, bounds.bottom)
+                        if let x = bounds.leftX {
+                            leftX = min(leftX, x)
+                        }
                     }
                 }
-                guard topY < .greatestFiniteMagnitude else { continue }
-                let topPad = topY - card.minY
-                let bottomPad = card.maxY - bottomY
-                minPadX = min(minPadX, leftX - card.minX)
+                guard topY < .greatestFiniteMagnitude else {
+                    unmeasuredCards += 1
+                    continue
+                }
+                let topPad = topY - card.rect.minY
+                let bottomPad = card.rect.maxY - bottomY
+                if leftX < .greatestFiniteMagnitude {
+                    minPadX = min(minPadX, leftX - card.rect.minX)
+                }
                 minPadY = min(minPadY, min(topPad, bottomPad))
                 maxAsymmetry = max(maxAsymmetry, abs(topPad - bottomPad))
             }
+            guard unmeasuredCards == 0, minPadY < .greatestFiniteMagnitude else {
+                return [.flag("code.card_inner_bounds_measured", passed: false, detail: "unmeasuredCards=\(unmeasuredCards)")]
+            }
             var result: [DogfoodMetricJSON] = []
-            if minPadX < .greatestFiniteMagnitude {
-                result.append(.atLeast("code.card_inner_pad_x", value: minPadX, minimum: ScratchpadDogfoodThreshold.codeCardMinInnerPadX))
+            if expectedHorizontalMeasure {
+                if minPadX < .greatestFiniteMagnitude {
+                    result.append(.atLeast("code.card_inner_pad_x", value: minPadX, minimum: ScratchpadDogfoodThreshold.codeCardMinInnerPadX))
+                } else {
+                    result.append(.flag("code.card_inner_pad_x", passed: false, detail: "Missing horizontal bounds for non-empty code card"))
+                }
             }
-            if minPadY < .greatestFiniteMagnitude {
-                result.append(.atLeast("code.card_inner_pad_y", value: minPadY, minimum: ScratchpadDogfoodThreshold.codeCardMinInnerPadY, detail: String(format: "asymmetry=%.2f", maxAsymmetry)))
-                result.append(.atMost("code.card_pad_y_asymmetry", value: maxAsymmetry, limit: ScratchpadDogfoodThreshold.codeCardMaxPadYAsymmetry))
-            }
+            result.append(.atLeast("code.card_inner_pad_y", value: minPadY, minimum: ScratchpadDogfoodThreshold.codeCardMinInnerPadY, detail: String(format: "asymmetry=%.2f", maxAsymmetry)))
+            result.append(.atMost("code.card_pad_y_asymmetry", value: maxAsymmetry, limit: ScratchpadDogfoodThreshold.codeCardMaxPadYAsymmetry))
             return result
         }
 
@@ -538,20 +596,6 @@
             guard !extra.isNull, !extra.isEmpty else { return nil }
             let top = origin.y + extra.minY + max(0, extra.height - (codeFont.ascender - codeFont.descender))
             return (top, origin.y + extra.maxY, nil)
-        }
-
-        private static func isCodeKind(_ kind: MarkdownSyntax.LineKind) -> Bool {
-            switch kind {
-            case .codeFence, .codeBlockLine: true
-            default: false
-            }
-        }
-
-        private static func isCodeBodyKind(_ kind: MarkdownSyntax.LineKind) -> Bool {
-            if case .codeBlockLine = kind {
-                return true
-            }
-            return false
         }
 
         // MARK: - Blockquote, Heading, Link & Incremental Parity Metrics
@@ -627,17 +671,36 @@
         static func attributeFingerprint(of textView: ScratchpadTextView) -> String {
             guard let storage = textView.textStorage else { return "" }
             var parts: [String] = []
-            storage.enumerateAttributes(in: NSRange(location: 0, length: storage.length)) { attrs, range, _ in
-                let font = attrs[.font] as? NSFont
-                let fontDesc = font.map { String(format: "%@:%.2f", $0.fontName, $0.pointSize) } ?? "nil"
-                let link = (attrs[.link] as? URL)?.absoluteString ?? ""
-                let strike = (attrs[.strikethroughStyle] as? Int) ?? 0
-                let pStyle = attrs[.paragraphStyle] as? NSParagraphStyle
-                let headIndent = pStyle.map { String(format: "%.2f", $0.headIndent) } ?? "0"
-                let spaceBefore = pStyle.map { String(format: "%.2f", $0.paragraphSpacingBefore) } ?? "0"
-                parts.append("\(range.location)+\(range.length)|\(fontDesc)|\(link)|\(strike)|\(headIndent)|\(spaceBefore)")
+            textView.effectiveAppearance.performAsCurrentDrawingAppearance {
+                storage.enumerateAttributes(in: NSRange(location: 0, length: storage.length)) { attrs, range, _ in
+                    let font = attrs[.font] as? NSFont
+                    let fontDesc = font.map { String(format: "%@:%.2f", $0.fontName, $0.pointSize) } ?? "nil"
+                    let colorDesc = resolvedSRGBDescription(attrs[.foregroundColor] as? NSColor)
+                    let link = (attrs[.link] as? URL)?.absoluteString ?? ""
+                    let strike = (attrs[.strikethroughStyle] as? Int) ?? 0
+                    let pDesc = paragraphStyleDescription(attrs[.paragraphStyle] as? NSParagraphStyle)
+                    parts.append("\(range.location)+\(range.length)|\(fontDesc)|\(colorDesc)|\(link)|\(strike)|\(pDesc)")
+                }
             }
             return parts.joined(separator: "\n")
+        }
+
+        private static func resolvedSRGBDescription(_ color: NSColor?) -> String {
+            guard let rgb = color?.usingColorSpace(.sRGB) else { return "nil" }
+            return String(format: "%.2f,%.2f,%.2f,%.2f", rgb.redComponent, rgb.greenComponent, rgb.blueComponent, rgb.alphaComponent)
+        }
+
+        private static func paragraphStyleDescription(_ style: NSParagraphStyle?) -> String {
+            guard let style else { return "nil" }
+            return String(
+                format: "%.2f/%.2f/%.2f/%.2f/%.2f/%.2f",
+                style.firstLineHeadIndent,
+                style.headIndent,
+                style.paragraphSpacingBefore,
+                style.paragraphSpacing,
+                style.minimumLineHeight,
+                style.maximumLineHeight
+            )
         }
     }
 #endif

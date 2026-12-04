@@ -15,6 +15,38 @@
             let panelSize: String
         }
 
+        /// One panel configuration inside a multi-variant dogfood scenario.
+        struct ScenarioVariant {
+            let tag: String
+            let size: CGSize
+            let dark: Bool
+            let backdrop: ScratchpadDogfoodBackdrop?
+
+            init(
+                tag: String,
+                size: CGSize = ScratchpadDogfoodThreshold.defaultPanelSize,
+                dark: Bool = true,
+                backdrop: ScratchpadDogfoodBackdrop? = nil
+            ) {
+                self.tag = tag
+                self.size = size
+                self.dark = dark
+                self.backdrop = backdrop
+            }
+
+            var resolvedBackdrop: ScratchpadDogfoodBackdrop {
+                backdrop ?? (dark ? .cleanDark : .cleanLight)
+            }
+
+            var appearanceLabel: String {
+                dark ? "dark" : "light"
+            }
+
+            var sizeLabel: String {
+                "\(Int(size.width))x\(Int(size.height))"
+            }
+        }
+
         let configuration: ScratchpadDogfoodConfiguration
         let controller: ScratchpadController
         let preferences: UserDefaults
@@ -358,6 +390,42 @@
             }
         }
 
+        /// Runs a filtered multi-variant scenario, synthesizing metadata and prefixing per-variant metrics.
+        func runVariantScenario(
+            id: String,
+            group: String,
+            title: String,
+            variants: [ScenarioVariant],
+            postCapture: (() async -> [DogfoodMetricJSON])? = nil,
+            body: (ScenarioVariant) async -> (screenshots: [String], metrics: [DogfoodMetricJSON])
+        ) async {
+            guard shouldRun(id) else { return }
+            var shots: [String] = []
+            var metrics: [DogfoodMetricJSON] = []
+            let shouldPrefix = variants.count > 1
+            for variant in variants {
+                await configure(size: variant.size, dark: variant.dark, backdrop: variant.backdrop)
+                let result = await body(variant)
+                shots.append(contentsOf: result.screenshots)
+                if shouldPrefix {
+                    metrics.append(contentsOf: result.metrics.map { $0.prefixed(with: variant.tag) })
+                } else {
+                    metrics.append(contentsOf: result.metrics)
+                }
+            }
+            if let postCapture {
+                await metrics.append(contentsOf: postCapture())
+            }
+            recordScenario(
+                id: id,
+                group: group,
+                title: title,
+                metadata: Self.synthesizeMetadata(from: variants),
+                screenshots: shots,
+                metrics: metrics
+            )
+        }
+
         /// Runs one document across both Dark and Light appearances and aggregates all metrics.
         func runDualAppearanceScenario(
             id: String,
@@ -369,31 +437,30 @@
             evaluate: (Bool) -> [DogfoodMetricJSON],
             postCapture: (() async -> [DogfoodMetricJSON])? = nil
         ) async {
-            guard shouldRun(id) else { return }
             let sel = caretAtEnd ? NSRange(location: (doc as NSString).length, length: 0) : NSRange(location: 0, length: 0)
-            var shots: [String] = []
-            var metrics: [DogfoodMetricJSON] = []
-            let size = ScratchpadDogfoodThreshold.defaultPanelSize
-            for (suffix, dark) in [("dark", true), ("light", false)] {
-                await configure(size: size, dark: dark)
+            let variants = [
+                ScenarioVariant(tag: "dark", dark: true),
+                ScenarioVariant(tag: "light", dark: false),
+            ]
+            await runVariantScenario(id: id, group: group, title: title, variants: variants, postCapture: postCapture) { variant in
                 await loadDocument(doc, selection: sel)
-                let zones = contrastLine.flatMap { makeContrastZone(name: "\(suffix)_line", forUTF16Line: $0, isDark: dark) }.map { [$0] } ?? []
-                let shot = await captureScreenshot(named: "\(id)_\(suffix)", contrastZones: zones)
-                if let path = shot.path {
-                    shots.append(path)
-                }
-                metrics.append(contentsOf: evaluate(dark))
-                metrics.append(contentsOf: shot.metrics)
+                let zones = contrastLine.flatMap { makeContrastZone(name: "line", forUTF16Line: $0, isDark: variant.dark) }.map { [$0] } ?? []
+                let shot = await captureScreenshot(named: "\(id)_\(variant.tag)", contrastZones: zones)
+                return (shot.path.map { [$0] } ?? [], evaluate(variant.dark) + shot.metrics)
             }
-            if let postCapture {
-                await metrics.append(contentsOf: postCapture())
-            }
-            let meta = VariantMetadata(
-                appearance: "dark+light",
-                backdrop: "cleanDark+cleanLight",
-                panelSize: "\(Int(size.width))x\(Int(size.height))"
+        }
+
+        private static func synthesizeMetadata(from variants: [ScenarioVariant]) -> VariantMetadata {
+            VariantMetadata(
+                appearance: uniqueOrdered(variants.map(\.appearanceLabel)).joined(separator: "+"),
+                backdrop: uniqueOrdered(variants.map(\.resolvedBackdrop.rawValue)).joined(separator: "+"),
+                panelSize: uniqueOrdered(variants.map(\.sizeLabel)).joined(separator: "/")
             )
-            recordScenario(id: id, group: group, title: title, metadata: meta, screenshots: shots, metrics: metrics)
+        }
+
+        private static func uniqueOrdered(_ values: [String]) -> [String] {
+            var seen: Set<String> = []
+            return values.filter { seen.insert($0).inserted }
         }
 
         func makeContrastZone(
