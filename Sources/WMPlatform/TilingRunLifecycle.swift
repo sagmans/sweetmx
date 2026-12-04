@@ -181,7 +181,7 @@ extension TilingRun {
         guard phase.isActive, let until = applications[processID]?.silentUntil, until <= now else { return }
         applications[processID]?.silentUntil = nil
         observe(processID)
-        if !probePendingActivation(for: processID, reconcileFirst: true, now: now) {
+        if !probePendingActivation(for: processID, now: now) {
             reconcile([processID])
         }
         guard isAnswering(processID) else { return }
