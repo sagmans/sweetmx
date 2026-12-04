@@ -80,14 +80,10 @@ enum DesignTokens {
         /// Accent fill of clipboard mode: a plum partner of the violet, close enough to belong to the
         /// family yet distinct enough that the two modes are told apart at a glance.
         static let clipTint = dynamicColor(light: (0.54, 0.36, 0.56), dark: (0.333, 0.204, 0.345))
-        /// Shared sRGB channels of `appInk` reused by AppKit surfaces (such as Quick Scratchpad) so
-        /// light and dark violet ink values stay identical across SwiftUI and AppKit rendering.
-        static let appInkLightRGB: (CGFloat, CGFloat, CGFloat) = (0.30, 0.25, 0.47)
-        static let appInkDarkRGB: (CGFloat, CGFloat, CGFloat) = (0.78, 0.72, 0.98)
         /// Foreground marks of apps mode (caret, mode symbol, toast check). The deep fill reaches only
         /// 1.5:1 on the dark surface, so dark mode uses a lavender of the same hue that clears 3:1; light
         /// mode keeps the deep violet, which reads as a mark there.
-        static let appInk = dynamicColor(light: appInkLightRGB, dark: appInkDarkRGB)
+        static let appInk = dynamicColor(light: (0.30, 0.25, 0.47), dark: (0.78, 0.72, 0.98))
         /// Foreground marks of clipboard mode, for the same reason as `appInk`.
         static let clipInk = dynamicColor(light: (0.42, 0.25, 0.44), dark: (0.90, 0.70, 0.92))
         /// Lavender-white (light) or ink-violet (dark) wash over the body glass; a calm base that matches

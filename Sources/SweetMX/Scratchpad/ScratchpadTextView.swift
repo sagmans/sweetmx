@@ -221,16 +221,7 @@ final class ScratchpadTextView: ClipboardSourceTextView {
 
     /// Expands a line-leading `[]` plus typed Space into a Markdown task (`- [ ] `) outside code fences and IME composition.
     override func insertText(_ insertString: Any, replacementRange: NSRange) {
-        let plainText = (insertString as? String) ?? (insertString as? NSAttributedString)?.string
-        let usesSelection = replacementRange.location == NSNotFound
-        let targetRange = usesSelection ? selectedRange() : replacementRange
-        if isEditable,
-           !isComposingMarkedText,
-           !usesSelection || selectedRanges.count == 1,
-           targetRange.length == 0,
-           plainText == MarkdownSyntax.Token.uncheckedMark,
-           let edit = MarkdownSyntax.expandBracketTaskOnSpace(in: string, atUTF16Location: targetRange.location)
-        {
+        if let edit = bracketTaskExpansion(for: insertString, replacementRange: replacementRange) {
             breakUndoCoalescing()
             if applyTextEdit(edit, undoActionName: ScratchpadTokens.Copy.undoCreateTask) {
                 breakUndoCoalescing()
@@ -238,6 +229,17 @@ final class ScratchpadTextView: ClipboardSourceTextView {
             }
         }
         super.insertText(insertString, replacementRange: replacementRange)
+    }
+
+    private func bracketTaskExpansion(for insertString: Any, replacementRange: NSRange) -> MarkdownSyntax.TextEdit? {
+        guard isEditable, !isComposingMarkedText else { return nil }
+        let plainText = (insertString as? String) ?? (insertString as? NSAttributedString)?.string
+        guard plainText == MarkdownSyntax.Token.spaceString else { return nil }
+        let usesSelection = replacementRange.location == NSNotFound
+        guard !usesSelection || selectedRanges.count == 1 else { return nil }
+        let targetRange = usesSelection ? selectedRange() : replacementRange
+        guard targetRange.length == 0 else { return nil }
+        return MarkdownSyntax.expandBracketTaskOnSpace(in: string, atUTF16Location: targetRange.location)
     }
 
     /// Smart list continuation on Return; skipped while IME composition has marked text.

@@ -83,14 +83,19 @@ extension MarkdownSyntax {
               nsText.character(at: location - Token.doubleMarkerLength) == CodeUnit.openBracket,
               nsText.character(at: location - Token.singleMarkerLength) == CodeUnit.closeBracket
         else { return nil }
-        let units = Array(text.utf16)
-        let lines = parse(units: units, includeInline: false)
-        let line = lines[lineIndex(in: lines, forUTF16Location: location)]
-        guard case .paragraph = line.kind else { return nil }
-        let indentEnd = skipIndentation(units, from: line.range.location, limit: NSMaxRange(line.range))
-        guard location == indentEnd + Token.doubleMarkerLength,
-              location <= NSMaxRange(line.range)
-        else { return nil }
+        let indentEnd = location - Token.doubleMarkerLength
+        // Reject mid-line `[] ` in O(indent) without copying or parsing the buffer.
+        var cursor = indentEnd
+        while cursor > 0 {
+            let unit = nsText.character(at: cursor - 1)
+            if unit == CodeUnit.newline {
+                break
+            }
+            guard isHorizontalSpace(unit) else { return nil }
+            cursor -= 1
+        }
+        let lines = parse(units: Array(text.utf16), includeInline: false)
+        guard case .paragraph = lines[lineIndex(in: lines, forUTF16Location: location)].kind else { return nil }
         return TextEdit(
             range: NSRange(location: indentEnd, length: Token.doubleMarkerLength),
             replacement: Token.uncheckedPrefix,

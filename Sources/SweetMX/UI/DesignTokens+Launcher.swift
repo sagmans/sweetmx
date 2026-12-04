@@ -111,28 +111,36 @@ extension DesignTokens.Palette {
     private static let fixedAlpha: CGFloat = 1
 
     /// Dynamic appearance-aware sRGB `NSColor` so AppKit and SwiftUI surfaces stay display-profile independent.
-    static func dynamicNSColor(
-        light: (CGFloat, CGFloat, CGFloat),
-        dark: (CGFloat, CGFloat, CGFloat),
-        alpha: CGFloat = fixedAlpha,
-        darkAlpha: CGFloat? = nil
-    ) -> NSColor {
+    ///
+    /// Kept out-of-line so multi-swatch palettes share one closure factory instead of duplicating
+    /// per-call-site bridging thunks across the release binary.
+    @inline(never)
+    static func dynamicNSColor(_ swatch: DesignTokens.DynamicRGBA) -> NSColor {
         NSColor(name: nil) { appearance in
             let isDark = appearance.bestMatch(from: [.darkAqua, .aqua, .accessibilityHighContrastDarkAqua, .accessibilityHighContrastAqua])
                 .map { $0 == .darkAqua || $0 == .accessibilityHighContrastDarkAqua } ?? false
-            let value = isDark ? dark : light
-            return NSColor(srgbRed: value.0, green: value.1, blue: value.2, alpha: isDark ? (darkAlpha ?? alpha) : alpha)
+            let value = isDark ? swatch.dark : swatch.light
+            return NSColor(srgbRed: value.0, green: value.1, blue: value.2, alpha: value.3)
         }
     }
 
-    /// A color that resolves to one of two fixed sRGB values by appearance, so snapshots stay stable and
-    /// the palette does not depend on the display profile.
+    /// SwiftUI dynamic color backed by an appearance-aware sRGB `DynamicRGBA` swatch.
+    static func dynamicColor(_ swatch: DesignTokens.DynamicRGBA) -> Color {
+        Color(nsColor: dynamicNSColor(swatch))
+    }
+
+    /// A color that resolves to one of two fixed opaque sRGB values by appearance, so snapshots stay stable
+    /// and the palette does not depend on the display profile.
     static func dynamicColor(light: (CGFloat, CGFloat, CGFloat), dark: (CGFloat, CGFloat, CGFloat)) -> Color {
-        Color(nsColor: dynamicNSColor(light: light, dark: dark))
+        dynamicColor((light: (light.0, light.1, light.2, fixedAlpha), dark: (dark.0, dark.1, dark.2, fixedAlpha)))
     }
 }
 
 extension DesignTokens {
+    /// Compile-time sRGB + alpha channel tuple with zero runtime metadata overhead.
+    typealias RGBA = (CGFloat, CGFloat, CGFloat, CGFloat)
+    /// Appearance-paired sRGB + alpha swatch consumed by `DesignTokens.Palette.dynamicNSColor(_:)`.
+    typealias DynamicRGBA = (light: RGBA, dark: RGBA)
     /// Picks a strength by the Increase Contrast setting, the contrast counterpart of `motion`, so views
     /// state both values and never branch on the setting themselves.
     static func contrast(_ standard: Double, increased: Double, contrast: ColorSchemeContrast) -> Double {

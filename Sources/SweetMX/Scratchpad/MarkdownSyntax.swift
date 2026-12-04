@@ -144,6 +144,7 @@ nonisolated enum MarkdownSyntax {
         static let uncheckedMark = " "
         static let checkedMark = "x"
         static let orderedSeparator = ". "
+        static let spaceString = " "
         static let newlineString = "\n"
         static let taskMarkerLength = 6
         static let taskBracketOpenOffset = 2
@@ -750,7 +751,7 @@ nonisolated enum MarkdownSyntax {
         return true
     }
 
-    private static func isHorizontalSpace(_ unit: UInt16) -> Bool {
+    static func isHorizontalSpace(_ unit: UInt16) -> Bool {
         unit == CodeUnit.space || unit == CodeUnit.tab
     }
 

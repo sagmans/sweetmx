@@ -38,62 +38,19 @@ final class ScratchpadStylePalette {
     static let shared = ScratchpadStylePalette()
 
     let bodyFont = NSFont.systemFont(ofSize: ScratchpadTokens.Editor.bodyFontSize, weight: .regular)
-    let bodyBoldFont: NSFont
-    let bodyItalicFont: NSFont
     let codeFont = NSFont.monospacedSystemFont(ofSize: ScratchpadTokens.Editor.codeFontSize, weight: .medium)
     let taskMarkerFont = NSFont.monospacedSystemFont(ofSize: ScratchpadTokens.Editor.taskMarkerFontSize, weight: .regular)
     let hiddenSyntaxFont = NSFont.systemFont(ofSize: ScratchpadTokens.Editor.hiddenSyntaxFontSize, weight: .regular)
 
-    let editorAccent = DesignTokens.Palette.dynamicNSColor(
-        light: ScratchpadTokens.Palette.editorAccentLightRGB,
-        dark: ScratchpadTokens.Palette.editorAccentDarkRGB
-    )
-    let syntaxMutedColor = DesignTokens.Palette.dynamicNSColor(
-        light: ScratchpadTokens.Palette.syntaxLightRGB,
-        dark: ScratchpadTokens.Palette.syntaxDarkRGB
-    )
-    let completedColor = DesignTokens.Palette.dynamicNSColor(
-        light: ScratchpadTokens.Palette.completedLightRGB,
-        dark: ScratchpadTokens.Palette.completedDarkRGB
-    )
-    let linkColor = DesignTokens.Palette.dynamicNSColor(
-        light: ScratchpadTokens.Palette.linkLightRGB,
-        dark: ScratchpadTokens.Palette.linkDarkRGB
-    )
-    let boldColor = DesignTokens.Palette.dynamicNSColor(
-        light: ScratchpadTokens.Palette.boldLightRGB,
-        dark: ScratchpadTokens.Palette.boldDarkRGB
-    )
-    let italicColor = DesignTokens.Palette.dynamicNSColor(
-        light: ScratchpadTokens.Palette.italicLightRGB,
-        dark: ScratchpadTokens.Palette.italicDarkRGB
-    )
-    let codeBlockBackground = DesignTokens.Palette.dynamicNSColor(
-        light: ScratchpadTokens.Palette.codeBlockFillLightRGB,
-        dark: ScratchpadTokens.Palette.codeBlockFillDarkRGB,
-        alpha: ScratchpadTokens.Palette.codeBlockBackgroundLightOpacity,
-        darkAlpha: ScratchpadTokens.Palette.codeBlockBackgroundDarkOpacity
-    )
-    let codeBlockBorder = DesignTokens.Palette.dynamicNSColor(
-        light: ScratchpadTokens.Palette.codeBlockBorderLightRGB,
-        dark: ScratchpadTokens.Palette.codeBlockBorderDarkRGB,
-        alpha: ScratchpadTokens.Palette.codeBlockBorderLightOpacity,
-        darkAlpha: ScratchpadTokens.Palette.codeBlockBorderDarkOpacity
-    )
-    let blockquoteBar = DesignTokens.Palette.dynamicNSColor(
-        light: ScratchpadTokens.Palette.blockquoteBarLightRGB,
-        dark: ScratchpadTokens.Palette.blockquoteBarDarkRGB,
-        alpha: ScratchpadTokens.Palette.blockquoteBarOpacity
-    )
-    let checkboxStroke = DesignTokens.Palette.dynamicNSColor(
-        light: ScratchpadTokens.Palette.syntaxLightRGB,
-        dark: ScratchpadTokens.Palette.syntaxDarkRGB,
-        alpha: ScratchpadTokens.Palette.checkboxStrokeAlpha
-    )
-    let checkboxCheckmark = DesignTokens.Palette.dynamicNSColor(
-        light: ScratchpadTokens.Palette.checkmarkLightRGB,
-        dark: ScratchpadTokens.Palette.checkmarkDarkRGB
-    )
+    let editorAccent: NSColor
+    let syntaxMutedColor: NSColor
+    let completedColor: NSColor
+    let linkColor: NSColor
+    let codeBlockBackground: NSColor
+    let codeBlockBorder: NSColor
+    let blockquoteBar: NSColor
+    let checkboxStroke: NSColor
+    let checkboxCheckmark: NSColor
 
     let bodyParagraph: NSParagraphStyle
     let blockquoteParagraph: NSParagraphStyle
@@ -108,10 +65,29 @@ final class ScratchpadStylePalette {
     let codeBlockAttributes: [NSAttributedString.Key: Any]
     let blockquoteAttributes: [NSAttributedString.Key: Any]
 
+    private let bodyBoldFont: NSFont
+    private let bodyItalicFont: NSFont
+    private let boldColor: NSColor
+    private let italicColor: NSColor
     private let headings: [HeadingStyle]
     private var hangingIndentCache: [HangingIndentKey: NSParagraphStyle] = [:]
 
     private init() {
+        let palette = ScratchpadTokens.Palette.self
+        let color = DesignTokens.Palette.dynamicNSColor
+
+        editorAccent = color(palette.editorAccent)
+        syntaxMutedColor = color(palette.syntax)
+        completedColor = color(palette.completed)
+        linkColor = color(palette.link)
+        boldColor = color(palette.bold)
+        italicColor = color(palette.italic)
+        codeBlockBackground = color(palette.codeBlockBackground)
+        codeBlockBorder = color(palette.codeBlockBorder)
+        blockquoteBar = color(palette.blockquoteBar)
+        checkboxStroke = color(palette.checkboxStroke)
+        checkboxCheckmark = color(palette.checkboxCheckmark)
+
         let fontManager = NSFontManager.shared
         bodyBoldFont = fontManager.convert(bodyFont, toHaveTrait: .boldFontMask)
         bodyItalicFont = fontManager.convert(bodyFont, toHaveTrait: .italicFontMask)
@@ -137,19 +113,6 @@ final class ScratchpadStylePalette {
         code.tailIndent = -ScratchpadTokens.Editor.codeBlockTextIndent
         codeParagraph = code
 
-        let palette = ScratchpadTokens.Palette.self
-        let inlineCodeColor = DesignTokens.Palette.dynamicNSColor(light: palette.inlineCodeLightRGB, dark: palette.inlineCodeDarkRGB)
-        let inlineCodeBG = DesignTokens.Palette.dynamicNSColor(
-            light: palette.inlineCodeFillLightRGB,
-            dark: palette.inlineCodeFillDarkRGB,
-            alpha: palette.inlineCodeBackgroundLightOpacity,
-            darkAlpha: palette.inlineCodeBackgroundDarkOpacity
-        )
-        let codeBlockColor = DesignTokens.Palette.dynamicNSColor(light: palette.codeBlockInkLightRGB, dark: palette.codeBlockInkDarkRGB)
-        let codeFenceColor = DesignTokens.Palette.dynamicNSColor(light: palette.codeFenceLightRGB, dark: palette.codeFenceDarkRGB)
-        let blockquoteColor = DesignTokens.Palette.dynamicNSColor(light: palette.blockquoteInkLightRGB, dark: palette.blockquoteInkDarkRGB)
-        let headingColor = DesignTokens.Palette.dynamicNSColor(light: palette.headingLightRGB, dark: palette.headingDarkRGB)
-
         bodyAttributes = [
             .font: bodyFont,
             .foregroundColor: NSColor.labelColor,
@@ -170,25 +133,25 @@ final class ScratchpadStylePalette {
         ]
         inlineCodeAttributes = [
             .font: codeFont,
-            .foregroundColor: inlineCodeColor,
-            .backgroundColor: inlineCodeBG,
+            .foregroundColor: color(palette.inlineCode),
+            .backgroundColor: color(palette.inlineCodeBackground),
         ]
         codeFenceAttributes = [
             .font: codeFont,
-            .foregroundColor: codeFenceColor,
+            .foregroundColor: color(palette.codeFence),
             .paragraphStyle: codeParagraph,
         ]
         codeBlockAttributes = [
             .font: codeFont,
-            .foregroundColor: codeBlockColor,
+            .foregroundColor: color(palette.codeBlock),
             .paragraphStyle: codeParagraph,
         ]
         blockquoteAttributes = [
             .font: bodyFont,
-            .foregroundColor: blockquoteColor,
+            .foregroundColor: color(palette.blockquote),
             .paragraphStyle: blockquoteParagraph,
         ]
-        headings = Self.makeHeadings(fontManager: fontManager, color: headingColor)
+        headings = Self.makeHeadings(fontManager: fontManager, color: color(palette.heading))
     }
 
     private static func makeHeadings(fontManager: NSFontManager, color: NSColor) -> [HeadingStyle] {
@@ -227,18 +190,19 @@ final class ScratchpadStylePalette {
         headings[headingIndex(for: level)].paragraph
     }
 
-    func boldFont(for kind: MarkdownSyntax.LineKind) -> NSFont {
+    /// Resolves the font and optional foreground tint for bold/italic spans while preserving heading
+    /// hierarchy and completed-task dimming.
+    func emphasisStyle(
+        bold: Bool,
+        for kind: MarkdownSyntax.LineKind,
+        isCompletedTask: Bool
+    ) -> (font: NSFont, color: NSColor?) {
         if case let .heading(level, _) = kind {
-            return headings[headingIndex(for: level)].boldFont
+            let heading = headings[headingIndex(for: level)]
+            return (bold ? heading.boldFont : heading.italicFont, nil)
         }
-        return bodyBoldFont
-    }
-
-    func italicFont(for kind: MarkdownSyntax.LineKind) -> NSFont {
-        if case let .heading(level, _) = kind {
-            return headings[headingIndex(for: level)].italicFont
-        }
-        return bodyItalicFont
+        let font = bold ? bodyBoldFont : bodyItalicFont
+        return (font, isCompletedTask ? nil : (bold ? boldColor : italicColor))
     }
 
     /// Returns a cached paragraph style for a list line, clamping visual indentation to prevent
