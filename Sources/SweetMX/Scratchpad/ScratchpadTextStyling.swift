@@ -799,4 +799,27 @@ final class ScratchpadStyler {
         let origin = textView.textContainerOrigin
         return rect.offsetBy(dx: origin.x, dy: origin.y)
     }
+
+    #if DEBUG
+        /// Read-only snapshot of cached styling geometry exposed strictly to isolated debug dogfood runs.
+        struct DebugGeometrySnapshot {
+            let parsedLines: [MarkdownSyntax.LineInfo]
+            let checkboxTargets: [CheckboxTarget]
+            let codeBlockRects: [NSRect]
+            let blockquoteBarRects: [NSRect]
+            let activeLines: ClosedRange<Int>?
+        }
+
+        /// Rebuilds visible geometry if dirty and returns the live rects used by `drawBackground` / `drawOverlay`.
+        func debugGeometrySnapshot(in textView: ScratchpadTextView) -> DebugGeometrySnapshot {
+            ensureGeometry(in: textView)
+            return DebugGeometrySnapshot(
+                parsedLines: parsedLines,
+                checkboxTargets: checkboxTargets,
+                codeBlockRects: codeBlockRects,
+                blockquoteBarRects: blockquoteBarRects,
+                activeLines: lastActiveLines
+            )
+        }
+    #endif
 }

@@ -1,0 +1,78 @@
+// Top-level orchestrator for isolated Quick Scratchpad real-app dogfood runs.
+//
+// Executes all matching scenarios from Groups A–F, writes `report.json` and `summary.txt` into the
+// verified `0700` output directory, and returns overall pass/fail status without console printing.
+
+#if DEBUG
+    import Darwin
+    import Foundation
+    import OSLog
+
+    /// Runs the isolated Quick Scratchpad dogfood suite and persists structured JSON/text reports.
+    enum ScratchpadDogfoodRunner {
+        typealias Configuration = ScratchpadDogfoodConfiguration
+
+        private static let logger = Logger(subsystem: LogSubsystem.name, category: "scratchpad-dogfood-runner")
+
+        static func run(harness: ScratchpadDogfoodHarness) async -> Bool {
+            await ScratchpadDogfoodScenariosAB.runAll(on: harness)
+            await ScratchpadDogfoodScenariosCD.runAll(on: harness)
+            await ScratchpadDogfoodScenariosEF.runAll(on: harness)
+
+            let scenarios = harness.scenarioReports
+            let passedScenarios = scenarios.filter(\.passed).count
+            let allMetrics = scenarios.flatMap(\.metrics)
+            let passedMetrics = allMetrics.filter(\.passed).count
+
+            let report = DogfoodReportJSON(
+                timestamp: ISO8601DateFormatter().string(from: Date()),
+                backingScaleFactor: Double(harness.screen.backingScaleFactor),
+                summary: DogfoodSummaryJSON(
+                    totalScenarios: scenarios.count,
+                    passedScenarios: passedScenarios,
+                    failedScenarios: scenarios.count - passedScenarios,
+                    totalMetrics: allMetrics.count,
+                    passedMetrics: passedMetrics,
+                    failedMetrics: allMetrics.count - passedMetrics
+                ),
+                scenarios: scenarios
+            )
+
+            writeReport(report, to: harness.configuration.outputDir)
+            return !scenarios.isEmpty && passedScenarios == scenarios.count
+        }
+
+        private static func writeReport(_ report: DogfoodReportJSON, to outputDir: URL) {
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+            let reportURL = outputDir.appendingPathComponent("report.json")
+            if let data = try? encoder.encode(report) {
+                try? data.write(to: reportURL, options: .atomic)
+                _ = chmod(reportURL.path, ScratchpadDogfoodThreshold.fileMode)
+            } else {
+                logger.error("Failed to encode Quick Scratchpad dogfood JSON report")
+            }
+
+            let summaryURL = outputDir.appendingPathComponent("summary.txt")
+            let text = renderSummary(report)
+            try? Data(text.utf8).write(to: summaryURL, options: .atomic)
+            _ = chmod(summaryURL.path, ScratchpadDogfoodThreshold.fileMode)
+        }
+
+        private static func renderSummary(_ report: DogfoodReportJSON) -> String {
+            var lines: [String] = [
+                "Quick Scratchpad Dogfood Report (\(report.timestamp))",
+                "Scale: @\(Int(report.backingScaleFactor))x  Scenarios: \(report.summary.passedScenarios)/\(report.summary.totalScenarios) passed  Metrics: \(report.summary.passedMetrics)/\(report.summary.totalMetrics) passed",
+                "",
+            ]
+            for scenario in report.scenarios {
+                let status = scenario.passed ? "PASS" : "FAIL"
+                lines.append("[\(status)] \(scenario.id) (\(scenario.panelSize) \(scenario.appearance) \(scenario.backdrop)) — \(scenario.title)")
+                for metric in scenario.metrics where !metric.passed {
+                    lines.append("  FAIL \(metric.name): value=\(metric.value) \(metric.unit) expected \(metric.threshold) \(metric.detail)")
+                }
+            }
+            return lines.joined(separator: "\n") + "\n"
+        }
+    }
+#endif

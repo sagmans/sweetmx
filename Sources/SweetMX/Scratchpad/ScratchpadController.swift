@@ -31,6 +31,13 @@ final class ScratchpadController: NSObject, NSWindowDelegate, InProcessPasteTarg
         model.isPresented && panel?.isKeyWindow == true
     }
 
+    #if DEBUG
+        /// Read-only access to the hosted editor for isolated debug dogfood geometry measurements.
+        var debugTextView: ScratchpadTextView? {
+            textView
+        }
+    #endif
+
     init(
         model: ScratchpadModel = ScratchpadModel(),
         preferences: UserDefaults = .standard,

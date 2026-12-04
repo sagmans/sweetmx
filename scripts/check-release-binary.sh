@@ -14,11 +14,28 @@ set -euo pipefail
 
 # Types that exist only in the development-only code. A type that was compiled
 # in leaves its name in the symbols, even when nothing calls it.
-readonly DEV_ONLY_TYPES=(ControlSocket ControlWire DevelopmentFault)
-# Text that only that code holds: the variable and the file that name the socket.
-readonly DEV_ONLY_TEXT=(SWEETMX_WM_SOCKET control.sock)
+readonly DEV_ONLY_TYPES=(
+	ControlSocket
+	ControlWire
+	DevelopmentFault
+	ScratchpadDogfoodRunner
+	ScratchpadDogfoodAppDelegate
+	ScratchpadDogfoodCapture
+	ScratchpadDogfoodFrameProbe
+)
+# Text that only that code holds: control socket and dogfood environment keys.
+readonly DEV_ONLY_TEXT=(
+	SWEETMX_WM_SOCKET
+	control.sock
+	SWEETMX_SCRATCHPAD_DOGFOOD_DIR
+	SWEETMX_SCRATCHPAD_DOGFOOD_OUT
+)
 # Where that code lives; each name must still be found there.
-readonly DEV_ONLY_SOURCES=(Sources/WMControl Sources/SweetMX/WindowManager)
+readonly DEV_ONLY_SOURCES=(
+	Sources/WMControl
+	Sources/SweetMX/WindowManager
+	Sources/SweetMX/Scratchpad/Dogfood
+)
 
 fail() {
 	printf '❌ release-check: %s\n' "$1" >&2

@@ -1,4 +1,4 @@
-.PHONY: build test wm-scenarios wm-live release-check benchmark-windows python-policy format format-check swiftformat-version swiftlint-version lint lint-scripts hooks bundle bundle-check run stop status install uninstall clean icons \
+.PHONY: build test wm-scenarios wm-live scratchpad-dogfood release-check benchmark-windows python-policy format format-check swiftformat-version swiftlint-version lint lint-scripts hooks bundle bundle-check run stop status install uninstall clean icons \
         audit-swift-dependencies swift-sast duplication benchmark benchmark-baseline profile-app profile-trace \
         local-signing sign verify-sign check-adhoc notarize check-notarize check-notarize-creds \
         notary-check zip dmg dist tag tag-push release ship cask cask-render cask-check _gh-release \
@@ -264,7 +264,8 @@ help:
 	@echo "  make test         - Run test suite and the window manager scenarios"
 	@echo "  make wm-scenarios - Run only the window manager scenario checks"
 	@echo "  make wm-live      - Tile real windows with a development build (unlocked screen)"
-	@echo "  make release-check - Prove the release program holds no control socket code"
+	@echo "  make scratchpad-dogfood - Run isolated real-app Scratchpad geometry & Retina screenshot suite"
+	@echo "  make release-check - Prove the release program holds no dev-only control or dogfood code"
 	@echo "  make benchmark    - Performance gate against benchmarks/baseline.json"
 	@echo "  make benchmark-windows - The gate plus the timing of real windows (unlocked screen)"
 	@echo "  make benchmark-baseline - Record new limits (METRICS=a,b for some only)"
@@ -348,6 +349,12 @@ wm-scenarios:
 # docs/TESTING.md. CHECKS="name name" runs only those.
 wm-live:
 	@bash scripts/wm-live/run.sh $(CHECKS)
+
+# Isolated real-app Quick Scratchpad dogfooding suite: captures live TextKit/SwiftUI metrics and
+# @2x Retina screenshots without touching any running SweetMX process or saved user data.
+# SCENARIOS="D01,D05" filters scenarios; DOGFOOD_OUT=/path overrides the output directory.
+scratchpad-dogfood:
+	@bash scripts/scratchpad-dogfood.sh $(SCENARIOS)
 
 # The shipped program must hold no development-only window manager code; see the script header.
 release-check:

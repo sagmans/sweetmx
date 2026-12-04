@@ -502,6 +502,21 @@ then refuses each move, so a window stays where it was: a window that was
 hidden at the corner of the screen stays there until the app moves it or
 SweetMX gets the permission again.
 
+### Quick Scratchpad real-app dogfooding
+
+`make scratchpad-dogfood` launches the debug `SweetMX` executable in an
+isolated `#if DEBUG` dogfood mode (`Sources/SweetMX/Scratchpad/Dogfood/`)
+against a temporary `0700` folder, `0600` `scratchpad.md`, and ephemeral
+`UserDefaults` suite without touching any running `SweetMX` process or user
+data. It executes 40 scenarios across empty state/chrome, tasks/checkboxes,
+bullets/ordered lists, multi-line fenced code blocks, headings/blockquotes/links,
+scrolling, clipboard hardening, persistence, and recovery banners, writing
+quantitative geometry/typography/contrast JSON metrics and `@2x` Retina
+screenshots. See [SCRATCHPAD-DOGFOOD.md](SCRATCHPAD-DOGFOOD.md) for the full
+scenario matrix, pass/fail thresholds, and visual-inspection rubric.
+`make release-check` proves zero Scratchpad dogfood symbols or strings compile
+into the Release binary.
+
 ### Window Manager switch (manual check)
 
 Run a dev build (`make run`) and open the SweetMX menu. **Window Manager** must

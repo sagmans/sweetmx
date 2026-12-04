@@ -1,7 +1,8 @@
 # AGENTS.md
 
-SweetMX: a macOS launcher (app search and clipboard history) in Swift. See
-`README.md`, `docs/TESTING.md`, and `docs/WINDOW-MANAGER.md`.
+SweetMX: a macOS launcher (app search, clipboard history, and Quick Scratchpad)
+in Swift. See `README.md`, `docs/TESTING.md`, `docs/SCRATCHPAD-DOGFOOD.md`, and
+`docs/WINDOW-MANAGER.md`.
 
 ## Targets
 
@@ -47,6 +48,15 @@ window server's frames with `wmctl query`; `make benchmark-windows` times a
 command to the last real frame. Both need an unlocked screen and a terminal
 that may control the Mac, so no hook runs them: run both before you push such
 a change, and put the output in the report.
+
+Quick Scratchpad real-app checks (`make scratchpad-dogfood`) drive an isolated
+`#if DEBUG` run of `ScratchpadPanel` and `ScratchpadTextView` against a temp
+`0700` directory and ephemeral defaults to record quantitative typography,
+alignment, spacing, and contrast metrics plus `@2x` Retina screenshots. Run it
+before and after any Scratchpad rendering or editing change, and visually
+inspect the screenshots against `docs/SCRATCHPAD-DOGFOOD.md`. `make release-check`
+proves neither the control socket nor Scratchpad dogfood code compiles into
+Release.
 
 ## Git hooks
 

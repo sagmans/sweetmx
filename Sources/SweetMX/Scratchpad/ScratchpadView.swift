@@ -25,9 +25,11 @@ struct ScratchpadView: View {
     var body: some View {
         VStack(spacing: 0) {
             ScratchpadHeaderBar(taskSummary: model.taskSummary, onDismiss: model.onDismiss)
+                .scratchpadDogfoodFrame(.header)
             Divider()
             if let banner = model.banner {
                 ScratchpadBannerBar(banner: banner, onRetry: model.retry, onStartFresh: model.startFresh)
+                    .scratchpadDogfoodFrame(.banner)
                 Divider()
             }
             ZStack(alignment: .topLeading) {
@@ -36,16 +38,20 @@ struct ScratchpadView: View {
                     Text(ScratchpadTokens.Copy.placeholder)
                         .font(ScratchpadTokens.Typography.placeholder)
                         .foregroundStyle(ScratchpadTokens.Palette.placeholderInk)
+                        .scratchpadDogfoodFrame(.placeholder)
                         .padding(.leading, ScratchpadTokens.Layout.placeholderLeadingOffset)
                         .padding(.top, ScratchpadTokens.Layout.placeholderTopOffset)
                         .allowsHitTesting(false)
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .scratchpadDogfoodFrame(.editor)
             Divider()
             ScratchpadFooterBar(canClearDone: model.canClearDone, onClearDone: model.clearDoneTasks)
+                .scratchpadDogfoodFrame(.footer)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .scratchpadDogfoodRootCoordinateSpace()
         .launcherGlass(
             .regular.tint(DesignTokens.Palette.surfaceTint.opacity(DesignTokens.Palette.surfaceTintOpacity)),
             in: .rect(cornerRadius: ScratchpadTokens.Layout.cornerRadius)
@@ -75,6 +81,7 @@ private struct ScratchpadHeaderBar: View {
                 Text(ScratchpadTokens.Copy.title)
                     .font(ScratchpadTokens.Typography.headerTitle)
                     .foregroundStyle(.primary)
+                    .scratchpadDogfoodFrame(.headerTitle)
                     .allowsHitTesting(false)
 
                 if taskSummary.total > 0 {
@@ -94,6 +101,7 @@ private struct ScratchpadHeaderBar: View {
                         completed: taskSummary.completed,
                         total: taskSummary.total
                     ))
+                    .scratchpadDogfoodFrame(.headerBadge)
                     .allowsHitTesting(false)
                 }
 
@@ -113,6 +121,7 @@ private struct ScratchpadHeaderBar: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(ScratchpadTokens.Copy.closeLabel)
+                .scratchpadDogfoodFrame(.headerClose)
             }
             .padding(.horizontal, ScratchpadTokens.Layout.horizontalPadding)
         }
@@ -142,12 +151,14 @@ private struct ScratchpadBannerBar: View {
                 Button(ScratchpadTokens.Copy.retry, action: onRetry)
                     .controlSize(.small)
                     .launcherButtonStyle()
+                    .scratchpadDogfoodFrame(.bannerRetry)
             }
             if banner.canStartFresh {
                 Button(ScratchpadTokens.Copy.startFresh, role: .destructive, action: onStartFresh)
                     .controlSize(.small)
                     .tint(DesignTokens.Palette.destructiveAction)
                     .launcherButtonStyle(prominent: true)
+                    .scratchpadDogfoodFrame(.bannerStartFresh)
             }
         }
         .padding(.horizontal, ScratchpadTokens.Layout.bannerHorizontalPadding)
@@ -167,14 +178,17 @@ private struct ScratchpadFooterBar: View {
                 keys: [.text(ScratchpadTokens.Copy.taskKeyCap, spokenAs: ScratchpadTokens.Copy.taskKeySpoken)],
                 action: ScratchpadTokens.Copy.actionTask
             )
+            .scratchpadDogfoodFrame(.footerTaskHint)
             KeyCapHint(
                 keys: [.text(ScratchpadTokens.Copy.boldKeyCap, spokenAs: ScratchpadTokens.Copy.boldKeySpoken)],
                 action: ScratchpadTokens.Copy.actionBold
             )
+            .scratchpadDogfoodFrame(.footerBoldHint)
             KeyCapHint(
                 keys: [.text(DesignTokens.Copy.escapeKeyCap, spokenAs: DesignTokens.Copy.escapeKeySpoken)],
                 action: DesignTokens.Copy.actionClose
             )
+            .scratchpadDogfoodFrame(.footerCloseHint)
             Spacer(minLength: 0)
             if canClearDone {
                 Button(ScratchpadTokens.Copy.clearDone, action: onClearDone)
@@ -182,6 +196,7 @@ private struct ScratchpadFooterBar: View {
                     .font(ScratchpadTokens.Typography.clearDone)
                     .foregroundStyle(ScratchpadTokens.Palette.accentInk)
                     .accessibilityIdentifier(ScratchpadTokens.Identifier.clearDone)
+                    .scratchpadDogfoodFrame(.footerClearDone)
             }
         }
         .font(DesignTokens.Typography.footer)
@@ -206,5 +221,43 @@ private struct WindowDragHandle: NSViewRepresentable {
         override func mouseDown(with event: NSEvent) {
             window?.performDrag(with: event)
         }
+    }
+}
+
+/// Identifies chrome elements tracked during isolated debug dogfood geometry measurements.
+enum ScratchpadDogfoodFrameKey {
+    case header
+    case headerTitle
+    case headerBadge
+    case headerClose
+    case banner
+    case bannerRetry
+    case bannerStartFresh
+    case editor
+    case placeholder
+    case footer
+    case footerTaskHint
+    case footerBoldHint
+    case footerCloseHint
+    case footerClearDone
+}
+
+private extension View {
+    @inline(__always)
+    func scratchpadDogfoodRootCoordinateSpace() -> some View {
+        #if DEBUG
+            coordinateSpace(name: ScratchpadDogfoodFrameRegistry.coordinateSpaceName)
+        #else
+            self
+        #endif
+    }
+
+    @inline(__always)
+    func scratchpadDogfoodFrame(_ key: ScratchpadDogfoodFrameKey) -> some View {
+        #if DEBUG
+            modifier(ScratchpadDogfoodFrameProbe(key: key))
+        #else
+            self
+        #endif
     }
 }

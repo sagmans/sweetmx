@@ -399,6 +399,19 @@ final class ScratchpadTextView: ClipboardSourceTextView {
         styler.restyleAfterSelectionChange(in: self)
     }
 
+    #if DEBUG
+        /// Returns the live cached geometry rects used to draw checkboxes, code cards, and blockquote bars.
+        func debugGeometrySnapshot() -> ScratchpadStyler.DebugGeometrySnapshot {
+            styler.debugGeometrySnapshot(in: self)
+        }
+
+        /// Forces a clean full-document restyle so debug dogfood checks can verify incremental diff parity.
+        @discardableResult
+        func debugForceFullRestyle() -> MarkdownSyntax.TaskSummary {
+            styler.restyleAfterTextChange(in: self, fullRestyle: true)
+        }
+    #endif
+
     private func flushDeferredIMEAndSync() {
         if let summary = styler.flushDeferredIMEIfNeeded(in: self) {
             onDeferredTextSync?(string, summary)
