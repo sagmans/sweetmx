@@ -45,7 +45,7 @@ final class ApplicationObserver {
 
     private let observer: AXObserver
     private let context: Context
-    private var watched: Set<WindowID> = []
+    private var watched: [WindowID: AccessibleWindow] = [:]
 
     /// Fails with `stalled` while the app does not answer; the engine tries again later.
     init(application: AccessibleApplication, handler: @escaping Handler) throws(AccessibilityFailure) {
@@ -73,18 +73,23 @@ final class ApplicationObserver {
         CFRunLoopAddSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(observer), .commonModes)
     }
 
-    /// Asks for the news that only a window itself reports. Callers `forget(_:)` before re-watching
-    /// when a retained window reopens under the same `WindowID` with a new `AXUIElement`.
+    /// True while destroy notifications are already registered on `window`'s current `AXUIElement`.
+    func isWatching(_ window: AccessibleWindow) -> Bool {
+        watched[window.id]?.hasSameElement(as: window) == true
+    }
+
+    /// Asks for the news that only a window itself reports, re-registering automatically when a
+    /// reopened retained window arrives under the same `WindowID` with a new `AXUIElement`.
     func watch(_ window: AccessibleWindow) throws(AccessibilityFailure) {
-        guard !watched.contains(window.id) else { return }
+        guard !isWatching(window) else { return }
         for notification in Self.windowNotifications {
             try add(notification, to: window.element)
         }
-        watched.insert(window.id)
+        watched[window.id] = window
     }
 
     func forget(_ window: WindowID) {
-        watched.remove(window)
+        watched.removeValue(forKey: window)
     }
 
     /// Stops the news. A callback may be running on the main thread at this moment, so the

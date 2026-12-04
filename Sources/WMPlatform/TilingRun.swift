@@ -257,17 +257,27 @@ final class TilingRun: @unchecked Sendable {
             let current = state
             var next = current
             var reportedFocus: WindowID?
+            var destroyed: Set<WindowID> = []
             for input in inputs {
                 next = reduce(next, input).state
-                if case let .event(.focused(window)) = input {
+                switch input {
+                case let .event(.focused(window)):
                     reportedFocus = window
+                case let .event(.destroyed(window)):
+                    destroyed.insert(window)
+                default:
+                    break
                 }
             }
             state = next
             // One difference for the whole batch, so a window moves once and not once per input.
             let previousPresentation = Presentation(of: current)
             let nextPresentation = Presentation(of: next)
-            let effects = previousPresentation.effects(to: nextPresentation, reportedFocus: reportedFocus)
+            let effects = previousPresentation.effects(
+                to: nextPresentation,
+                reportedFocus: reportedFocus,
+                invalidated: destroyed
+            )
             inputs = apply(effects, raise: raise, outgoingFocus: previousPresentation.focus)
             if raise, nextPresentation.focus == nil {
                 focusTracker.noteEmptyWorkspace(outgoing: windowRef(for: previousPresentation.focus))
@@ -432,26 +442,17 @@ final class TilingRun: @unchecked Sendable {
     }
 
     /// Gives windows the place the model has for them now, whatever they have on the screen.
-    /// When `onlyUnsettled` is true, skips windows already settled in their target placement so
-    /// replaced-element reconciles move only windows whose model presentation did not change.
-    func replace(_ ids: [WindowID], onlyUnsettled: Bool = false) {
+    func replace(_ ids: [WindowID]) {
         guard !ids.isEmpty else { return }
         let presentation = Presentation(of: state)
         let frames = presentation.frameByWindow
         let hidden = Set(presentation.hidden)
         let effects = ids.compactMap { id -> Effect? in
             if let frame = frames[id] {
-                if onlyUnsettled, case .tiled(settled: .some) = tracked[id]?.placement {
-                    return nil
-                }
                 return .setFrame(id, frame)
-            }
-            if onlyUnsettled, tracked[id]?.placement == .hidden {
-                return nil
             }
             return hidden.contains(id) ? .hide(id) : nil
         }
-        guard !effects.isEmpty else { return }
         step(apply(effects, raise: false, outgoingFocus: nil), raise: false)
     }
 

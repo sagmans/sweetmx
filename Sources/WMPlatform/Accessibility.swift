@@ -95,6 +95,17 @@ enum WindowClassification: Equatable, Sendable {
     case floating
 }
 
+/// Outcome of probing a retained Accessibility handle absent from `kAXWindowsAttribute` while
+/// `WindowServer` still reports its `CGWindowID` as live.
+enum RetainedWindowState {
+    /// The window closed or ordered out (`kAXErrorInvalidUIElement`).
+    case gone
+    /// The window is still alive outside the active desktop Space (for example on another Space).
+    case alive
+    /// The window is alive inside a macOS native full-screen Space (`AXFullScreen == true`).
+    case fullScreen
+}
+
 /// One real window.
 struct AccessibleWindow {
     /// Sizes and positions are whole points; a difference below this is rounding, not a refusal.
@@ -121,16 +132,21 @@ struct AccessibleWindow {
         CFEqual(element, other.element)
     }
 
-    /// True while this retained handle is alive in native full screen, false while alive outside
-    /// the active desktop Space (such as another macOS Space). Throws `.gone` once closed.
-    func isFullScreenIfAlive() throws(AccessibilityFailure) -> Bool {
-        if let fullScreen: Bool = try Accessibility.value(element, Accessibility.fullScreenAttribute) {
-            return fullScreen
+    /// Probes a retained handle absent from `kAXWindowsAttribute` so reconciliation handles closed
+    /// retained windows as a normal `.gone` result through `attempt(on:)` without scheduling
+    /// `.gone` failure retries, while stalls and permission denials still throw.
+    func probeRetained() throws(AccessibilityFailure) -> RetainedWindowState {
+        do {
+            if let fullScreen: Bool = try Accessibility.value(element, Accessibility.fullScreenAttribute) {
+                return fullScreen ? .fullScreen : .alive
+            }
+            // Toolkits without `AXFullScreen` report nil above; querying a universal attribute
+            // still validates the element and surfaces `kAXErrorInvalidUIElement` once closed.
+            let _: String? = try Accessibility.value(element, kAXRoleAttribute)
+            return .alive
+        } catch .gone {
+            return .gone
         }
-        // Toolkits without `AXFullScreen` report nil above; querying a universal attribute still
-        // validates the element and surfaces `kAXErrorInvalidUIElement` (`.gone`) once closed.
-        let _: String? = try Accessibility.value(element, kAXRoleAttribute)
-        return false
     }
 
     /// Classifies this window in a single Accessibility attribute pass so `AXFullScreen` is never

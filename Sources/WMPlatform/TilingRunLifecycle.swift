@@ -137,7 +137,7 @@ extension TilingRun {
     /// Decides what a failed message means. Whatever ends the run or removes an app is done
     /// later, on the queue: the caller is in the middle of a step, and the windows it still
     /// holds must not change under it.
-    func fail(_ failure: AccessibilityFailure, _ processID: pid_t) {
+    private func fail(_ failure: AccessibilityFailure, _ processID: pid_t) {
         switch failure {
         case .stalled:
             let failures = (applications[processID]?.failures ?? 0) + 1

@@ -8,55 +8,54 @@ extension TilingRun {
     /// The windows of one app, sorted in a single Accessibility attribute pass by what tiling does
     /// with them.
     private struct Listing {
-        /// Every live window the app lists on this desktop.
-        let present: [AccessibleWindow]
+        /// Every live window the app lists on this desktop, keyed by `WindowID`.
+        let present: [WindowID: AccessibleWindow]
         let tileable: [AccessibleWindow]
         /// Listed windows currently in macOS native full screen (`AXFullScreen == true`).
         let fullScreenWindows: [AccessibleWindow]
-        let fullScreen: Set<WindowID>
 
         init(of application: AccessibleApplication) throws(AccessibilityFailure) {
             let listed = try application.windows()
             guard try !application.isHidden() else {
-                present = listed
+                var hiddenPresent: [WindowID: AccessibleWindow] = Dictionary(minimumCapacity: listed.count)
+                for window in listed where hiddenPresent[window.id] == nil {
+                    hiddenPresent[window.id] = window
+                }
+                present = hiddenPresent
                 tileable = []
                 fullScreenWindows = []
-                fullScreen = []
                 return
             }
-            var present: [AccessibleWindow] = []
-            present.reserveCapacity(listed.count)
+            var present: [WindowID: AccessibleWindow] = Dictionary(minimumCapacity: listed.count)
             var tileable: [AccessibleWindow] = []
             var fullScreenWindows: [AccessibleWindow] = []
-            var fullScreen: Set<WindowID> = []
             for window in listed {
+                let classification: WindowClassification
                 do {
-                    switch try window.classify() {
-                    case .tileable:
-                        present.append(window)
-                        tileable.append(window)
-                    case .fullScreen:
-                        present.append(window)
-                        fullScreenWindows.append(window)
-                        fullScreen.insert(window.id)
-                    case .floating:
-                        present.append(window)
-                    }
-                } catch .stalled {
-                    throw .stalled
+                    classification = try window.classify()
                 } catch .gone {
                     // Closed between `kAXWindowsAttribute` and `classify()`; leave out of `present`
                     // so reconciliation drops it instead of floating a destroyed element.
                     continue
-                } catch {
+                } catch .unsupported {
                     // A window that reports nothing usable stays in `present` so tiling floats it.
-                    present.append(window)
+                    classification = .floating
+                }
+                if present[window.id] == nil {
+                    present[window.id] = window
+                }
+                switch classification {
+                case .tileable:
+                    tileable.append(window)
+                case .fullScreen:
+                    fullScreenWindows.append(window)
+                case .floating:
+                    break
                 }
             }
             self.present = present
             self.tileable = tileable
             self.fullScreenWindows = fullScreenWindows
-            self.fullScreen = fullScreen
         }
     }
 
@@ -225,9 +224,6 @@ extension TilingRun {
         var inputs: [Input] = []
         var unfloated: [(id: WindowID, processID: pid_t, display: DisplayID?)] = []
         var found: [(window: AccessibleWindow, processID: pid_t, frame: Rect)] = []
-        /// Managed windows whose `AXUIElement` changed under the same `WindowID` within one pass;
-        /// needed so `replace(_:onlyUnsettled:)` re-applies frames when model presentations match.
-        var replaced: [WindowID] = []
     }
 
     /// Compares what the run holds with the windows the apps have now, and tells the model the
@@ -274,7 +270,6 @@ extension TilingRun {
             }
         }
         step(batch.inputs, raise: false)
-        replace(batch.replaced, onlyUnsettled: true)
         followSystemFocus(trigger: trigger)
     }
 
@@ -290,7 +285,7 @@ extension TilingRun {
 
         let tileable = Set(listing.tileable.map(\.id))
         for id in windows(of: processID) where !tileable.contains(id) {
-            reconcileUntiledWindow(id, listing: listing, into: &batch.inputs)
+            batch.inputs += reconcileUntiledWindow(id, listing: listing)
         }
         for window in listing.tileable {
             reconcileTileableWindow(window, processID: processID, into: &batch)
@@ -299,58 +294,45 @@ extension TilingRun {
 
     private func reconcileForcedFloat(_ processID: pid_t, inputs: inout [Input]) {
         for id in windows(of: processID) {
-            if !dropIfAbsent(id, enterFullScreenOnMatch: false, into: &inputs),
-               tracked[id]?.placement != .floating
-            {
+            if probeAbsent(id) == .gone {
+                if let input = drop(id) {
+                    inputs.append(input)
+                }
+            } else if tracked[id]?.placement != .floating {
                 inputs += float(id)
             }
         }
     }
 
-    private func reconcileUntiledWindow(_ id: WindowID, listing: Listing, into inputs: inout [Input]) {
-        if let liveWindow = listing.present.first(where: { $0.id == id }) {
+    private func reconcileUntiledWindow(_ id: WindowID, listing: Listing) -> [Input] {
+        if let liveWindow = listing.present[id] {
             syncTrackedWindow(liveWindow)
-            inputs += listing.fullScreen.contains(id) ? enterFullScreen(id) : float(id)
-            return
+            let isFullScreen = listing.fullScreenWindows.contains { $0.id == id }
+            return isFullScreen ? enterFullScreen(id) : float(id)
         }
-        _ = dropIfAbsent(id, enterFullScreenOnMatch: true, into: &inputs)
+        switch probeAbsent(id) {
+        case .gone:
+            return drop(id).map { [$0] } ?? []
+        case .fullScreen:
+            return enterFullScreen(id)
+        case .alive, nil:
+            return []
+        }
     }
 
-    /// Probes a tracked window absent from `kAXWindowsAttribute` (or owned by a forced-float app).
-    /// Drops closed retained windows (`kAXErrorInvalidUIElement`) without calling `fail(_:_:)`,
-    /// eliminating the 10 ms reconcile spin loop while failing closed on stalls, denials, and live
-    /// windows on other macOS Spaces.
-    private func dropIfAbsent(
-        _ id: WindowID,
-        enterFullScreenOnMatch: Bool,
-        into inputs: inout [Input]
-    ) -> Bool {
-        guard let known = tracked[id] else { return false }
-        if WindowServer.ownerPID(of: id) != known.processID {
-            if let input = drop(id) {
-                inputs.append(input)
-            }
-            return true
+    /// Probes a tracked window absent from `kAXWindowsAttribute` (or owned by a forced-float app)
+    /// through `attempt(on:)` so closed retained windows drop cleanly without `.gone` retry loops
+    /// while stalls, denials, and live windows on other Spaces fail closed.
+    private func probeAbsent(_ id: WindowID) -> RetainedWindowState? {
+        guard let known = tracked[id] else { return nil }
+        guard WindowServer.ownerPID(of: id) == known.processID else { return .gone }
+        guard let state = attempt(on: id, { window throws(AccessibilityFailure) in try window.probeRetained() }) else {
+            return nil
         }
-        guard isAnswering(known.processID) else { return false }
-        do {
-            let isFullScreen = try known.window.isFullScreenIfAlive()
-            applications[known.processID]?.failures = 0
+        if state != .gone {
             watchWindow(known.window, processID: known.processID)
-            if enterFullScreenOnMatch, isFullScreen {
-                inputs += enterFullScreen(id)
-            }
-            return false
-        } catch .gone {
-            applications[known.processID]?.failures = 0
-            if let input = drop(id) {
-                inputs.append(input)
-            }
-            return true
-        } catch {
-            fail(error, known.processID)
-            return false
         }
+        return state
     }
 
     private func reconcileTileableWindow(
@@ -365,26 +347,22 @@ extension TilingRun {
                 if let input = drop(window.id) {
                     batch.inputs.append(input)
                 }
-                if let frame = attempt(processID, { () throws(AccessibilityFailure) in try window.frame() }) {
-                    batch.found.append((window, processID, frame))
-                    if known.placement.isManagedInTree {
-                        batch.replaced.append(window.id)
-                    }
+            } else {
+                syncTrackedWindow(window)
+                guard !known.placement.isManagedInTree else { return }
+                tracked[window.id]?.knownSize = nil
+                tracked[window.id]?.placement = .tiled(settled: nil)
+                if known.placement == .fullScreen, state.isFullScreen(window.id) {
+                    batch.inputs.append(.event(.exitedFullScreen(window.id)))
+                } else {
+                    let display = attempt(processID) { () throws(AccessibilityFailure) in try window.frame() }
+                        .flatMap(visibleDisplay(for:))
+                    batch.unfloated.append((id: window.id, processID: processID, display: display))
                 }
                 return
             }
-            syncTrackedWindow(window)
-            guard !known.placement.isManagedInTree else { return }
-            tracked[window.id]?.knownSize = nil
-            tracked[window.id]?.placement = .tiled(settled: nil)
-            if known.placement == .fullScreen, state.isFullScreen(window.id) {
-                batch.inputs.append(.event(.exitedFullScreen(window.id)))
-            } else {
-                let display = attempt(processID) { () throws(AccessibilityFailure) in try window.frame() }
-                    .flatMap(visibleDisplay(for:))
-                batch.unfloated.append((id: window.id, processID: processID, display: display))
-            }
-        } else if let frame = attempt(processID, { () throws(AccessibilityFailure) in try window.frame() }) {
+        }
+        if let frame = attempt(processID, { () throws(AccessibilityFailure) in try window.frame() }) {
             batch.found.append((window, processID, frame))
         }
     }
@@ -395,14 +373,14 @@ extension TilingRun {
         guard let known = tracked[window.id] else { return }
         if !known.window.hasSameElement(as: window) {
             tracked[window.id]?.window = window
-            applications[known.processID]?.observer?.forget(window.id)
         }
         watchWindow(window, processID: known.processID)
     }
 
     private func watchWindow(_ window: AccessibleWindow, processID: pid_t) {
+        guard let observer = applications[processID]?.observer, !observer.isWatching(window) else { return }
         _ = attempt(processID) { () throws(AccessibilityFailure) in
-            try applications[processID]?.observer?.watch(window)
+            try observer.watch(window)
         }
     }
 

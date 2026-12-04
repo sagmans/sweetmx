@@ -36,12 +36,24 @@ public struct Presentation: Equatable, Sendable {
     ///
     /// `reportedFocus` is a window that the system itself just focused. Raising it again would
     /// only send the same event back, so it gets no focus effect.
-    public func effects(to newer: Presentation, reportedFocus: WindowID? = nil) -> [Effect] {
+    ///
+    /// `invalidated` names windows whose backing instance was destroyed and recreated within the
+    /// same batch (for example a retained window reopened under the same ID); their physical frame
+    /// and hidden state cannot be assumed to match `self`.
+    public func effects(
+        to newer: Presentation,
+        reportedFocus: WindowID? = nil,
+        invalidated: Set<WindowID> = []
+    ) -> [Effect] {
         let wasHidden = Set(hidden)
         let oldFrames = Dictionary(frames.map { ($0.window, $0.frame) }) { first, _ in first }
-        var effects: [Effect] = newer.hidden.filter { !wasHidden.contains($0) }.map(Effect.hide)
-        effects += newer.frames.filter { oldFrames[$0.window] != $0.frame }.map { .setFrame($0.window, $0.frame) }
-        if let focus = newer.focus, focus != self.focus, focus != reportedFocus {
+        var effects: [Effect] = newer.hidden
+            .filter { invalidated.contains($0) || !wasHidden.contains($0) }
+            .map(Effect.hide)
+        effects += newer.frames
+            .filter { invalidated.contains($0.window) || oldFrames[$0.window] != $0.frame }
+            .map { .setFrame($0.window, $0.frame) }
+        if let focus = newer.focus, focus != self.focus || invalidated.contains(focus), focus != reportedFocus {
             effects.append(.raiseAndFocus(focus))
         }
         return effects
