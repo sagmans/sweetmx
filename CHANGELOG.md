@@ -8,6 +8,8 @@ Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-07
+
 ### Added
 
 - Floating **Quick Scratchpad** (`Cmd+Opt+.` by default, configurable under
@@ -15,25 +17,27 @@ Versioning](https://semver.org/spec/v2.0.0.html).
   conflict rules):
   - Single-page macOS 26 Liquid Glass floating non-activating panel with
     remembered screen-relative geometry (`app-settings.json`), active-display
-    summoning, and menu bar entry
+    summoning, narrow-window footer chrome fit, and menu bar entry
   - Zero-dependency live Markdown editor with headings, bold/italic/strike,
-    inline and fenced code blocks, blockquotes, lists with smart continuation
-    and `Tab`/`Shift+Tab` indentation, strict `http(s)` clickable links,
+    inline code pills, frosted fenced code cards (collapsing inactive fences
+    with subtle language pills), continuous blockquote bars, lists with optical
+    checkbox alignment, wrapped hanging indents, smart continuation, and
+    `Tab`/`Shift+Tab` indentation, strict `http(s)` clickable links,
     active-line syntax reveal, clickable `- [ ]` / `- [x]` checkboxes (`[]` +
     Space, `- [ ]`, `Cmd+Return`, or click) with native Undo, high-contrast
-    purple Markdown and frosted fenced code styling, and indentation-safe
-    **Clear Done**
+    purple Markdown styling, and indentation-safe **Clear Done**
   - Direct Clipboard History text paste handoff while Quick Scratchpad is key
     (copy-only fallback for images and read-only states without posting
-    `Cmd+V` to background apps) and `.clipSource` bundle attribution on copy
-    and cut
+    `Cmd+V` to background apps) and `org.nspasteboard.source` bundle
+    attribution on copy and cut
   - Hardened fail-closed plain UTF-8 persistence at
     `~/Library/Application Support/SweetMX/scratchpad.md` (`0700`/`0600`,
     `512 KiB` cap, coalesced autosave, and synchronous hide/sleep/exit flush)
 - App uninstall from app search with `Cmd+U` and the row context menu
   **Uninstall…** (on by default; opt out via `Uninstall.enabled = false`):
-  - Confirmation sheet with **App only** / **App and all related files** (`Cmd+A`),
-    `Cmd+Return` confirmation, and Trash-only removal (no permanent deletion)
+  - Confirmation sheet with **App only** / **App and all related files**
+    (`Cmd+A`), `Cmd+Return` confirmation, and Trash-only removal (no permanent
+    deletion)
   - Strict allowlisted `~/Library` scan with code-signature identity checks,
     second-copy detection, locked sandbox containers, Homebrew cask and vendor
     uninstaller notices, and blocks for system extensions and security software
@@ -45,30 +49,35 @@ Versioning](https://semver.org/spec/v2.0.0.html).
     unlimited zoom depth, minimum-size preservation, and offline scenario/fuzz
     verification (`wm-sim`)
   - Off-main-actor Accessibility window engine (`WMPlatform`) with per-call
-    timeouts, automatic floating of dialogs/sheets/fixed-size windows, and
-    guaranteed restore on stop, quit, signals, or crash
+    timeouts, automatic floating of dialogs/sheets/fixed-size windows,
+    immediate cleanup of closed retained windows (for example Tailscale) and
+    re-tiling of reopened windows reusing the same `CGWindowID`, and guaranteed
+    restore on stop, quit, signals, or crash
   - Zero-dependency TOML configuration at
     `~/Library/Application Support/SweetMX/window-manager.toml` with Carbon
-    `RegisterEventHotKey` shortcuts (no key event tap), atomic live reload
-    (`Ctrl+Opt+R`), shared launcher shortcut conflict detection, and built-in
-    `Cmd+1`–`Cmd+0` and `Opt+<letter>` workspace defaults
+    `RegisterEventHotKey` shortcuts (no key event tap), trackpad multi-finger
+    gesture recognition and bindings, atomic live reload (`Ctrl+Opt+R`), shared
+    launcher shortcut conflict detection, and built-in `Cmd+1`–`Cmd+0` and
+    `Opt+<letter>` workspace defaults
   - Live menu bar workspace and zoom indicator (`1`, `W`, `1 z2`), focus follow
-    across workspaces, App Search jump-to-workspace for running apps, and
-    zoom-safe Clipboard History paste
-  - Daily-use safety: multi-display per-display workspaces, display connect,
-    disconnect, and resolution handling, sleep/wake layout preservation,
-    declarative per-app `[[rules]]` (`float` and `workspace`), native macOS
-    full-screen leave and return-to-slot, next-launch crash rescue
-    (`wm-rescue.json`) across all workspaces even after `SIGKILL`, and
-    versioned layout session persistence and deterministic replay
-    (`wm-session.json`) across restarts, reinstalls, upgrades, crashes, and
-    reboots
+    across workspaces, external app/link cross-workspace activation switching,
+    App Search jump-to-workspace for running apps, and zoom-safe Clipboard
+    History paste
+  - Daily-use safety: synchronized multi-display workspaces with per-display
+    tiling trees and display focus/move shortcuts, display connect, disconnect,
+    and resolution handling, sleep/wake layout preservation, declarative
+    per-app `[[rules]]` (`float` and `workspace`, with active-workspace
+    affinity for new windows of pinned apps), native macOS full-screen leave
+    and return-to-slot, next-launch crash rescue (`wm-rescue.json`) across all
+    workspaces even after `SIGKILL`, and versioned layout session persistence
+    and deterministic replay (`wm-session.json`) across restarts, reinstalls,
+    upgrades, crashes, and reboots
 - Durable app-level settings persistence
   (`~/Library/Application Support/SweetMX/app-settings.json`, `0700`/`0600`,
   bidirectional `UserDefaults` reconciliation, and Launch at Login replay on
   bundle relocation) plus unconditional `SIGTERM`/`SIGINT`/`SIGHUP` flushing
-  for layouts, settings, clipboard history, and recent apps even when tiling is
-  off
+  for layouts, Quick Scratchpad, settings, clipboard history, and recent apps
+  even when tiling is off
 - Homebrew install from the tap `sagmans/tap`:
   `brew install --cask sagmans/tap/sweetmx`. Each release publishes its cask
   to the tap

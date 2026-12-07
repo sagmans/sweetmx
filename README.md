@@ -18,8 +18,8 @@ brew install --cask sagmans/tap/sweetmx
 
 Then continue at step 3 below. To update, run `brew upgrade --cask sweetmx`.
 `brew uninstall --cask sweetmx` removes the app and keeps your clips, recent
-apps, saved settings, and window manager config and session. To remove that
-data too, run `brew uninstall --zap --cask sweetmx`.
+apps, scratchpad notes, saved settings, and window manager config and session.
+To remove that data too, run `brew uninstall --zap --cask sweetmx`.
 
 ### Release download
 
@@ -37,8 +37,8 @@ data too, run `brew uninstall --zap --cask sweetmx`.
 Releases are signed with a Developer ID and notarized by Apple. On the first
 open, macOS asks you to confirm an app from the internet; it shows no malware
 warning. To update a downloaded copy, download the new release and replace
-the app in Applications. Your clips, recent apps, saved settings, and window
-manager layout stay.
+the app in Applications. Your clips, recent apps, scratchpad notes, saved
+settings, and window manager layout stay.
 
 If you used Bitekey or AppleBox, quit it and turn off its login item before
 step 3. The first launch of SweetMX copies your data; see
@@ -83,11 +83,11 @@ permission again when you switch between them.
 
 To update, run `make install` again. It checks that the install can go ahead,
 then sends a graceful stop signal to any running copy (flushing clips, recent
-apps, settings, and window layout even when tiling is off), replaces the bundle
-atomically, and opens SweetMX again. A refused install leaves the running copy
-alone. The installer keeps saved clips, recent apps, settings, and window
-manager config and layout. `make uninstall` moves the bundle to Trash and keeps
-that data.
+apps, scratchpad notes, settings, and window layout even when tiling is off),
+replaces the bundle atomically, and opens SweetMX again. A refused install
+leaves the running copy alone. The installer keeps saved clips, recent apps,
+scratchpad notes, settings, and window manager config and layout.
+`make uninstall` moves the bundle to Trash and keeps that data.
 
 `make bundle` and `make install` need full Xcode, not only the Command Line
 Tools: they compile the app icon with Xcode's asset compiler. If you change
@@ -246,9 +246,11 @@ disk use of the running app. See [docs/PERFORMANCE.md](docs/PERFORMANCE.md).
     Screenshot shortcuts in **System Settings → Keyboard → Keyboard
     Shortcuts** if enabled), `Opt+<letter>` for letter workspaces, and
     `Ctrl+Opt` for grid navigation, splits, and zoom.
-  - **Trackpad gestures:** Four-finger trackpad swipes and pinches are planned
-    next; when enabled, disable the competing system four-finger Space gestures
-    under **System Settings → Trackpad → More Gestures**.
+  - **Trackpad gestures:** Supports 4-finger swipes for grid navigation and
+    4- or 5-finger pinches for zoom when bound in `[bindings]`. Disable
+    competing macOS multi-finger gestures under **System Settings → Trackpad →
+    More Gestures** (SweetMX checks read-only and shows a one-time notice if
+    conflicts are enabled).
 - **No Dock Icon**: Runs as a background application (LSUIElement style)
 
 ## Project Structure
