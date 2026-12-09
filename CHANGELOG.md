@@ -8,6 +8,19 @@ Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [1.2.1] - 2026-12-09
+
+### Fixed
+
+- Window manager commands that act on the focused window (such as
+  `Cmd+Opt+<number>` send-to-workspace) now synchronize live visible macOS
+  focus first so they always target the window you selected rather than a
+  neighboring window in the same workspace
+- Passive visible-window focus drift (after background window creation or
+  clicking back to a sibling window during a raise grace period) now heals
+  automatically, with an Accessibility frontmost fallback when cooperative
+  app activation declines
+
 ## [1.2.0] - 2026-12-07
 
 ### Added
