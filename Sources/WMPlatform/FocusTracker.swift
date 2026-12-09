@@ -120,6 +120,32 @@ struct FocusTracker {
         suppressedProcesses[processID].map { $0 > now } ?? false
     }
 
+    /// Arrival deadline of an in-flight SweetMX raise transition, or nil when none is awaiting arrival.
+    func arrivalDeadline(now: DispatchTime = .now()) -> DispatchTime? {
+        guard let deadline = pendingRaise?.arrivalDeadline, deadline > now else { return nil }
+        return deadline
+    }
+
+    /// Evaluates whether a pre-command live-focus check should adopt `ref`, which the caller has
+    /// already verified is currently visible on the active workspace.
+    ///
+    /// Completes any matching in-flight raise arrival (matching `decide`) so consuming a debounced
+    /// focus reconcile cannot leave outgoing suppression armed, respects active SweetMX raise
+    /// suppression (`isSuppressed`) so rapid keyboard sequences such as `focus right` -> `send 3`
+    /// keep their target, and preserves empty focused-display state while macOS stays on
+    /// `lastObserved`.
+    mutating func syncVisibleFocus(
+        _ ref: WindowRef,
+        currentFocus: WindowID?,
+        now: DispatchTime = .now()
+    ) -> Bool {
+        prune(now: now)
+        if completePendingArrival(ref, isExplicit: false) {
+            return false
+        }
+        return adoptFocus(ref, isHidden: false, currentFocus: currentFocus, isExplicit: false)
+    }
+
     /// Arms arrival suppression after a one-shot activation-bounce re-raise succeeded so late
     /// notifications from the superseded sibling cannot bounce focus while `target` settles.
     mutating func noteBounceRestored(_ target: WindowRef, now: DispatchTime = .now()) {
@@ -192,61 +218,101 @@ struct FocusTracker {
     ) -> Decision {
         prune(now: now)
         let isExplicit = trigger.matches(ref.processID)
-        if let pending = pendingRaise, pending.arrivalDeadline != nil, pending.ref.window == ref.window {
-            // Clear outgoing suppression once macOS actually arrives on `target` (an explicit
-            // activation/focus event or a real transition from a different window). A passive
-            // reconcile that sees the still-frontmost window during a peek-and-return keeps
-            // outgoing suppression armed until the queued activation clears or expires.
-            if isExplicit || lastObserved?.window != ref.window {
-                pendingRaise?.arrivalDeadline = nil
-                if pendingRaise?.bounceDeadline == nil {
-                    pendingRaise = nil
-                }
-                suppressedWindows.removeAll()
-                suppressedProcesses.removeAll()
-            }
-            lastObserved = ref
+        if completePendingArrival(ref, isExplicit: isExplicit) {
             return .ignore
         }
-        // Catch macOS app-activation bounces where activating a multi-display app promotes a
-        // visible or newly hidden sibling on another display instead of (or shortly after)
-        // `target`. Runs before `isSuppressed` so real OS focus is restored to `target` once the
-        // app is active; during a drag (`!canRestore`), disarms the bounce guard so releasing the
-        // drag cannot trigger a stale re-raise.
-        if let pending = pendingRaise,
-           pending.bounceDeadline != nil,
-           pending.ref.processID == ref.processID,
-           pending.ref.window != ref.window,
-           currentFocus == pending.ref.window
-        {
-            if canRestore {
-                pendingRaise = nil
-                return .restore(pending.ref.window)
-            }
-            pendingRaise?.bounceDeadline = nil
-            if pendingRaise?.arrivalDeadline == nil {
-                pendingRaise = nil
-            }
+        if let restored = resolveActivationBounce(ref, currentFocus: currentFocus, canRestore: canRestore) {
+            return .restore(restored)
         }
+        return adoptFocus(ref, isHidden: isHidden, currentFocus: currentFocus, isExplicit: isExplicit)
+            ? .follow
+            : .ignore
+    }
+
+    /// Clears outgoing suppression once macOS arrives on `pendingRaise.ref` and records
+    /// `lastObserved`. Returns true when `ref` matched an arrival-awaiting raise so callers ignore
+    /// it as a transition acknowledgement rather than a new external focus switch.
+    private mutating func completePendingArrival(_ ref: WindowRef, isExplicit: Bool) -> Bool {
+        guard let pending = pendingRaise, pending.arrivalDeadline != nil, pending.ref.window == ref.window else {
+            return false
+        }
+        // Clear outgoing suppression once macOS actually arrives on `target` (an explicit
+        // activation/focus event or a real transition from a different window). A passive
+        // reconcile that sees the still-frontmost window during a peek-and-return keeps
+        // outgoing suppression armed until the queued activation clears or expires.
+        if isExplicit || lastObserved?.window != ref.window {
+            pendingRaise?.arrivalDeadline = nil
+            if pendingRaise?.bounceDeadline == nil {
+                pendingRaise = nil
+            }
+            suppressedWindows.removeAll()
+            suppressedProcesses.removeAll()
+        }
+        lastObserved = ref
+        return true
+    }
+
+    /// Catches macOS app-activation bounces where activating a multi-display app promotes a
+    /// visible or newly hidden sibling on another display instead of (or shortly after) `target`.
+    /// Runs before `isSuppressed` so real OS focus is restored once the app is active; during a
+    /// drag (`!canRestore`), disarms the bounce guard so releasing cannot trigger a stale re-raise.
+    private mutating func resolveActivationBounce(
+        _ ref: WindowRef,
+        currentFocus: WindowID?,
+        canRestore: Bool
+    ) -> WindowID? {
+        guard let pending = pendingRaise,
+              pending.bounceDeadline != nil,
+              pending.ref.processID == ref.processID,
+              pending.ref.window != ref.window,
+              currentFocus == pending.ref.window
+        else { return nil }
+        if canRestore {
+            pendingRaise = nil
+            return pending.ref.window
+        }
+        pendingRaise?.bounceDeadline = nil
+        if pendingRaise?.arrivalDeadline == nil {
+            pendingRaise = nil
+        }
+        return nil
+    }
+
+    /// Shared focus-adoption check for live reports and pre-command sync: honors suppression,
+    /// hidden-window isolation, and empty-display preservation while allowing visible windows on
+    /// an occupied display to heal passive model-focus drift.
+    private mutating func adoptFocus(
+        _ ref: WindowRef,
+        isHidden: Bool,
+        currentFocus: WindowID?,
+        isExplicit: Bool
+    ) -> Bool {
         if isSuppressed(ref, isHidden: isHidden, currentFocus: currentFocus) {
             // Never record an ignored visible window as `lastObserved` or a genuine click during a
             // transition would permanently desync model focus from macOS focus.
             if isHidden {
                 lastObserved = ref
             }
-            return .ignore
+            return false
         }
         // Passive reconciles (such as launching a new app onto an empty workspace) must never
         // bounce to a hidden window on another workspace.
         if !isExplicit, isHidden {
             lastObserved = ref
-            return .ignore
+            return false
         }
-        guard isExplicit || ref.window != lastObserved?.window else { return .ignore }
+        // When the focused display holds a window (`currentFocus != nil`), heal passive model-focus
+        // drift (for example a background window created with `raise: false` shifting model focus
+        // while macOS stayed on `lastObserved`) instead of permanently ignoring a visible window.
+        // Empty focused displays (`currentFocus == nil`) still require an explicit event or a new
+        // window so unchanged macOS focus on another display never snaps focus back.
+        guard isExplicit || ref.window != lastObserved?.window || (!isHidden && currentFocus != nil) else {
+            return false
+        }
         lastObserved = ref
-        guard currentFocus != ref.window else { return .ignore }
+        guard currentFocus != ref.window else { return false }
         pendingRaise = nil
-        return .follow
+        return true
     }
 
     private mutating func suppress(_ ref: WindowRef, until deadline: DispatchTime) {

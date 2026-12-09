@@ -11,6 +11,7 @@ extension TilingRun {
     /// raising fails, so App Search falls back to launching or activating via NSWorkspace.
     func focusApplication(processIDs: Set<pid_t>) -> Bool {
         guard phase.isActive else { return false }
+        postGraceFocusDeadline = nil
         clearPendingActivation()
         let candidates = managedCandidates(for: processIDs)
         guard let target = state.preferredWindow(among: candidates) else { return false }
@@ -33,6 +34,32 @@ extension TilingRun {
         }
         reconcileWindows([processID])
         probeActivationFocus(for: processID, canStartNew: true, allowFallback: false)
+    }
+
+    /// Synchronizes model focus with the live macOS focused window when that window is currently
+    /// visible on `state.currentCoord`, so window-targeting commands (such as `sendToWorkspace`,
+    /// `move`, `split`, `resize`, and `zoom`) act on the window the user actually selected even if
+    /// an earlier focus notification was debounced, suppressed during a grace window, stalled, or
+    /// drifted after a background reconcile.
+    ///
+    /// Never jumps to another workspace, never un-zooms hidden siblings, never overrides a focused
+    /// floating dialog/panel, and respects active SweetMX raise suppression so rapid keyboard
+    /// sequences such as `focus right` followed immediately by `send 3` keep their target.
+    func syncVisibleFocusBeforeCommand() {
+        guard let processID = AccessibleApplication.focusedProcess(),
+              let watched = applications[processID]
+        else { return }
+        if pendingReconcile.removeValue(forKey: processID) != nil {
+            reconcileWindows([processID])
+        }
+        guard let focused = resolveCommandFocusedWindow(for: processID, application: watched.application),
+              let known = tracked[focused],
+              isVisibleOnCurrentWorkspace(focused, known: known)
+        else { return }
+        let ref = FocusTracker.WindowRef(window: focused, processID: known.processID)
+        if focusTracker.syncVisibleFocus(ref, currentFocus: state.currentWorkspace.focusedWindow) {
+            step([.event(.focused(focused))], raise: false)
+        }
     }
 
     /// The model follows the window that has the keyboard, switching workspaces or widening zoom
@@ -229,6 +256,7 @@ extension TilingRun {
             focusTracker.noteUnmanagedFocus(currentFocus: currentFocus)
             return
         }
+        let now = DispatchTime.now()
         let wasHidden = known.placement == .hidden
         let previousObserved = focusTracker.lastObserved
         let ref = FocusTracker.WindowRef(window: focused, processID: known.processID)
@@ -237,11 +265,23 @@ extension TilingRun {
             isHidden: wasHidden,
             currentFocus: currentFocus,
             trigger: trigger,
-            canRestore: !WindowServer.isDragging
+            canRestore: !WindowServer.isDragging,
+            now: now
         ) {
         case .ignore:
+            // If an explicit click on a visible window arrived while a SweetMX raise was still
+            // awaiting arrival, schedule one passive re-check right after the arrival deadline so
+            // model focus heals even before the next command if the user's click won OS focus.
+            if !wasHidden,
+               trigger.matches(ref.processID),
+               focused != currentFocus,
+               let deadline = focusTracker.arrivalDeadline(now: now)
+            {
+                schedulePostGraceFocusCheck(at: deadline)
+            }
             return
         case .follow:
+            postGraceFocusDeadline = nil
             step([.event(.focused(focused))], raise: false)
             if wasHidden {
                 // Only a cross-workspace reveal supersedes another app's pending activation;
@@ -252,6 +292,7 @@ extension TilingRun {
                 raiseAndTrack(focused, outgoing: currentFocus ?? previousObserved?.window, awaitingArrival: false)
             }
         case let .restore(target):
+            postGraceFocusDeadline = nil
             guard let targetRef = windowRef(for: target),
                   attempt(on: target, { window throws(AccessibilityFailure) in try window.raise() }) != nil
             else { return }
@@ -268,6 +309,30 @@ extension TilingRun {
             else { return nil }
             return id
         })
+    }
+
+    /// Reads the live focused/main window via Accessibility, falling back to non-blocking
+    /// WindowServer z-order only when `processID` is in stall backoff so stalled apps neither block
+    /// commands nor slip behind floating modals.
+    private func resolveCommandFocusedWindow(
+        for processID: pid_t,
+        application: AccessibleApplication
+    ) -> WindowID? {
+        if let answered = attempt(processID, { () throws(AccessibilityFailure) -> WindowID? in
+            try application.focusedWindow()
+        }) {
+            return answered
+        }
+        return isAnswering(processID) ? nil : WindowServer.frontmostWindow(of: processID)
+    }
+
+    /// True when `id` is tiled and currently inside an active display's visible (non-zoomed-out)
+    /// view on `state.currentCoord`, avoiding full-grid scans.
+    private func isVisibleOnCurrentWorkspace(_ id: WindowID, known: Tracked) -> Bool {
+        guard case .tiled = known.placement else { return false }
+        return state.orderedDisplays.contains { display in
+            state.workspace(at: state.currentCoord, on: display.id).visibleWindows.contains(id)
+        }
     }
 
     /// Records an unresolved explicit activation and schedules the next short backoff probe while
@@ -310,5 +375,22 @@ extension TilingRun {
         else { return }
         pendingActivationTimerArmed = false
         probePendingActivation(for: processID, now: .now())
+    }
+
+    /// Coalesces one passive post-grace focus check just past `arrivalDeadline` so an explicit
+    /// click on a visible sibling that was suppressed during a SweetMX raise heals model focus
+    /// automatically once the grace window expires.
+    private func schedulePostGraceFocusCheck(at arrivalDeadline: DispatchTime) {
+        let target = arrivalDeadline + Timing.postGraceMargin
+        if let existing = postGraceFocusDeadline, existing >= target {
+            return
+        }
+        postGraceFocusDeadline = target
+        later(target) { run in
+            guard run.postGraceFocusDeadline == target else { return }
+            run.postGraceFocusDeadline = nil
+            guard run.phase.isActive else { return }
+            run.followSystemFocus(trigger: .passive)
+        }
     }
 }

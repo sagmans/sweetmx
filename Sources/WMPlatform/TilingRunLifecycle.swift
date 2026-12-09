@@ -67,6 +67,7 @@ extension TilingRun {
     func clearPendingNotifications() {
         pendingReconcile.removeAll()
         pendingSettle.removeAll()
+        postGraceFocusDeadline = nil
         clearPendingActivation()
     }
 
@@ -319,8 +320,25 @@ extension TilingRun {
 
     func perform(_ command: Command) {
         guard phase.isActive else { return }
+        postGraceFocusDeadline = nil
         clearPendingActivation()
         preservingEmptyStartupSession = false
+        if command.targetsFocusedWindowOrDisplay {
+            syncVisibleFocusBeforeCommand()
+        }
         step([.command(command)], raise: true)
+    }
+}
+
+private extension Command {
+    /// True when the command acts on the focused window or focused display rather than switching
+    /// all connected displays to another workspace coordinate.
+    var targetsFocusedWindowOrDisplay: Bool {
+        switch self {
+        case .gotoWorkspace, .gridMove:
+            false
+        case .focus, .focusDisplay, .move, .moveToDisplay, .split, .resize, .zoomIn, .zoomOut, .sendToWorkspace:
+            true
+        }
     }
 }

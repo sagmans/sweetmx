@@ -57,6 +57,13 @@ struct AccessibleApplication {
         try Accessibility.value(element, kAXHiddenAttribute) ?? false
     }
 
+    /// Brings the application to the front via Accessibility when cooperative AppKit activation
+    /// declines to switch focus from an accessory background process.
+    func activate() throws(AccessibilityFailure) {
+        let error = AXUIElementSetAttributeValue(element, kAXFrontmostAttribute as CFString, kCFBooleanTrue)
+        guard error == .success else { throw AccessibilityFailure(error) }
+    }
+
     /// Every window of the app on the current desktop, front to back. A window that has no window
     /// server number is left out: nothing can name it.
     func windows() throws(AccessibilityFailure) -> [AccessibleWindow] {

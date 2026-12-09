@@ -119,6 +119,13 @@ final class ApplicationObserver {
 
 /// Questions for the window server, which answers at once and needs no permission.
 enum WindowServer {
+    /// Normal windows (0) through floating/modal panels (3–8), excluding desktop layers (< 0) and
+    /// menu bar / status / tooltip overlays (>= 25), so a floating dialog above a tiled window is
+    /// returned first and fails the managed-window check instead of being bypassed.
+    private static let frontmostWindowLayers = 0 ... 20
+    /// Minimum width and height in points to ignore 1×1 toolkit tracking/sentinel windows.
+    private static let minimumFrontmostExtent = 50.0
+
     /// Owning process ID of `window` according to the window server, or nil when closed.
     ///
     /// Uses `CGWindowListCreateDescriptionFromArray` instead of `.optionIncludingWindow` because
@@ -135,6 +142,35 @@ enum WindowServer {
         else { return nil }
         let pid = pid_t(owner.int32Value)
         return pid > 0 ? pid : nil
+    }
+
+    /// Frontmost on-screen window ID owned by `processID` in WindowServer z-order, or nil when none.
+    ///
+    /// Used only as a non-blocking fallback during pre-command focus sync while an app sits in
+    /// Accessibility stall backoff: returning the top normal-or-panel window preserves floating
+    /// modal isolation without issuing IPC to the stalled process.
+    static func frontmostWindow(of processID: pid_t) -> WindowID? {
+        guard let list = CGWindowListCopyWindowInfo(
+            [.optionOnScreenOnly, .excludeDesktopElements],
+            kCGNullWindowID
+        ) as? [[String: Any]] else { return nil }
+        for entry in list {
+            guard let owner = entry[kCGWindowOwnerPID as String] as? NSNumber,
+                  pid_t(owner.int32Value) == processID,
+                  let layer = entry[kCGWindowLayer as String] as? Int,
+                  frontmostWindowLayers.contains(layer),
+                  let alpha = entry[kCGWindowAlpha as String] as? Double,
+                  alpha > 0,
+                  let boundsDict = entry[kCGWindowBounds as String] as? NSDictionary,
+                  let bounds = CGRect(dictionaryRepresentation: boundsDict),
+                  bounds.width >= minimumFrontmostExtent,
+                  bounds.height >= minimumFrontmostExtent,
+                  let rawID = entry[kCGWindowNumber as String] as? NSNumber,
+                  rawID.uint32Value != 0
+            else { continue }
+            return WindowID(rawID.uint32Value)
+        }
+        return nil
     }
 
     /// True while the main mouse button is down: the user may be moving a window, and a frame set

@@ -42,6 +42,9 @@ final class TilingRun: @unchecked Sendable {
         /// Upper bound on preserving an unresolved explicit activation across stall-backoff
         /// retries so a long-hung process can never hijack focus later.
         static let activationRetryCeilingSeconds = 2.0
+        /// Small margin past `FocusTracker.gracePeriod` so post-grace healing always runs after
+        /// the arrival deadline has strictly elapsed.
+        static let postGraceMargin: DispatchTimeInterval = .milliseconds(5)
     }
 
     /// Explicit run lifecycle state so sleep and wake-settling coalesce display updates cleanly
@@ -153,6 +156,9 @@ final class TilingRun: @unchecked Sendable {
     var pendingActivationDeadline = DispatchTime(uptimeNanoseconds: 0)
     var pendingActivationAttempt = 0
     var pendingActivationTimerArmed = false
+    /// Coalesced deadline for one post-grace passive focus check after an explicit visible click
+    /// was suppressed during an in-flight SweetMX raise transition.
+    var postGraceFocusDeadline: DispatchTime?
     var focusTracker = FocusTracker()
     var lastPublishedSummary: WorkspaceSummary?
     var phase: Phase = .active
@@ -442,7 +448,13 @@ final class TilingRun: @unchecked Sendable {
         guard let processID = tracked[id]?.processID,
               attempt(on: id, { window throws(AccessibilityFailure) in try window.raise() }) != nil
         else { return false }
-        NSRunningApplication(processIdentifier: processID)?.activate()
+        if NSRunningApplication(processIdentifier: processID)?.activate() != true,
+           let application = applications[processID]?.application
+        {
+            _ = attempt(processID) { () throws(AccessibilityFailure) in
+                try application.activate()
+            }
+        }
         return true
     }
 
