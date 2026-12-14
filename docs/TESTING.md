@@ -481,6 +481,7 @@ No check moves a window that it did not open.
 | `app_search_workspace`           | Picking a running TextEdit on workspace 1 via App Search while on workspace A switches SweetMX directly to workspace 1.                                  |
 | `clipboard_paste_zoomed`         | Pasting from Clipboard History while zoomed lands in the zoomed window without disturbing `viewRoot` or revealing hidden siblings.                       |
 | `quit_zoomed_restore`            | Quitting SweetMX while zoomed on workspace B restores every window across all workspaces to its original frame.                                          |
+| `close_hidden_sibling`           | Closing or minimizing a visible window never jumps to a hidden sibling, recovers OS focus onto a visible sibling, and keeps post-grace switches.         |
 | `sigkill_multi_workspace_rescue` | `SIGKILL` while zoomed across 3 workspaces writes `0600`/`0700` `wm-rescue.json`; restarting with tiling off restores every window and deletes the file. |
 | `native_fullscreen_roundtrip`    | Toggling native macOS full screen removes the middle window so siblings fill the screen; exiting returns it to its exact middle slot.                    |
 | `app_rule_placement`             | `[[rules]]` places TextEdit onto workspace `W` at start, then live reload to `float = true` releases it cleanly from the tree.                           |

@@ -1,3 +1,4 @@
+import AppKit
 import ApplicationServices
 import Foundation
 
@@ -8,10 +9,12 @@ import Foundation
 // Usage: probe locked                 exit 0 when the screen is unlocked
 //        probe frames <pid>...        the on-screen windows of the processes, as JSON
 //        probe close <pid> <window>   press the close button of one window
+//        probe minimize <pid> <window> press the minimize button of one window
 //        probe move <pid> <window> <x> <y>  move one window via Accessibility (simulates drag)
 //        probe key <keycode> <mods>   post synthetic key press and print CLOCK_UPTIME_RAW ns
 //        probe type <text>            post synthetic unbound ASCII text keystrokes
 //        probe activate <pid>         bring the process to the front via Accessibility
+//        probe focused                print "<pid> <window>" for the system-wide focused window
 //        probe ax-text <pid> [window] print the first AXTextArea value of the process or window
 //        probe has-panel <pid>        exit 0 when the process shows a panel >= 200x100 pt
 
@@ -67,17 +70,25 @@ private func frames(of processes: Set<Int>) -> [[String: Any]] {
     return rows.sorted { ($0["id"] as? Int ?? 0) < ($1["id"] as? Int ?? 0) }
 }
 
-private func close(window: CGWindowID, of process: pid_t) {
+private func copyElement(_ element: AXUIElement, attribute: String) -> AXUIElement? {
+    var value: CFTypeRef?
+    guard AXUIElementCopyAttributeValue(element, attribute as CFString, &value) == .success,
+          let value,
+          CFGetTypeID(value) == AXUIElementGetTypeID()
+    else { return nil }
+    // The type check above is what makes this cast safe.
+    return unsafeDowncast(value, to: AXUIElement.self)
+}
+
+private func pressWindowButton(_ attribute: String, label: String, window: CGWindowID, of process: pid_t) {
     guard let element = windowElement(id: window, of: process) else {
         fail("cannot find accessible window \(window) of process \(process); is the screen locked, or the terminal not allowed?")
     }
-    var button: CFTypeRef?
-    guard AXUIElementCopyAttributeValue(element, kAXCloseButtonAttribute as CFString, &button) == .success, let button,
-          CFGetTypeID(button) == AXUIElementGetTypeID()
-    else { fail("window \(window) has no close button") }
-    // The type check above is what makes this cast safe.
-    let error = AXUIElementPerformAction(unsafeDowncast(button, to: AXUIElement.self), kAXPressAction as CFString)
-    guard error == .success else { fail("the close button of window \(window) refused: \(error.rawValue)") }
+    guard let button = copyElement(element, attribute: attribute) else {
+        fail("window \(window) has no \(label) button")
+    }
+    let error = AXUIElementPerformAction(button, kAXPressAction as CFString)
+    guard error == .success else { fail("the \(label) button of window \(window) refused: \(error.rawValue)") }
 }
 
 private func move(window: CGWindowID, of process: pid_t, toX x: Double, y: Double) {
@@ -157,6 +168,27 @@ private func activate(process: pid_t) {
     guard error == .success else { fail("cannot activate process \(process): \(error.rawValue)") }
 }
 
+/// Reports the system-wide frontmost process ID and its focused (or main) window ID so live checks
+/// can verify macOS keyboard focus moved onto a visible replacement rather than a hidden sibling.
+private func focusedSummary() -> String {
+    // System-wide `kAXFocusedApplicationAttribute` returns `kAXErrorCannotComplete` (-25204) until
+    // the process initializes a WindowServer connection via `NSApplication.shared`.
+    MainActor.assumeIsolated { _ = NSApplication.shared }
+    let system = AXUIElementCreateSystemWide()
+    guard let app = copyElement(system, attribute: kAXFocusedApplicationAttribute) else { return "0 0" }
+    var pid: pid_t = 0
+    guard AXUIElementGetPid(app, &pid) == .success, pid > 0 else { return "0 0" }
+    for attribute in [kAXFocusedWindowAttribute, kAXMainWindowAttribute] {
+        if let window = copyElement(app, attribute: attribute) {
+            var number: CGWindowID = 0
+            if copyWindowNumber(window, &number) == .success, number != 0 {
+                return "\(pid) \(number)"
+            }
+        }
+    }
+    return "\(pid) 0"
+}
+
 private func windowElement(id target: CGWindowID, of process: pid_t) -> AXUIElement? {
     var value: CFTypeRef?
     let application = AXUIElementCreateApplication(process)
@@ -219,7 +251,10 @@ case "frames" where arguments.count > 1:
     FileHandle.standardOutput.write(data + Data("\n".utf8))
 case "close" where arguments.count == 3:
     guard let process = pid_t(arguments[1]), let window = CGWindowID(arguments[2]) else { fail("a process ID and a window are numbers", Exit.usage) }
-    close(window: window, of: process)
+    pressWindowButton(kAXCloseButtonAttribute, label: "close", window: window, of: process)
+case "minimize" where arguments.count == 3:
+    guard let process = pid_t(arguments[1]), let window = CGWindowID(arguments[2]) else { fail("a process ID and a window are numbers", Exit.usage) }
+    pressWindowButton(kAXMinimizeButtonAttribute, label: "minimize", window: window, of: process)
 case "move" where arguments.count == 5:
     guard let process = pid_t(arguments[1]),
           let window = CGWindowID(arguments[2]),
@@ -238,6 +273,8 @@ case "type" where arguments.count == 2:
 case "activate" where arguments.count == 2:
     guard let process = pid_t(arguments[1]) else { fail("a process ID is a number", Exit.usage) }
     activate(process: process)
+case "focused" where arguments.count == 1:
+    FileHandle.standardOutput.write(Data("\(focusedSummary())\n".utf8))
 case "ax-text" where arguments.count == 2 || arguments.count == 3:
     guard let process = pid_t(arguments[1]) else { fail("a process ID is a number", Exit.usage) }
     let root: AXUIElement
@@ -254,5 +291,5 @@ case "has-panel" where arguments.count == 2:
     guard let process = Int(arguments[1]) else { fail("a process ID is a number", Exit.usage) }
     exit(hasPanel(process: process) ? 0 : Exit.failed)
 default:
-    fail("usage: probe locked | frames <pid>... | close <pid> <window> | move <pid> <window> <x> <y> | key <code> <mods> | type <text> | activate <pid> | ax-text <pid> [window] | has-panel <pid>", Exit.usage)
+    fail("usage: probe locked | frames <pid>... | close <pid> <window> | minimize <pid> <window> | move <pid> <window> <x> <y> | key <code> <mods> | type <text> | activate <pid> | focused | ax-text <pid> [window] | has-panel <pid>", Exit.usage)
 }
