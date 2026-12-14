@@ -8,6 +8,18 @@ Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [1.2.2] - 2026-12-14
+
+### Fixed
+
+- Closing or minimizing a visible tiled window while another window of the
+  same application is hidden on another workspace no longer jumps to that
+  workspace or traps keyboard focus off-screen; focus recovers once to a
+  remaining visible window on the active workspace without disturbing active
+  menus, overlays, popovers, or drags, and empty workspaces stay active
+- Explicit cross-workspace switches and activations remain responsive after
+  a window closes or minimizes
+
 ## [1.2.1] - 2026-12-09
 
 ### Fixed
