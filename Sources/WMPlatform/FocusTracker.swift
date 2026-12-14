@@ -39,6 +39,9 @@ struct FocusTracker {
         /// macOS bounced focus to a same-app sibling right after SweetMX raised `target`; re-raise
         /// `target` once so OS focus matches `WMState` without looping.
         case restore(WindowID)
+        /// A delayed hidden-sibling focus notification landed after a visible window of the same
+        /// process departed; recover OS focus onto a visible active-workspace replacement once.
+        case recoverCloseFallback
     }
 
     /// One SweetMX-initiated raise transition and its two deadlines: `arrivalDeadline` suppresses
@@ -66,6 +69,11 @@ struct FocusTracker {
     private var suppressedWindows: [WindowID: DispatchTime] = [:]
     /// Outgoing processes whose late hidden-window reports are ignored until their deadlines.
     private var suppressedProcesses: [pid_t: DispatchTime] = [:]
+    /// Processes that just lost a visible active-workspace window, paired with whether one-shot
+    /// focus recovery onto an active-workspace replacement is still available. Suppresses AppKit's
+    /// automatic hidden-sibling promotion across split notification batches without blocking
+    /// visible siblings or explicit cross-app activations.
+    private var closeFallbacks: [pid_t: (deadline: DispatchTime, canRecover: Bool)] = [:]
     /// Last managed window observed as focused by macOS; keeps unchanged OS focus behind an empty
     /// workspace from looking like a fresh activation, and identifies the outgoing window when an
     /// external activation leaves an empty workspace.
@@ -102,6 +110,9 @@ struct FocusTracker {
         // (e.g. double-tapping Cmd+`) to a third workspace are not blocked; `outgoing.window`
         // remains suppressed in `suppressedWindows` and `pendingRaise` guards same-app bounces.
         suppressedProcesses.removeValue(forKey: target.processID)
+        // Clear any close-fallback state from prior workspaces so subsequent same-app switches
+        // (e.g. fast `Cmd+\`` cycling) are never blocked by an earlier close.
+        closeFallbacks.removeAll()
         pendingRaise = PendingRaise(
             ref: target,
             arrivalDeadline: awaitingArrival ? deadline : nil,
@@ -109,6 +120,31 @@ struct FocusTracker {
         )
         if !awaitingArrival {
             lastObserved = target
+        }
+    }
+
+    /// Records a SweetMX-initiated focus-recovery raise after a visible window of
+    /// `departedProcessID` closed or minimized.
+    ///
+    /// Resets prior-workspace close-fallback state through `noteRaised`, then either preserves an
+    /// unexpired same-process fallback entry (marked consumed so recovery never loops while delayed
+    /// hidden-sibling echoes stay suppressed) or suppresses `departedProcessID` for `gracePeriod`
+    /// when recovery crossed to another app with no hidden outgoing window reported.
+    mutating func noteCloseRecoveryRaised(
+        target: WindowRef,
+        outgoing: WindowRef?,
+        departedProcessID: pid_t,
+        now: DispatchTime = .now()
+    ) {
+        let sameProcessDeadline = target.processID == departedProcessID ? closeFallbacks[departedProcessID]?.deadline : nil
+        noteRaised(target: target, outgoing: outgoing, now: now)
+        if target.processID == departedProcessID {
+            if let sameProcessDeadline, sameProcessDeadline > now {
+                closeFallbacks[departedProcessID] = (deadline: sameProcessDeadline, canRecover: false)
+            }
+        } else {
+            let deadline = now + Self.gracePeriod
+            suppressedProcesses[departedProcessID] = maxDeadline(suppressedProcesses[departedProcessID], deadline)
         }
     }
 
@@ -124,6 +160,32 @@ struct FocusTracker {
     func arrivalDeadline(now: DispatchTime = .now()) -> DispatchTime? {
         guard let deadline = pendingRaise?.arrivalDeadline, deadline > now else { return nil }
         return deadline
+    }
+
+    /// Arms a bounded close-fallback window and one-shot focus recovery after `processID` loses a
+    /// visible managed window on the active workspace, preventing AppKit from yanking workspaces
+    /// to a corner-hidden sibling across split focus notifications.
+    mutating func noteVisibleWindowDeparted(processID: pid_t, now: DispatchTime = .now()) {
+        prune(now: now)
+        let deadline = maxDeadline(closeFallbacks[processID]?.deadline, now + Self.gracePeriod)
+        closeFallbacks[processID] = (deadline: deadline, canRecover: true)
+    }
+
+    /// Clears close-fallback suppression for `processID` when the user explicitly targets that app
+    /// (for example through App Search).
+    mutating func clearCloseFallback(for processID: pid_t) {
+        closeFallbacks.removeValue(forKey: processID)
+    }
+
+    /// Consumes the one-shot focus-recovery budget for `processID` while its close-fallback window
+    /// is still active and no SweetMX raise is awaiting arrival, so immediate and delayed hidden-
+    /// sibling recovery share the same in-flight guard and never loop.
+    mutating func consumeCloseRecovery(for processID: pid_t, now: DispatchTime = .now()) -> Bool {
+        prune(now: now)
+        guard canRecoverCloseFallback(for: processID), var entry = closeFallbacks[processID] else { return false }
+        entry.canRecover = false
+        closeFallbacks[processID] = entry
+        return true
     }
 
     /// Evaluates whether a pre-command live-focus check should adopt `ref`, which the caller has
@@ -169,14 +231,17 @@ struct FocusTracker {
             suppress(outgoing, until: deadline)
             lastObserved = outgoing
         }
+        closeFallbacks.removeAll()
         pendingRaise = nil
     }
 
     /// Notes that macOS focus moved to an unmanaged process or a floating/untracked element.
     /// Keeps `lastObserved` intact while the current workspace is empty so dismissing a transient
     /// overlay (menu bar, Spotlight, sheet) does not make the hidden background window look new,
-    /// and preserves an in-flight raise's bounce guard until activation completes.
-    mutating func noteUnmanagedFocus(currentFocus: WindowID?) {
+    /// preserves an in-flight raise's bounce guard until activation completes, and clears stale
+    /// close-fallback entries for other processes once live AX focus has settled on `activeProcessID`.
+    mutating func noteUnmanagedFocus(currentFocus: WindowID?, activeProcessID: pid_t) {
+        clearCloseFallback(except: activeProcessID)
         if pendingRaise?.arrivalDeadline == nil {
             pendingRaise = nil
         }
@@ -198,6 +263,7 @@ struct FocusTracker {
     /// Clears references to a process that exited.
     mutating func forget(processID: pid_t) {
         suppressedProcesses.removeValue(forKey: processID)
+        closeFallbacks.removeValue(forKey: processID)
         if pendingRaise?.ref.processID == processID {
             pendingRaise = nil
         }
@@ -207,7 +273,8 @@ struct FocusTracker {
     }
 
     /// Evaluates a live macOS focus report and decides whether to ignore it, follow it in the
-    /// model, or re-raise the intended window once after a cross-display app-activation bounce.
+    /// model, re-raise the intended window once after a cross-display app-activation bounce, or
+    /// recover keyboard focus onto a visible replacement after a delayed close-fallback report.
     mutating func decide(
         _ ref: WindowRef,
         isHidden: Bool,
@@ -224,9 +291,19 @@ struct FocusTracker {
         if let restored = resolveActivationBounce(ref, currentFocus: currentFocus, canRestore: canRestore) {
             return .restore(restored)
         }
-        return adoptFocus(ref, isHidden: isHidden, currentFocus: currentFocus, isExplicit: isExplicit)
-            ? .follow
-            : .ignore
+        if adoptFocus(ref, isHidden: isHidden, currentFocus: currentFocus, isExplicit: isExplicit) {
+            return .follow
+        }
+        // Leave `canRecover` unconsumed here so the caller verifies live overlay/popover guards
+        // before burning the one-shot recovery budget via `consumeCloseRecovery`.
+        if isHidden,
+           isExplicit,
+           canRestore,
+           canRecoverCloseFallback(for: ref.processID)
+        {
+            return .recoverCloseFallback
+        }
+        return .ignore
     }
 
     /// Clears outgoing suppression once macOS arrives on `pendingRaise.ref` and records
@@ -247,6 +324,7 @@ struct FocusTracker {
             }
             suppressedWindows.removeAll()
             suppressedProcesses.removeAll()
+            clearCloseFallback(except: ref.processID)
         }
         lastObserved = ref
         return true
@@ -310,6 +388,7 @@ struct FocusTracker {
             return false
         }
         lastObserved = ref
+        clearCloseFallback(except: ref.processID)
         guard currentFocus != ref.window else { return false }
         pendingRaise = nil
         return true
@@ -318,6 +397,17 @@ struct FocusTracker {
     private mutating func suppress(_ ref: WindowRef, until deadline: DispatchTime) {
         suppressedWindows[ref.window] = maxDeadline(suppressedWindows[ref.window], deadline)
         suppressedProcesses[ref.processID] = maxDeadline(suppressedProcesses[ref.processID], deadline)
+    }
+
+    /// True while `processID` has an unconsumed close-fallback recovery budget and no SweetMX
+    /// raise is awaiting arrival. Caller must have pruned expired entries first.
+    private func canRecoverCloseFallback(for processID: pid_t) -> Bool {
+        pendingRaise?.arrivalDeadline == nil && closeFallbacks[processID]?.canRecover == true
+    }
+
+    private mutating func clearCloseFallback(except processID: pid_t) {
+        guard !closeFallbacks.isEmpty else { return }
+        closeFallbacks = closeFallbacks.filter { $0.key == processID }
     }
 
     private mutating func prune(now: DispatchTime) {
@@ -332,6 +422,7 @@ struct FocusTracker {
         }
         suppressedWindows = suppressedWindows.filter { $0.value > now }
         suppressedProcesses = suppressedProcesses.filter { $0.value > now }
+        closeFallbacks = closeFallbacks.filter { $0.value.deadline > now }
     }
 
     private func isSuppressed(_ ref: WindowRef, isHidden: Bool, currentFocus: WindowID?) -> Bool {
@@ -358,7 +449,7 @@ struct FocusTracker {
             return true
         }
         guard isHidden else { return false }
-        if suppressedProcesses[ref.processID] != nil {
+        if suppressedProcesses[ref.processID] != nil || closeFallbacks[ref.processID] != nil {
             return true
         }
         return false

@@ -13,6 +13,9 @@ extension TilingRun {
         guard phase.isActive else { return false }
         postGraceFocusDeadline = nil
         clearPendingActivation()
+        for processID in processIDs {
+            focusTracker.clearCloseFallback(for: processID)
+        }
         let candidates = managedCandidates(for: processIDs)
         guard let target = state.preferredWindow(among: candidates) else { return false }
         let outgoing = state.currentWorkspace.focusedWindow
@@ -32,7 +35,10 @@ extension TilingRun {
         {
             clearPendingActivation()
         }
-        reconcileWindows([processID])
+        pendingReconcile.removeValue(forKey: processID)
+        if reconcileActivationInventory(for: processID) {
+            return
+        }
         probeActivationFocus(for: processID, canStartNew: true, allowFallback: false)
     }
 
@@ -49,12 +55,14 @@ extension TilingRun {
         guard let processID = AccessibleApplication.focusedProcess(),
               let watched = applications[processID]
         else { return }
-        if pendingReconcile.removeValue(forKey: processID) != nil {
-            reconcileWindows([processID])
+        if pendingReconcile.removeValue(forKey: processID) != nil,
+           handleVisibleDepartures(reconcileWindows([processID]))
+        {
+            return
         }
         guard let focused = resolveCommandFocusedWindow(for: processID, application: watched.application),
               let known = tracked[focused],
-              isVisibleOnCurrentWorkspace(focused, known: known)
+              isVisibleOnCurrentWorkspace(focused)
         else { return }
         let ref = FocusTracker.WindowRef(window: focused, processID: known.processID)
         if focusTracker.syncVisibleFocus(ref, currentFocus: state.currentWorkspace.focusedWindow) {
@@ -75,7 +83,7 @@ extension TilingRun {
         }
         guard let processID = frontmostPID else { return }
         guard let watched = applications[processID] else {
-            focusTracker.noteUnmanagedFocus(currentFocus: currentFocus)
+            focusTracker.noteUnmanagedFocus(currentFocus: currentFocus, activeProcessID: processID)
             return
         }
         let isExplicit = trigger.processID != nil
@@ -93,7 +101,7 @@ extension TilingRun {
         }
         guard let focused = focusedResult else {
             if !preserveOrClearPending(for: processID, isExplicit: isExplicit, stalledOnly: false) {
-                focusTracker.noteUnmanagedFocus(currentFocus: currentFocus)
+                focusTracker.noteUnmanagedFocus(currentFocus: currentFocus, activeProcessID: processID)
             }
             return
         }
@@ -133,7 +141,9 @@ extension TilingRun {
         // reopened retained handles refresh, and newly opened link windows are tracked prior to
         // any fallback candidate selection.
         pendingReconcile.removeValue(forKey: processID)
-        reconcileWindows([processID])
+        if reconcileActivationInventory(for: processID) {
+            return true
+        }
         let allowFallback = pendingActivationAttempt >= Timing.activationRetryLimit
         probeActivationFocus(for: processID, canStartNew: false, allowFallback: allowFallback)
         if pendingActivationPID == processID, !pendingActivationTimerArmed, isAnswering(processID) {
@@ -173,7 +183,7 @@ extension TilingRun {
         }
         guard let watched = applications[processID] else {
             clearPendingActivation(for: processID)
-            focusTracker.noteUnmanagedFocus(currentFocus: currentFocus)
+            focusTracker.noteUnmanagedFocus(currentFocus: currentFocus, activeProcessID: processID)
             return
         }
         guard let focusedResult = attempt(processID, { () throws(AccessibilityFailure) -> WindowID? in
@@ -241,7 +251,7 @@ extension TilingRun {
             }
         }
         clearPendingActivation(for: processID)
-        focusTracker.noteUnmanagedFocus(currentFocus: currentFocus)
+        focusTracker.noteUnmanagedFocus(currentFocus: currentFocus, activeProcessID: processID)
         return nil
     }
 
@@ -253,7 +263,7 @@ extension TilingRun {
     ) {
         clearPendingActivation(for: processID)
         guard let known = tracked[focused], known.placement.isManagedInTree else {
-            focusTracker.noteUnmanagedFocus(currentFocus: currentFocus)
+            focusTracker.noteUnmanagedFocus(currentFocus: currentFocus, activeProcessID: processID)
             return
         }
         let now = DispatchTime.now()
@@ -280,6 +290,11 @@ extension TilingRun {
                 schedulePostGraceFocusCheck(at: deadline)
             }
             return
+        case .recoverCloseFallback:
+            // Route delayed hidden-sibling recovery through the same live-focus, popover, menu,
+            // drag, and pending-activation verifier used for immediate departures so both paths
+            // enforce identical guards before consuming the one-shot recovery budget.
+            _ = recoverFocusAfterVisibleDeparture(for: ref.processID, departedWindows: [])
         case .follow:
             postGraceFocusDeadline = nil
             step([.event(.focused(focused))], raise: false)
@@ -326,10 +341,139 @@ extension TilingRun {
         return isAnswering(processID) ? nil : WindowServer.frontmostWindow(of: processID)
     }
 
+    /// Reconciles `processID` ahead of an explicit activation probe. When a visible active-workspace
+    /// window of `processID` just closed or minimized in the same gesture (for example clicking the
+    /// close button on an unfocused window or closing during an activation retry), routes the
+    /// departure through close-fallback protection instead of letting `probeActivationFocus` follow
+    /// or fall back to a hidden sibling on another workspace.
+    private func reconcileActivationInventory(for processID: pid_t) -> Bool {
+        let departed = reconcileWindows([processID])
+        guard let departedWindows = departed[processID] else { return false }
+        focusTracker.noteVisibleWindowDeparted(processID: processID)
+        if AccessibleApplication.focusedProcess() == processID,
+           recoverFocusAfterVisibleDeparture(for: processID, departedWindows: departedWindows)
+        {
+            return true
+        }
+        clearPendingActivation(for: processID)
+        followSystemFocus(trigger: .explicit(processID))
+        return true
+    }
+
+    /// Arms close-fallback protection for visible active-workspace windows that just closed or
+    /// minimized, and actively recovers keyboard focus once when the frontmost process was the one
+    /// that lost a visible window. Returns `true` when focus was recovered onto a visible
+    /// replacement so callers skip redundant system-focus following.
+    func handleVisibleDepartures(_ departedVisible: [pid_t: Set<WindowID>]) -> Bool {
+        guard !departedVisible.isEmpty else { return false }
+        guard let frontmostPID = AccessibleApplication.focusedProcess() else {
+            for processID in departedVisible.keys {
+                focusTracker.noteVisibleWindowDeparted(processID: processID)
+            }
+            return false
+        }
+        guard let departedWindows = departedVisible[frontmostPID] else { return false }
+        focusTracker.noteVisibleWindowDeparted(processID: frontmostPID)
+        return recoverFocusAfterVisibleDeparture(for: frontmostPID, departedWindows: departedWindows)
+    }
+
+    /// Actively recovers macOS keyboard focus onto an active-workspace replacement window when a
+    /// frontmost process loses a visible managed window (closed or minimized) and AppKit falls
+    /// back onto a corner-hidden sibling, a just-departed window ID, or empty window focus. Bails
+    /// during drags, in-flight raises or cross-app switches, empty workspaces, external/menu
+    /// keyboard focus (Quick Scratchpad, Launcher, Spotlight, menus), live non-window popovers,
+    /// visible active-workspace windows, and live floating modals/sheets.
+    private func recoverFocusAfterVisibleDeparture(
+        for frontmostPID: pid_t,
+        departedWindows: Set<WindowID>
+    ) -> Bool {
+        let now = DispatchTime.now()
+        guard phase.isActive,
+              !WindowServer.isDragging,
+              focusTracker.arrivalDeadline(now: now) == nil,
+              !hasPendingActivationForOtherProcess(than: frontmostPID, now: now),
+              let replacement = visibleReplacementOnCurrentWorkspace(),
+              let watched = applications[frontmostPID],
+              !AccessibleApplication.hasExternalOrMenuFocus(outside: frontmostPID),
+              let focusState = attempt(frontmostPID, { () throws(AccessibilityFailure) in
+                  try watched.application.focusedWindowState()
+              })
+        else { return false }
+        let hiddenFallback: WindowID?
+        switch focusState {
+        case .unmanagedElement:
+            return false
+        case .none:
+            hiddenFallback = nil
+        case let .window(focused):
+            if tracked[focused]?.placement == .hidden {
+                hiddenFallback = focused
+            } else if departedWindows.contains(focused) {
+                hiddenFallback = nil
+            } else {
+                return false
+            }
+        }
+        guard focusTracker.consumeCloseRecovery(for: frontmostPID),
+              focus(replacement),
+              let targetRef = windowRef(for: replacement)
+        else { return false }
+        focusTracker.noteCloseRecoveryRaised(
+            target: targetRef,
+            outgoing: windowRef(for: hiddenFallback),
+            departedProcessID: frontmostPID
+        )
+        if replacement != state.currentWorkspace.focusedWindow {
+            step([.event(.focused(replacement))], raise: false)
+        }
+        postGraceFocusDeadline = nil
+        clearPendingActivation(for: frontmostPID)
+        return true
+    }
+
+    /// True when an explicit activation for another app is actively settling, so close-fallback
+    /// recovery does not preempt a user-initiated cross-app switch (`Cmd+Tab`, Dock, link).
+    private func hasPendingActivationForOtherProcess(than processID: pid_t, now: DispatchTime) -> Bool {
+        guard let pendingPID = pendingActivationPID, pendingPID != processID else { return false }
+        return pendingActivationDeadline > now
+    }
+
+    /// Picks a live, answering visible window on `state.currentCoord` to receive keyboard focus
+    /// after a visible departure, preferring `state.currentWorkspace` (focused window first, then
+    /// another answering sibling on the focused display) before other displays on `currentCoord`.
+    private func visibleReplacementOnCurrentWorkspace() -> WindowID? {
+        if let local = visibleReplacement(in: state.currentWorkspace) {
+            return local
+        }
+        for display in state.orderedDisplays where display.id != state.focusedDisplay {
+            if let replacement = visibleReplacement(in: state.workspace(at: state.currentCoord, on: display.id)) {
+                return replacement
+            }
+        }
+        return nil
+    }
+
+    private func visibleReplacement(in workspace: Workspace) -> WindowID? {
+        if let focused = workspace.focusedWindow, isEligibleReplacement(focused) {
+            return focused
+        }
+        return workspace.visibleWindows.first(where: isEligibleReplacement)
+    }
+
+    /// True when `id` (already drawn from `state.currentCoord`'s visible tree) is tiled and its
+    /// owning process is currently answering, avoiding redundant full-grid rescans and stalls.
+    private func isEligibleReplacement(_ id: WindowID) -> Bool {
+        guard let known = tracked[id],
+              case .tiled = known.placement,
+              isAnswering(known.processID)
+        else { return false }
+        return true
+    }
+
     /// True when `id` is tiled and currently inside an active display's visible (non-zoomed-out)
     /// view on `state.currentCoord`, avoiding full-grid scans.
-    private func isVisibleOnCurrentWorkspace(_ id: WindowID, known: Tracked) -> Bool {
-        guard case .tiled = known.placement else { return false }
+    func isVisibleOnCurrentWorkspace(_ id: WindowID) -> Bool {
+        guard let known = tracked[id], case .tiled = known.placement else { return false }
         return state.orderedDisplays.contains { display in
             state.workspace(at: state.currentCoord, on: display.id).visibleWindows.contains(id)
         }

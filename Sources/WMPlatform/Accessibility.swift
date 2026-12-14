@@ -37,10 +37,28 @@ enum AccessibilityFailure: Error, Equatable {
 
 /// One app as the Accessibility API sees it.
 struct AccessibleApplication {
+    /// Outcome of inspecting an application's focused and main window attributes.
+    enum FocusedWindow: Equatable {
+        /// A live window with a valid WindowServer `WindowID`.
+        case window(WindowID)
+        /// A live non-window Accessibility element (such as a popover or sheet without a
+        /// `CGWindowID`) that owns focus and must not be masked behind a fallback window.
+        case unmanagedElement
+        /// Neither `kAXFocusedWindowAttribute` nor `kAXMainWindowAttribute` reported an element.
+        case none
+    }
+
     /// How long one message may wait for an answer. A window takes well under 10 ms to move on
     /// the reference Mac, the slowest app measured took 35 ms, so a quarter of a second means the
     /// app is not answering, and a stopped app costs the engine no more than this per message.
     static let messageTimeout: Float = 0.25
+    /// Attributes inspected in priority order when resolving an app's active window.
+    private static let focusWindowAttributes = [kAXFocusedWindowAttribute, kAXMainWindowAttribute]
+    /// Accessibility roles indicating an active menu overlay whose keyboard focus must not be
+    /// disturbed by background window-close recovery.
+    private static let menuRoles: Set<String> = [
+        kAXMenuRole, kAXMenuItemRole, kAXMenuBarRole, kAXMenuBarItemRole,
+    ]
 
     let processID: pid_t
     let element: AXUIElement
@@ -75,13 +93,25 @@ struct AccessibleApplication {
     /// macOS has not yet reported a focused window element (or returned a non-window element with
     /// no window server number) immediately after activation.
     func focusedWindow() throws(AccessibilityFailure) -> WindowID? {
-        if let window: AXUIElement = try Accessibility.value(element, kAXFocusedWindowAttribute),
-           let id = AccessibleWindow(element: window)?.id
-        {
-            return id
+        for attribute in Self.focusWindowAttributes {
+            if let candidate = try Accessibility.element(element, attribute),
+               let id = AccessibleWindow(element: candidate)?.id
+            {
+                return id
+            }
         }
-        guard let main: AXUIElement = try Accessibility.value(element, kAXMainWindowAttribute) else { return nil }
-        return AccessibleWindow(element: main)?.id
+        return nil
+    }
+
+    /// Reads the focused (or main) window without masking a live non-window Accessibility element
+    /// (such as a popover or sheet without a `CGWindowID`) behind `kAXMainWindowAttribute`.
+    func focusedWindowState() throws(AccessibilityFailure) -> FocusedWindow {
+        for attribute in Self.focusWindowAttributes {
+            if let candidate = try Accessibility.element(element, attribute) {
+                return AccessibleWindow(element: candidate).map { .window($0.id) } ?? .unmanagedElement
+            }
+        }
+        return .none
     }
 
     /// The app that has the keyboard, asked of the system and not of AppKit, so the answer needs
@@ -89,9 +119,29 @@ struct AccessibleApplication {
     static func focusedProcess() -> pid_t? {
         let system = AXUIElementCreateSystemWide()
         AXUIElementSetMessagingTimeout(system, messageTimeout)
-        guard let application: AXUIElement = try? Accessibility.value(system, kAXFocusedApplicationAttribute) else { return nil }
+        guard let application = try? Accessibility.element(system, kAXFocusedApplicationAttribute) else { return nil }
         var processID: pid_t = 0
         return AXUIElementGetPid(application, &processID) == .success ? processID : nil
+    }
+
+    /// True when macOS reports a live keyboard-focused UI element belonging to another process
+    /// (such as Quick Scratchpad, Launcher, or Spotlight) or an open menu overlay, so background
+    /// close recovery never steals active keyboard input.
+    static func hasExternalOrMenuFocus(outside processID: pid_t) -> Bool {
+        let system = AXUIElementCreateSystemWide()
+        AXUIElementSetMessagingTimeout(system, messageTimeout)
+        guard let focusedElement = try? Accessibility.element(system, kAXFocusedUIElementAttribute) else {
+            return false
+        }
+        var ownerPID: pid_t = 0
+        if AXUIElementGetPid(focusedElement, &ownerPID) == .success, ownerPID > 0, ownerPID != processID {
+            return true
+        }
+        AXUIElementSetMessagingTimeout(focusedElement, messageTimeout)
+        guard let role: String = try? Accessibility.value(focusedElement, kAXRoleAttribute) else {
+            return false
+        }
+        return Self.menuRoles.contains(role)
     }
 }
 
@@ -101,7 +151,10 @@ enum WindowClassification: Equatable, Sendable {
     case tileable
     /// A standard window currently held by macOS in a native full-screen Space.
     case fullScreen
-    /// A dialog, sheet, panel, minimized, modal, or fixed-size window left unmanaged.
+    /// A window minimized to the Dock (`AXMinimized == true`), which departs the screen like a
+    /// closed window and can cause AppKit to auto-promote a hidden sibling.
+    case minimized
+    /// A dialog, sheet, panel, modal, or fixed-size window that remains unmanaged on screen.
     case floating
 }
 
@@ -163,15 +216,19 @@ struct AccessibleWindow {
     /// queried twice across `Listing` or `settle`.
     func classify() throws(AccessibilityFailure) -> WindowClassification {
         let role: String? = try Accessibility.value(element, kAXRoleAttribute)
+        guard role == kAXWindowRole else { return .floating }
+        // Check `AXMinimized` before `AXSubrole`: AppKit changes a minimized standard window's
+        // subrole to `AXDialog`, so checking subrole first would misclassify it as floating.
+        if try Accessibility.value(element, kAXMinimizedAttribute) ?? false {
+            return .minimized
+        }
         let subrole: String? = try Accessibility.value(element, kAXSubroleAttribute)
-        guard role == kAXWindowRole, subrole == kAXStandardWindowSubrole else { return .floating }
+        guard subrole == kAXStandardWindowSubrole else { return .floating }
         if try Accessibility.value(element, Accessibility.fullScreenAttribute) ?? false {
             return .fullScreen
         }
-        for state in [kAXMinimizedAttribute, kAXModalAttribute] {
-            if try Accessibility.value(element, state) ?? false {
-                return .floating
-            }
+        if try Accessibility.value(element, kAXModalAttribute) ?? false {
+            return .floating
         }
         var resizable: DarwinBoolean = false
         let error = AXUIElementIsAttributeSettable(element, kAXSizeAttribute as CFString, &resizable)
@@ -298,6 +355,15 @@ enum Accessibility {
         case .noValue, .attributeUnsupported: return nil
         default: throw AccessibilityFailure(error)
         }
+    }
+
+    /// Reads a CoreFoundation `AXUIElement` attribute with an explicit `CFGetTypeID` guard so
+    /// unexpected attribute types return nil instead of trapping on `unsafeDowncast`.
+    static func element(_ parent: AXUIElement, _ attribute: String) throws(AccessibilityFailure) -> AXUIElement? {
+        guard let wrapped: AnyObject = try value(parent, attribute),
+              CFGetTypeID(wrapped) == AXUIElementGetTypeID()
+        else { return nil }
+        return unsafeDowncast(wrapped, to: AXUIElement.self)
     }
 
     /// Reads a point or a size, which the API wraps in a value of its own.

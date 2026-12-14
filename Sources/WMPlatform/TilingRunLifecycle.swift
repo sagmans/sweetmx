@@ -13,9 +13,16 @@ extension TilingRun {
     func applicationChanged(_ application: WindowEngine.Application, activated: Bool = false) {
         guard !phase.isStopped else { return }
         guard manages(application) else {
-            // An unmanaged app taking focus supersedes any in-flight managed activation retry.
+            // An unmanaged app taking focus supersedes any in-flight managed activation retry,
+            // and once live AX focus has actually landed on it, clears stale close-fallback state.
             if activated {
                 clearPendingActivation()
+                if phase.isActive, AccessibleApplication.focusedProcess() == application.processID {
+                    focusTracker.noteUnmanagedFocus(
+                        currentFocus: state.currentWorkspace.focusedWindow,
+                        activeProcessID: application.processID
+                    )
+                }
             }
             return
         }

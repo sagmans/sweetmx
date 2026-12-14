@@ -13,6 +13,9 @@ extension TilingRun {
         let tileable: [AccessibleWindow]
         /// Listed windows currently in macOS native full screen (`AXFullScreen == true`).
         let fullScreenWindows: [AccessibleWindow]
+        /// Listed windows minimized to the Dock (`AXMinimized == true`), tracked separately from
+        /// on-screen floating windows so only true screen departures trigger close-fallback recovery.
+        let minimizedWindows: Set<WindowID>
 
         init(of application: AccessibleApplication) throws(AccessibilityFailure) {
             let listed = try application.windows()
@@ -24,11 +27,14 @@ extension TilingRun {
                 present = hiddenPresent
                 tileable = []
                 fullScreenWindows = []
+                // App-wide hide (Cmd+H) floats every window without recording single-window departures.
+                minimizedWindows = []
                 return
             }
             var present: [WindowID: AccessibleWindow] = Dictionary(minimumCapacity: listed.count)
             var tileable: [AccessibleWindow] = []
             var fullScreenWindows: [AccessibleWindow] = []
+            var minimizedWindows: Set<WindowID> = []
             for window in listed {
                 let classification: WindowClassification
                 do {
@@ -49,6 +55,8 @@ extension TilingRun {
                     tileable.append(window)
                 case .fullScreen:
                     fullScreenWindows.append(window)
+                case .minimized:
+                    minimizedWindows.insert(window.id)
                 case .floating:
                     break
                 }
@@ -56,6 +64,7 @@ extension TilingRun {
             self.present = present
             self.tileable = tileable
             self.fullScreenWindows = fullScreenWindows
+            self.minimizedWindows = minimizedWindows
         }
     }
 
@@ -224,6 +233,9 @@ extension TilingRun {
         var inputs: [Input] = []
         var unfloated: [(id: WindowID, processID: pid_t, display: DisplayID?)] = []
         var found: [(window: AccessibleWindow, processID: pid_t, frame: Rect)] = []
+        /// Visible active-workspace windows closed or minimized during this pass, grouped by
+        /// owning process so close-fallback arming and focus recovery stay scoped per PID.
+        var departedVisible: [pid_t: Set<WindowID>] = [:]
     }
 
     /// Compares what the run holds with the windows the apps have now, and tells the model the
@@ -233,14 +245,18 @@ extension TilingRun {
         _ processes: [pid_t],
         trigger: FocusTracker.Trigger = .passive
     ) {
-        reconcileWindows(processes)
+        if handleVisibleDepartures(reconcileWindows(processes)) {
+            return
+        }
         followSystemFocus(trigger: trigger)
     }
 
     /// Reconciles the window inventory of `processes` and steps layout changes without running
     /// system-focus resolution, so activation retries can update tracked windows before probing.
-    func reconcileWindows(_ processes: [pid_t]) {
-        guard phase.isActive else { return }
+    /// Returns visible active-workspace windows that closed or minimized during this pass, grouped
+    /// by owning process, so every caller handles close-fallback protection explicitly.
+    func reconcileWindows(_ processes: [pid_t]) -> [pid_t: Set<WindowID>] {
+        guard phase.isActive else { return [:] }
         var batch = ReconcileBatch()
         for processID in processes {
             reconcileProcess(processID, into: &batch)
@@ -277,12 +293,13 @@ extension TilingRun {
             }
         }
         step(batch.inputs, raise: false)
+        return batch.departedVisible
     }
 
     private func reconcileProcess(_ processID: pid_t, into batch: inout ReconcileBatch) {
         guard let watched = applications[processID] else { return }
         if appRule(for: processID) == .float {
-            reconcileForcedFloat(processID, inputs: &batch.inputs)
+            reconcileForcedFloat(processID, into: &batch)
             return
         }
         guard let listing = attempt(processID, { () throws(AccessibilityFailure) in
@@ -291,38 +308,62 @@ extension TilingRun {
 
         let tileable = Set(listing.tileable.map(\.id))
         for id in windows(of: processID) where !tileable.contains(id) {
-            batch.inputs += reconcileUntiledWindow(id, listing: listing)
+            reconcileUntiledWindow(id, processID: processID, listing: listing, into: &batch)
         }
         for window in listing.tileable {
             reconcileTileableWindow(window, processID: processID, into: &batch)
         }
     }
 
-    private func reconcileForcedFloat(_ processID: pid_t, inputs: inout [Input]) {
+    private func reconcileForcedFloat(_ processID: pid_t, into batch: inout ReconcileBatch) {
         for id in windows(of: processID) {
             if probeAbsent(id) == .gone {
-                if let input = drop(id) {
-                    inputs.append(input)
-                }
+                dropDeparted(id, into: &batch)
             } else if tracked[id]?.placement != .floating {
-                inputs += float(id)
+                batch.inputs += float(id)
             }
         }
     }
 
-    private func reconcileUntiledWindow(_ id: WindowID, listing: Listing) -> [Input] {
+    private func reconcileUntiledWindow(
+        _ id: WindowID,
+        processID: pid_t,
+        listing: Listing,
+        into batch: inout ReconcileBatch
+    ) {
         if let liveWindow = listing.present[id] {
             syncTrackedWindow(liveWindow)
-            let isFullScreen = listing.fullScreenWindows.contains { $0.id == id }
-            return isFullScreen ? enterFullScreen(id) : float(id)
+            if listing.fullScreenWindows.contains(where: { $0.id == id }) {
+                batch.inputs += enterFullScreen(id)
+            } else {
+                let recordDeparture = listing.minimizedWindows.contains(id) && isVisibleOnCurrentWorkspace(id)
+                let floated = float(id)
+                batch.inputs += floated
+                if recordDeparture, !floated.isEmpty {
+                    batch.departedVisible[processID, default: []].insert(id)
+                }
+            }
+            return
         }
         switch probeAbsent(id) {
         case .gone:
-            return drop(id).map { [$0] } ?? []
+            dropDeparted(id, into: &batch)
         case .fullScreen:
-            return enterFullScreen(id)
+            batch.inputs += enterFullScreen(id)
         case .alive, nil:
-            return []
+            break
+        }
+    }
+
+    /// Drops a closed window from `tracked` and records its departure when it was visible on
+    /// `state.currentCoord`, avoiding duplicated visibility and batch bookkeeping across callers.
+    private func dropDeparted(_ id: WindowID, into batch: inout ReconcileBatch) {
+        let processID = tracked[id]?.processID
+        let wasVisible = isVisibleOnCurrentWorkspace(id)
+        guard let input = drop(id) else { return }
+        batch.inputs.append(input)
+        if wasVisible, let processID {
+            batch.departedVisible[processID, default: []].insert(id)
         }
     }
 
