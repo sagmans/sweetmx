@@ -34,15 +34,15 @@ public struct WMConfig: Equatable, Sendable {
     /// Builds the built-in default config validated against `reserved`.
     public static func defaults(reserved: [ReservedShortcut] = ReservedShortcut.defaults) throws(ConfigError) -> WMConfig {
         let bindings = try defaultBindings(workspaces: .defaults, workspacesLine: nil, reserved: reserved)
-        return WMConfig(gaps: .none, workspaces: .defaults, bindings: bindings, rules: .empty)
+        return WMConfig(gaps: .defaults, workspaces: .defaults, bindings: bindings, rules: .empty)
     }
 
     /// Parses and validates TOML config text against `reserved` SweetMX shortcuts.
     ///
-    /// Missing sections fall back to their defaults (`[gaps]` -> none, `[workspaces]` -> built-in
-    /// grid map, `[bindings]` -> built-in bindings, `[[rules]]` -> empty). When `[bindings]` is
-    /// present, it replaces the default binding table completely so users can unbind or rebind any
-    /// default shortcut.
+    /// Missing sections fall back to their defaults (`[gaps]` -> built-in thin framed gaps,
+    /// `[workspaces]` -> built-in grid map, `[bindings]` -> built-in bindings, `[[rules]]` ->
+    /// empty). When `[bindings]` is present, it replaces the default binding table completely so
+    /// users can unbind or rebind any default shortcut.
     public static func parse(_ text: String, reserved: [ReservedShortcut] = ReservedShortcut.defaults) throws(ConfigError) -> WMConfig {
         let document = try TOMLReader.parse(text)
         if let first = document.rootEntries.first {
@@ -53,7 +53,7 @@ public struct WMConfig: Equatable, Sendable {
         }
 
         let sections = try classifySections(document.sections)
-        let gaps = try sections.gaps.map(parseGaps) ?? .none
+        let gaps = try sections.gaps.map(parseGaps) ?? .defaults
         let workspaces = try sections.workspaces.map(parseWorkspaces) ?? .defaults
         let bindings: BindingTable = if let bindingsSection = sections.bindings {
             try parseBindings(bindingsSection, workspaces: workspaces, reserved: reserved)
@@ -119,8 +119,8 @@ public struct WMConfig: Equatable, Sendable {
     }
 
     private static func parseGaps(_ section: TOMLDocument.Section) throws(ConfigError) -> Gaps {
-        var inner: Double?
-        var outer: Double?
+        var inner = Gaps.defaults.inner
+        var outer = Gaps.defaults.outer
         var seenLines: [String: Int] = [:]
 
         for entry in section.entries {
@@ -137,7 +137,7 @@ public struct WMConfig: Equatable, Sendable {
                 throw ConfigError(line: entry.line, message: "unknown setting '\(entry.key)' in [\(SectionName.gaps)]")
             }
         }
-        return Gaps(inner: inner ?? 0, outer: outer ?? 0)
+        return Gaps(inner: inner, outer: outer)
     }
 
     private static func parseGapValue(_ value: TOMLDocument.Value, key: String, line: Int) throws(ConfigError) -> Double {

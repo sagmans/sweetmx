@@ -66,7 +66,7 @@ check_grid_switch() {
 
 # P4 Live 2: zoom in, open 2 windows, zoom out -> real frames match P1 scenario 3.
 check_zoom_create() {
-	local screen_line sim_frames real_sorted expected_sim
+	local gaps_line screen_line sim_frames real_sorted expected_sim
 	start_windows --count 3 || return 1
 	start_app && tile "$window_pid" || return 1
 	ctl 'do' focus left >"$scratch/query.json" || return 1
@@ -93,8 +93,12 @@ check_zoom_create() {
 	jq -e '.workspace.zoomDepth == 0' "$scratch/query.json" >/dev/null || fail 'zoomDepth did not clear after zoom out' || return 1
 
 	# Compare real WindowServer frames against `wm-sim` running P1 scenario 3 on this screen rect.
-	screen_line=$(jq -r '"\(.screen.x) \(.screen.y) \(.screen.width) \(.screen.height)"' "$scratch/query.json")
+	gaps_line=$(jq -er 'select((.gaps | type) == "object" and (.gaps.inner | type) == "number" and (.gaps.outer | type) == "number") | "\(.gaps.inner) \(.gaps.outer)"' "$scratch/query.json") ||
+		fail 'missing gaps in query.json' || return 1
+	screen_line=$(jq -er 'select(.screen != null) | "\(.screen.x) \(.screen.y) \(.screen.width) \(.screen.height)"' "$scratch/query.json") ||
+		fail 'missing screen in query.json' || return 1
 	cat >"$scratch/p4-zoom.scn" <<EOF
+gaps $gaps_line
 screen $screen_line
 create
 create

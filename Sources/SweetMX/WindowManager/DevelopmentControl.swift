@@ -79,6 +79,8 @@
             let fullScreenWindows: [UInt32]
             /// The part of the display that tiled windows fill; absent while tiling is off.
             let screen: ReportFrame?
+            /// Active spacing between split windows and around display edges; absent while tiling is off.
+            let gaps: ReportGaps?
             /// The lines a scenario file expects for the same state.
             let state: [String]
             let windows: [ReportWindow]
@@ -171,6 +173,15 @@
 
             init(_ rect: Rect) {
                 (x, y, width, height) = (rect.x, rect.y, rect.width, rect.height)
+            }
+        }
+
+        /// Active inner and outer window gaps exported over the debug control socket.
+        private struct ReportGaps: Encodable {
+            let inner, outer: Double
+
+            init(_ gaps: Gaps) {
+                (inner, outer) = (gaps.inner, gaps.outer)
             }
         }
 
@@ -371,6 +382,7 @@
                 displays: reportDisplays,
                 fullScreenWindows: (state?.fullScreenWindows ?? []).map(\.rawValue),
                 screen: (state?.screen).map(ReportFrame.init),
+                gaps: (state?.gaps).map(ReportGaps.init),
                 state: state.map(StateText.lines) ?? [],
                 windows: (snapshot?.windows ?? []).map { window in
                     let placement = state?.location(of: window.id)

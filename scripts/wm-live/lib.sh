@@ -13,6 +13,10 @@ WM_LIVE_LIB_LOADED=1
 
 # A real frame may differ from the model's by this many points and still match.
 readonly FRAME_TOLERANCE=2
+# Whole-point edge snapping in Layout.swift rounds each edge by at most half a
+# point, so snapped outer edges stay within 1 pt of screen + outer (matching
+# WMState.snapTolerance).
+readonly SNAP_TOLERANCE=1
 # How long a tool may take to start, and how often a wait looks again.
 readonly START_SECONDS=10
 readonly POLL_SECONDS=0.05
@@ -257,14 +261,38 @@ fills_screen() {
 	fills_display "$display_id"
 }
 
-# fills_display <display_id>: the tiled frames on <display_id> cover its whole tiling area.
+# fills_display <display_id>: the tiled frames on <display_id> cover its whole
+# tiling area once active inner and outer gaps are accounted for.
 fills_display() {
-	jq -e --argjson d "$1" --argjson tolerance "$FRAME_TOLERANCE" '
+	jq -e --argjson d "$1" --argjson tolerance "$FRAME_TOLERANCE" --argjson snap "$SNAP_TOLERANCE" '
 		([.displays[] | select(.id == $d)][0].screen) as $screen
-		| $screen != null
-		and (([.windows[] | select(.frame and .display == $d)
-			| .frame.width * .frame.height] | add // 0) as $tiled
-			| (($tiled - ($screen.width * $screen.height)) | fabs) <= $tolerance * ($screen.width + $screen.height))
+		| .gaps as $gaps
+		| [.windows[] | select(.frame and .display == $d) | .frame] as $frames
+		| if $screen == null
+			or ($gaps | type) != "object"
+			or ($gaps.inner | type) != "number"
+			or ($gaps.outer | type) != "number"
+			or $gaps.inner < 0 or $gaps.outer < 0
+			or ($frames | length) == 0 then
+			false
+		else
+			# Layout insets each leaf by inner/2 from its partition box, so inflating each
+			# frame by inner reconstructs the exact partition of screen inset by (outer - inner/2).
+			($screen.width - 2 * $gaps.outer + $gaps.inner) as $root_w
+			| ($screen.height - 2 * $gaps.outer + $gaps.inner) as $root_h
+			| ([$screen.x, $screen.x + $gaps.outer - $snap] | max) as $min_x
+			| ([$screen.y, $screen.y + $gaps.outer - $snap] | max) as $min_y
+			| ([$screen.x + $screen.width, $screen.x + $screen.width - $gaps.outer + $snap] | min) as $max_x
+			| ([$screen.y + $screen.height, $screen.y + $screen.height - $gaps.outer + $snap] | min) as $max_y
+			| ([$frames[] | (.width + $gaps.inner) * (.height + $gaps.inner)] | add) as $tiled
+			| $root_w > 0 and $root_h > 0
+				and all($frames[];
+					.width > 0 and .height > 0
+					and .x >= $min_x and .y >= $min_y
+					and (.x + .width) <= $max_x
+					and (.y + .height) <= $max_y)
+				and (($tiled - ($root_w * $root_h)) | fabs) <= $tolerance * ($root_w + $root_h)
+		end
 	' "$scratch/query.json" >/dev/null
 }
 

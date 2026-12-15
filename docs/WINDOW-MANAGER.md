@@ -166,12 +166,13 @@ Swift.
 ### `[gaps]`
 
 Optional spacing in points between tiled windows (`inner`) and around the screen
-edge (`outer`). Both default to `0` and accept finite numbers from `0` to `1000`.
+edge (`outer`). Both default to `4` (a thin framed separation) and accept finite
+numbers from `0` to `1000` (set `0` to tile edge to edge).
 
 ```toml
 [gaps]
-inner = 8
-outer = 8
+inner = 4
+outer = 4
 ```
 
 ### `[workspaces]`

@@ -130,12 +130,22 @@ final class WindowManagerController {
 
     /// Number of validated per-app rules currently active from `window-manager.toml`.
     var activeRulesCount: Int {
-        activeConfig?.rules.count ?? 0
+        activeRules.count
     }
 
     /// Active workspace name/coordinate mapping, falling back to built-in defaults before load.
     var activeWorkspaces: WorkspaceMap {
         activeConfig?.workspaces ?? .defaults
+    }
+
+    /// Active window gaps, falling back to built-in defaults when startup config load fails.
+    private var activeGaps: Gaps {
+        activeConfig?.gaps ?? .defaults
+    }
+
+    /// Active per-app placement/floating rules, falling back to empty when startup config load fails.
+    private var activeRules: AppRuleTable {
+        activeConfig?.rules ?? .empty
     }
 
     /// What a check may change about the next start. A value with release defaults, so this
@@ -183,8 +193,8 @@ final class WindowManagerController {
         guard let engine else {
             return .failed("the window manager is off")
         }
-        let previousGaps = activeConfig?.gaps ?? .none
-        let previousRules = activeConfig?.rules ?? .empty
+        let previousGaps = activeGaps
+        let previousRules = activeRules
         let outcome = applyConfigFromDisk(operation: .reload)
         if case let .applied(loaded) = outcome {
             if loaded.gaps != previousGaps {
@@ -312,11 +322,7 @@ final class WindowManagerController {
         }
         engineCount += 1
         let number = engineCount
-        let initialConfig: (gaps: Gaps, rules: AppRuleTable) = if case let .applied(loaded) = applyConfigFromDisk(operation: .start) {
-            (loaded.gaps, loaded.rules)
-        } else {
-            (.none, .empty)
-        }
+        _ = applyConfigFromDisk(operation: .start)
         // Dispatch onto DispatchQueue.main directly so rapid workspace switches always deliver in
         // strict FIFO order without reordering stale indicators.
         let engine = WindowEngine(
@@ -327,7 +333,7 @@ final class WindowManagerController {
                 DispatchQueue.main.async { MainActor.assumeIsolated { self?.workspaceSummaryChanged(summary, number: number) } }
             }
         )
-        let engineConfig = configuration(display: display, gaps: initialConfig.gaps, rules: initialConfig.rules)
+        let engineConfig = configuration(display: display)
         self.engine = engine
         activeEngineConfiguration = engineConfig
         keyRegistry.onAction = { [weak self] chord, action in
@@ -411,11 +417,11 @@ final class WindowManagerController {
         return { forcedLock() || WindowEngine.isScreenLocked }
     }
 
-    private func configuration(display: Display, gaps: Gaps, rules: AppRuleTable) -> WindowEngine.Configuration {
+    private func configuration(display: Display) -> WindowEngine.Configuration {
         WindowEngine.Configuration(
             display: display,
-            gaps: gaps,
-            rules: rules,
+            gaps: activeGaps,
+            rules: activeRules,
             ownProcessID: ProcessInfo.processInfo.processIdentifier,
             scope: overrides.scope,
             rescueFileURL: rescueFileURL(),

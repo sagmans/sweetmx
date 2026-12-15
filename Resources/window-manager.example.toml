@@ -20,9 +20,9 @@
 #   shortcuts; binding any of them here is rejected.
 
 [gaps]
-# Space between neighboring windows and around the display edge, in points.
-inner = 0
-outer = 0
+# Space between neighboring windows and around the display edge, in points (0 disables gaps).
+inner = 4
+outer = 4
 
 [workspaces]
 # Map each workspace name to a unique [x, y] cell on the 2D workspace grid.

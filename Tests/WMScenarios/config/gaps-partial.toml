@@ -1,0 +1,3 @@
+# Partial [gaps] section keeps the built-in default on any omitted side.
+[gaps]
+outer = 0

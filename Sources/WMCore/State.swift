@@ -198,12 +198,20 @@ public struct Size: Equatable, Codable, Sendable {
 
 /// Space left free around and between tiled windows, in points.
 public struct Gaps: Equatable, Sendable {
+    private enum Default {
+        static let inner = 4.0
+        static let outer = 4.0
+    }
+
     /// Between two windows that share an edge.
     public let inner: Double
     /// Between a window and the edge of the screen.
     public let outer: Double
 
     public static let none = Gaps(inner: 0, outer: 0)
+    /// Thin framed default separation between split windows and around display edges so macOS
+    /// window shadows and rounded corners stay visually distinct out of the box.
+    public static let defaults = Gaps(inner: Default.inner, outer: Default.outer)
 
     /// Gaps will come from the config file, which is untrusted input. A value that is negative or
     /// not finite becomes no gap. A gap larger than a window is still a valid number; the layout

@@ -1,4 +1,4 @@
-gaps 0 0
+gaps 4 4
 workspace 1 0,0
 workspace 2 1,0
 bind Ctrl+Opt+R -> reload config

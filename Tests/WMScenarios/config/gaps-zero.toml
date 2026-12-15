@@ -1,0 +1,4 @@
+# Explicit zero gaps disable both inner and outer spacing while keeping defaults.
+[gaps]
+inner = 0
+outer = 0

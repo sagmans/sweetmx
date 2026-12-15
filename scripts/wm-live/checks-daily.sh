@@ -13,6 +13,8 @@ readonly FULLSCREEN_SECONDS=8
 readonly WAKE_SETTLE_WAIT_SECONDS=0.7
 readonly RESCUE_DIR_MODE=700
 readonly RESCUE_FILE_MODE=600
+readonly DEFAULT_GAP=4
+readonly RELOADED_GAP=12
 
 # P6 Live 3: SIGKILL SweetMX while zoomed across 3 workspaces, then restart with
 # tiling OFF -> every hidden window from every workspace returns to its original
@@ -144,6 +146,8 @@ check_display_reconcile_smoke() {
 	start_windows --count 2 || return 1
 	start_app && tile "$window_pid" || return 1
 
+	jq -e --argjson gap "$DEFAULT_GAP" '.gaps.inner == $gap and .gaps.outer == $gap' "$scratch/query.json" >/dev/null ||
+		fail "expected default ${DEFAULT_GAP}/${DEFAULT_GAP} gaps, saw $(jq -c '.gaps' "$scratch/query.json")" || return 1
 	jq -e '(.displays | length) >= 1 and ([.displays[] | select(.focused)] | length) == 1' "$scratch/query.json" >/dev/null ||
 		fail "unexpected displays report: $(jq -c '.displays' "$scratch/query.json")" || return 1
 	jq -e '.workspace.name == "1" and .workspace.x == 0 and .workspace.y == 0 and (([.displays[].windows | length] | add) == 2)' "$scratch/query.json" >/dev/null ||
@@ -158,13 +162,19 @@ check_display_reconcile_smoke() {
 	jq -e '.workspace.name == "1" and (([.displays[].windows | length] | add) == 2)' "$scratch/query.json" >/dev/null ||
 		fail 'connected displays did not restore workspace 1 windows' || return 1
 	mkdir -p "$(dirname "$config_path")"
-	cat >"$config_path" <<'EOF'
+	# Empty [bindings] avoids contending with another running SweetMX's global hotkeys while
+	# verifying live gap reload and display layout reconciliation.
+	cat >"$config_path" <<EOF
 [gaps]
-inner = 12
-outer = 12
+inner = $RELOADED_GAP
+outer = $RELOADED_GAP
+
+[bindings]
 EOF
 	ctl reload >"$scratch/query.json" || fail 'gap reload failed' || return 1
-	wait_for "$REACTION_SECONDS" frames_match "$window_pid" || fail 'display layout did not reconcile after gap reload' || return 1
+	jq -e --argjson gap "$RELOADED_GAP" '.gaps.inner == $gap and .gaps.outer == $gap' "$scratch/query.json" >/dev/null ||
+		fail "expected reloaded ${RELOADED_GAP}/${RELOADED_GAP} gaps, saw $(jq -c '.gaps' "$scratch/query.json")" || return 1
+	wait_for "$REACTION_SECONDS" eval "query && fills_screen && frames_match $window_pid" || fail 'display layout did not reconcile after gap reload' || return 1
 }
 
 # ASG-1515 Live: synced multi-display workspace switch, focus display, move
