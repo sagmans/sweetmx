@@ -30,6 +30,12 @@ NOTARIZE_SCRIPT := scripts/notarize-artifact.sh
 NOTARIZE_ARTIFACT := $(NOTARIZE_ENV) bash $(NOTARIZE_SCRIPT)
 NOTARY_CHECK_SCRIPT := scripts/notary-check.sh
 RELEASE_PREFLIGHT_SCRIPT := scripts/release-preflight.sh
+# Single authority for release tool, certificate, credential, and preflight checks.
+RELEASE_PREFLIGHT = RELEASE_TOOLS="$(RELEASE_TOOLS)" TEAM_ID="$(TEAM_ID)" \
+	DEVELOPER_ID="$(DEVELOPER_ID)" NOTARIZE_PROFILE="$(NOTARIZE_PROFILE)" \
+	NOTARIZE_CREDS_TIMEOUT="$(NOTARIZE_CREDS_TIMEOUT)" \
+	NOTARIZE_CREDS_KILL_AFTER="$(NOTARIZE_CREDS_KILL_AFTER)" \
+	bash "$(RELEASE_PREFLIGHT_SCRIPT)"
 DMG_PACKAGER := scripts/package-dmg.sh
 # Staging area moved to DIST_DIR only once artifacts are sealed and stapled.
 PACKAGE_WORK_DIR := $(BUILD_DIR)/package-work
@@ -114,32 +120,11 @@ check-adhoc:
 	fi
 
 check-cert:
-	@echo "$(BLUE)Checking Developer ID certificate...$(NC)"
-	@if security find-identity -v -p codesigning | grep -q "$(TEAM_ID)"; then \
-		echo "$(GREEN)OK: Developer ID certificate found$(NC)"; \
-		security find-identity -v -p codesigning | grep "$(TEAM_ID)"; \
-	else \
-		echo "$(RED)ERROR: Developer ID certificate not found!$(NC)"; \
-		echo "$(YELLOW)Expected: $(DEVELOPER_ID)$(NC)"; \
-		echo ""; \
-		echo "To fix:"; \
-		echo "  1. Open Keychain Access"; \
-		echo "  2. Import your Developer ID certificate"; \
-		echo "  3. Or download from Apple Developer portal"; \
-		exit 1; \
-	fi
+	@$(RELEASE_PREFLIGHT) cert
 
 # Verifies the stored notarization profile before long build and test steps.
 check-notarize-creds:
-	@echo "$(BLUE)Checking notarization credentials...$(NC)"
-	@if timeout -k "$(NOTARIZE_CREDS_KILL_AFTER)" "$(NOTARIZE_CREDS_TIMEOUT)" \
-		xcrun notarytool history --keychain-profile "$(NOTARIZE_PROFILE)" >/dev/null; then \
-		echo "$(GREEN)OK: profile $(NOTARIZE_PROFILE) is accepted by Apple$(NC)"; \
-	else \
-		echo "$(RED)ERROR: profile $(NOTARIZE_PROFILE) failed the check (limit $(NOTARIZE_CREDS_TIMEOUT)s); the cause is above$(NC)"; \
-		echo "$(YELLOW)See RELEASE.md, section 2 (Notarization Credentials)$(NC)"; \
-		exit 1; \
-	fi
+	@$(RELEASE_PREFLIGHT) notarize-creds
 
 # Signs the executable first, then the outer bundle, with identical hardened flags.
 sign: bundle check-cert
@@ -246,19 +231,10 @@ dist: zip dmg
 
 # Fails before credential checks so a missing `timeout` reports accurately.
 check-release-tools:
-	@echo "$(BLUE)Checking release tools...$(NC)"
-	@for tool in $(RELEASE_TOOLS); do \
-		if command -v "$$tool" >/dev/null 2>&1; then \
-			echo "$(GREEN)OK: $$tool available$(NC)"; \
-		else \
-			echo "$(RED)ERROR: $$tool not found$(NC)"; \
-			echo "$(YELLOW)See RELEASE.md, section Required Tools$(NC)"; \
-			exit 1; \
-		fi; \
-	done
+	@$(RELEASE_PREFLIGHT) tools
 
-preflight: check-release-tools check-cert check-notarize-creds
-	@bash "$(RELEASE_PREFLIGHT_SCRIPT)" --prereqs-checked "$(VERSION)" "$(NOTARIZE_PROFILE)" "$(REMOTE_TAG_TIMEOUT)"
+preflight:
+	@$(RELEASE_PREFLIGHT) all "$(VERSION)" "$(REMOTE_TAG_TIMEOUT)"
 
 tag:
 	@echo "$(BLUE)Creating git tag v$(VERSION)...$(NC)"
