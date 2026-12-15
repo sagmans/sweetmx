@@ -227,9 +227,6 @@ public extension WMState {
 }
 
 extension WMState {
-    /// How far the weights of a split may be from their scale, as a part of it. Each edit leaves a
-    /// rounding error of a few bits; this is far above that and far below any real drift.
-    static let weightTolerance = 1e-9
     /// What rounding both edges of a frame to whole points can take from its size.
     static let snapTolerance = 1.0
 
@@ -289,10 +286,10 @@ private extension Node {
                 broken.append("split \(node.id.rawValue) has no child")
             }
             let count = Double(split.children.count)
-            let floor = Split.minimumShare * (1 - WMState.weightTolerance)
+            let floor = Split.minimumShare * (1 - Split.weightTolerance)
             if !split.children.allSatisfy({ $0.weight.isFinite && $0.weight >= floor }) {
                 broken.append("split \(node.id.rawValue) has bad weights")
-            } else if abs(split.totalWeight - count) > count * WMState.weightTolerance {
+            } else if abs(split.totalWeight - count) > count * Split.weightTolerance {
                 broken.append("split \(node.id.rawValue) has weights that left their scale")
             }
         }

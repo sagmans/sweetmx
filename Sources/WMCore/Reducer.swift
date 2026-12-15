@@ -230,21 +230,6 @@ extension WMState {
         }
     }
 
-    /// When `focusedDisplay` has no windows on `currentCoord`, focuses an occupied connected
-    /// display (preferring `primaryDisplay`, then spatial order) so keyboard focus lands on a
-    /// real window. Keeps `focusedDisplay` unchanged when every display is empty.
-    mutating func focusOccupiedDisplayIfNeeded() {
-        guard currentWorkspace.root == nil else { return }
-        let cell = grid.cell(at: currentCoord)
-        if cell.displays[topology.primary] != nil {
-            topology.focus(topology.primary)
-            return
-        }
-        if let candidate = topology.spatiallyOrdered.first(where: { cell.displays[$0.id] != nil }) {
-            topology.focus(candidate.id)
-        }
-    }
-
     /// The focused window goes to another workspace on the same display while the user stays here.
     /// The window keeps its node and display assignment, takes the focus there, and is hidden until
     /// the user goes to that workspace.

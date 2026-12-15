@@ -6,16 +6,6 @@
 
 import Foundation
 
-/// A bad word. The message says what was wanted, so the error names the fix; the caller adds
-/// where the text came from.
-public struct TextSyntaxError: Error, Equatable, Sendable {
-    public let message: String
-
-    public init(message: String) {
-        self.message = message
-    }
-}
-
 public enum CommandText {
     static let numberFormat = "%.6g"
 

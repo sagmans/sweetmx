@@ -1,8 +1,9 @@
-// Shared ASCII scalar helpers and diagnostic sanitization for `WMCore`.
+// Shared ASCII scalar helpers, locale-independent case folding, text syntax errors, and ASCII
+// session/app identity validation for `WMCore`.
 //
 // Parsing and formatting stay independent of the system locale (including Turkish `I`/`ı`), and
-// untrusted config tokens cannot inject ANSI/C1 control sequences, Unicode line breaks, or
-// oversized text into stderr, logs, or menu tooltips.
+// untrusted config or snapshot tokens cannot inject ANSI/C1 control sequences, Unicode line
+// breaks, or oversized text into stderr, logs, menu tooltips, or persisted match keys.
 
 import Foundation
 
@@ -143,5 +144,70 @@ extension String {
         result.append(upper)
         result.append(contentsOf: unicodeScalars.dropFirst())
         return String(result)
+    }
+}
+
+/// A bad word. The message says what was wanted, so the error names the fix; the caller adds
+/// where the text came from.
+public struct TextSyntaxError: Error, Equatable, Sendable {
+    public let message: String
+
+    public init(message: String) {
+        self.message = message
+    }
+}
+
+/// Validation helpers shared between `WMCore` snapshot decoding and `WMPlatform` POSIX storage.
+public enum SessionValidation {
+    public enum Limit {
+        /// Maximum UTF-8 byte length of XNU `kern.bootsessionuuid`.
+        public static let maxBootSessionIDBytes = 64
+        /// Maximum UTF-8 byte length of a macOS bundle identifier.
+        public static let maxBundleIDBytes = 255
+    }
+
+    /// Validates an XNU boot session UUID (`kern.bootsessionuuid`): non-empty ASCII alphanumerics
+    /// and hyphens only, bounded to `Limit.maxBootSessionIDBytes`.
+    public static func isValidBootSessionID(_ value: String) -> Bool {
+        !value.isEmpty
+            && value.utf8.count <= Limit.maxBootSessionIDBytes
+            && value.unicodeScalars.allSatisfy { scalar in
+                ASCIIScalar.isAlphanumeric(scalar) || scalar == ASCIIScalar.hyphen
+            }
+    }
+
+    /// Validates an observed macOS bundle identifier: non-empty ASCII `[A-Za-z0-9._-]` within
+    /// `Limit.maxBundleIDBytes`, rejecting whitespace, slashes, and control characters so untrusted
+    /// files or apps can never inject arbitrary text into persisted match keys.
+    public static func isValidBundleIdentifier(_ value: String) -> Bool {
+        !value.isEmpty
+            && value.utf8.count <= Limit.maxBundleIDBytes
+            && value.unicodeScalars.allSatisfy { scalar in
+                ASCIIScalar.isIdentifier(scalar) || scalar == ASCIIScalar.period
+            }
+    }
+}
+
+/// Normalized application identity used to recognize sibling windows of the same app without
+/// storing bundle tables or process IDs inside `WMState`.
+///
+/// Valid bundle identifiers (per `SessionValidation.isValidBundleIdentifier`) fold ASCII
+/// case-insensitively to match macOS LaunchServices and `AppRuleTable`, so multi-process instances
+/// of one app share an identity. Absent or malformed bundle identifiers fail closed to `processID`
+/// so unrelated bundleless processes never collide and untrusted strings cannot forge keys.
+public struct AppIdentity: Hashable, Sendable {
+    private enum Key: Hashable, Sendable {
+        case bundle(String)
+        case process(Int32)
+    }
+
+    private let key: Key
+
+    public init(bundleIdentifier: String?, processID: Int32) {
+        if let bundleIdentifier, SessionValidation.isValidBundleIdentifier(bundleIdentifier) {
+            key = .bundle(bundleIdentifier.asciiLowercased)
+        } else {
+            key = .process(processID)
+        }
     }
 }

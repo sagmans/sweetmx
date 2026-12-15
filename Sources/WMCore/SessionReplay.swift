@@ -23,10 +23,13 @@ public extension WMState {
               var state = WMState(displays: displays, gaps: gaps)
         else { return nil }
 
-        let dedupedLive = deduplicatedLiveWindows(liveWindows)
+        let dedupedLive = SessionWindowMatcher.deduplicatedLiveWindows(liveWindows)
         let liveByID = Dictionary(uniqueKeysWithValues: dedupedLive.map { ($0.id, $0) })
-        let isSameBoot = isSameBootSession(snapshotBootID: snapshot.bootSessionID, currentBootID: currentBootSessionID)
-        let matching = matchWindows(
+        let isSameBoot = SessionWindowMatcher.isSameBootSession(
+            snapshotBootID: snapshot.bootSessionID,
+            currentBootID: currentBootSessionID
+        )
+        let matching = SessionWindowMatcher.matchWindows(
             snapshot: snapshot,
             liveWindows: dedupedLive,
             liveByID: liveByID,
@@ -50,116 +53,6 @@ public extension WMState {
             isSameBoot: isSameBoot
         )
     }
-}
-
-private func isSameBootSession(snapshotBootID: String?, currentBootID: String?) -> Bool {
-    guard let snapshotBootID, let currentBootID,
-          SessionValidation.isValidBootSessionID(snapshotBootID),
-          SessionValidation.isValidBootSessionID(currentBootID)
-    else { return false }
-    return snapshotBootID == currentBootID
-}
-
-/// Drops invalid or duplicate `WindowID`s while preserving caller discovery order.
-private func deduplicatedLiveWindows(_ liveWindows: [SessionLiveWindow]) -> [SessionLiveWindow] {
-    var seen: Set<WindowID> = []
-    var result: [SessionLiveWindow] = []
-    result.reserveCapacity(liveWindows.count)
-    for window in liveWindows {
-        guard window.id.rawValue > 0, window.processID > 0, seen.insert(window.id).inserted else { continue }
-        result.append(window)
-    }
-    return result
-}
-
-/// Bijection established between saved snapshot windows and currently live windows.
-private struct WindowMatching {
-    /// Saved `WindowID` -> matched live window.
-    var liveBySavedID: [WindowID: SessionLiveWindow] = [:]
-    /// Matched live `WindowID` -> saved `WindowRecord`.
-    var recordByLiveID: [WindowID: WMSessionSnapshot.WindowRecord] = [:]
-}
-
-/// Matches saved windows to live windows in two deterministic passes:
-/// 1. Same-boot exact `(windowID, processID)` (plus case-insensitive bundle guard when both present).
-/// 2. Non-PII `(bundleIdentifier, ordinal)` fallback for cross-reboot or unambiguously restarted
-///    apps, using `liveWindows` discovery order as the live ordinal.
-private func matchWindows(
-    snapshot: WMSessionSnapshot,
-    liveWindows: [SessionLiveWindow],
-    liveByID: [WindowID: SessionLiveWindow],
-    isSameBoot: Bool
-) -> WindowMatching {
-    var matching = WindowMatching()
-
-    // Pass 1: exact same-boot `(windowID, processID)` match.
-    if isSameBoot {
-        for saved in snapshot.windows.sorted(by: { $0.windowID < $1.windowID }) {
-            guard let live = liveByID[saved.id],
-                  live.processID == saved.processID,
-                  bundlesCompatible(saved.bundleIdentifier, live.bundleIdentifier)
-            else { continue }
-            matching.liveBySavedID[saved.id] = live
-            matching.recordByLiveID[live.id] = saved
-        }
-    }
-
-    // Pass 2: non-PII `(bundleIdentifier, ordinal)` fallback.
-    var savedByBundle: [String: [WMSessionSnapshot.WindowRecord]] = [:]
-    var allSavedPIDsByBundle: [String: Set<Int32>] = [:]
-    for saved in snapshot.windows {
-        guard let bundle = saved.bundleIdentifier else { continue }
-        let key = bundle.asciiLowercased
-        allSavedPIDsByBundle[key, default: []].insert(saved.processID)
-        if matching.liveBySavedID[saved.id] == nil {
-            savedByBundle[key, default: []].append(saved)
-        }
-    }
-
-    var liveByBundle: [String: [SessionLiveWindow]] = [:]
-    var allLivePIDsByBundle: [String: Set<Int32>] = [:]
-    for live in liveWindows {
-        guard let bundle = live.bundleIdentifier, SessionValidation.isValidBundleIdentifier(bundle) else { continue }
-        let key = bundle.asciiLowercased
-        allLivePIDsByBundle[key, default: []].insert(live.processID)
-        if matching.recordByLiveID[live.id] == nil {
-            liveByBundle[key, default: []].append(live)
-        }
-    }
-
-    for bundleKey in savedByBundle.keys.sorted() {
-        guard let unmatchedSaved = savedByBundle[bundleKey],
-              let unmatchedLive = liveByBundle[bundleKey]
-        else { continue }
-
-        let eligibleSaved: [WMSessionSnapshot.WindowRecord]
-        let eligibleLive: [SessionLiveWindow]
-        if isSameBoot {
-            // On the same boot, only match windows belonging to an app process that exited and
-            // relaunched under a new PID; never let a newly opened window in an existing process
-            // steal a closed sibling's saved slot.
-            let livePIDs = allLivePIDsByBundle[bundleKey] ?? []
-            let savedPIDs = allSavedPIDsByBundle[bundleKey] ?? []
-            eligibleSaved = unmatchedSaved.filter { !livePIDs.contains($0.processID) }
-            eligibleLive = unmatchedLive.filter { !savedPIDs.contains($0.processID) }
-        } else {
-            eligibleSaved = unmatchedSaved
-            eligibleLive = unmatchedLive
-        }
-
-        let orderedSaved = eligibleSaved.sorted { ($0.ordinal, $0.windowID) < ($1.ordinal, $1.windowID) }
-        for (saved, live) in zip(orderedSaved, eligibleLive) {
-            matching.liveBySavedID[saved.id] = live
-            matching.recordByLiveID[live.id] = saved
-        }
-    }
-
-    return matching
-}
-
-private func bundlesCompatible(_ lhs: String?, _ rhs: String?) -> Bool {
-    guard let lhs, let rhs else { return true }
-    return lhs.asciiLowercased == rhs.asciiLowercased
 }
 
 private extension SessionLiveWindow {

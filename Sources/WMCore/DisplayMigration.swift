@@ -379,13 +379,6 @@ extension WMState {
         storeWorkspace(remaining, at: coord, on: sourceDisplay)
     }
 
-    /// Writes `workspace` into `(coord, display)` while enforcing both grid pruning invariants.
-    mutating func storeWorkspace(_ workspace: Workspace, at coord: Coord, on display: DisplayID) {
-        grid.edit(coord, on: display, keepEmptyCell: coord == currentCoord) { target in
-            target = workspace
-        }
-    }
-
     /// Keeps `promotedSecondary` strictly scoped to windows currently owned by `topology.primary`
     /// and never overlapping `evacuatedDisplays`.
     private mutating func prunePromotedSecondary() {
