@@ -5,31 +5,6 @@ import WMCore
 // Scenario files prove the cases someone thought of; this proves the rules hold in the states
 // nobody thought of. It is seeded, so a failure gives a seed and a step that replay it exactly.
 
-/// SplitMix64: a small generator with a fixed, public algorithm, so one seed gives the same inputs
-/// on every machine and toolchain. The system generator cannot be seeded, and the standard
-/// library may change how it turns random bits into a choice, so the choice is made here too.
-struct SeededGenerator {
-    private var state: UInt64
-
-    init(seed: UInt64) {
-        state = seed
-    }
-
-    mutating func next() -> UInt64 {
-        state &+= 0x9E37_79B9_7F4A_7C15
-        var mixed = state
-        mixed = (mixed ^ (mixed >> 30)) &* 0xBF58_476D_1CE4_E5B9
-        mixed = (mixed ^ (mixed >> 27)) &* 0x94D0_49BB_1331_11EB
-        return mixed ^ (mixed >> 31)
-    }
-
-    /// A number from 0 up to, not including, `count`. The small bias of the remainder does not
-    /// matter for picking test inputs.
-    mutating func index(below count: Int) -> Int {
-        Int(next() % UInt64(max(count, 1)))
-    }
-}
-
 /// What the platform layer would hold after applying every effect so far. If the effects of each
 /// step are complete, this always equals what the state says the screen must show.
 private struct ScreenReplay {
@@ -84,7 +59,6 @@ private struct ScreenReplay {
 }
 
 struct Fuzzer {
-    static let defaultSeed: UInt64 = 1
     /// Upper limit for one run; the scenario check uses 100 000.
     private static let maximumSteps = 10_000_000
     /// Above this many windows a "created" turns into a "destroyed", so the run stays in the
@@ -233,7 +207,7 @@ struct Fuzzer {
                 throw SimulatorFailure(message: "fuzz failed at \(place): \(problem); input \(input)", status: EX_SOFTWARE)
             }
             if step % sessionRoundTripInterval == 0,
-               let problem = SessionCheck.verifyRoundTrip(state: fuzzer.state, generator: &fuzzer.random).problem
+               let problem = SessionRoundTrip.verifyRoundTrip(state: fuzzer.state, generator: &fuzzer.random).problem
             {
                 let place = "step \(step) of \(steps), seed \(seed), gaps \(fuzzer.state.gaps.inner) \(fuzzer.state.gaps.outer)"
                 throw SimulatorFailure(message: "fuzz session round-trip failed at \(place): \(problem)", status: EX_SOFTWARE)

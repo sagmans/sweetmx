@@ -25,7 +25,7 @@ enum ConfigCheck {
     /// Validates one TOML config file against SweetMX's default reserved shortcuts and prints its
     /// normalized summary line by line.
     static func checkFile(path: String) throws(SimulatorFailure) -> String {
-        let text = try ScenarioFile.readUTF8(path: path, limit: WMConfig.Limit.fileBytes)
+        let text = try readUTF8(path: path, limit: WMConfig.Limit.fileBytes)
         return try formatParsed(text, label: path)
     }
 

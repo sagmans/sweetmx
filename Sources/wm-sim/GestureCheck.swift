@@ -55,7 +55,7 @@ enum GestureCheck {
     /// Replays one JSONL touch recording file and returns each emitted gesture name (one per line),
     /// or `"none"` when the recording emits no gesture.
     static func replayFile(path: String) throws(SimulatorFailure) -> String {
-        let text = try ScenarioFile.readUTF8(path: path, limit: Limit.fileBytes)
+        let text = try readUTF8(path: path, limit: Limit.fileBytes)
         let frames = try decodeFrames(text, path: path)
         var recognizer = GestureRecognizer()
         var recognized: [String] = []

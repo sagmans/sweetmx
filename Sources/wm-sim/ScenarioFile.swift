@@ -29,35 +29,6 @@ enum ScenarioFile {
         }
         return blocks.joined(separator: "\n")
     }
-
-    /// Reads at most `limit` plus one byte from a regular file so a huge file or FIFO is refused
-    /// without being loaded or blocking. Shared by scenario and config checks.
-    static func readUTF8(path: String, limit: Int) throws(SimulatorFailure) -> String {
-        let descriptor = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC)
-        guard descriptor >= 0 else {
-            // A fixed text: the system's own message changes with the language of the Mac, and a
-            // scenario check compares this line.
-            throw SimulatorFailure(message: "\(path): cannot read the file", status: EX_NOINPUT)
-        }
-        let handle = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
-        var info = stat()
-        guard fstat(descriptor, &info) == 0, (info.st_mode & mode_t(S_IFMT)) == mode_t(S_IFREG) else {
-            throw SimulatorFailure(message: "\(path): cannot read the file", status: EX_NOINPUT)
-        }
-        let data: Data
-        do {
-            data = try handle.read(upToCount: limit + 1) ?? Data()
-        } catch {
-            throw SimulatorFailure(message: "\(path): cannot read the file", status: EX_NOINPUT)
-        }
-        guard data.count <= limit else {
-            throw SimulatorFailure(message: "\(path): larger than \(limit) bytes", status: EX_DATAERR)
-        }
-        guard let text = String(data: data, encoding: .utf8) else {
-            throw SimulatorFailure(message: "\(path): not UTF-8 text", status: EX_DATAERR)
-        }
-        return text
-    }
 }
 
 /// The model plus the one thing a scenario needs that the model does not hold: the number of the

@@ -5,13 +5,6 @@ import WMCore
 // scenario checks can prove layout rules in milliseconds. It is built beside the app and never
 // copied into `SweetMX.app` (`make bundle` refuses a bundle that holds it).
 
-/// A reason to stop with a message and an exit status. Every failure of the tool is one of these,
-/// so a scenario check can tell a bad command line from a bad file from a broken model.
-struct SimulatorFailure: Error {
-    let message: String
-    let status: Int32
-}
-
 /// The whole command line in one place, so the usage text and the parser cannot drift apart.
 private enum Invocation {
     static let toolName = "wm-sim"
@@ -71,7 +64,7 @@ private enum Invocation {
     private static func parseFuzz(_ arguments: [String], stepCount: (String) -> Int?) -> (steps: Int, seed: UInt64)? {
         switch arguments.count {
         case 2:
-            return stepCount(arguments[1]).map { ($0, Fuzzer.defaultSeed) }
+            return stepCount(arguments[1]).map { ($0, SeededGenerator.defaultSeed) }
         case 4 where arguments[2] == seedFlag:
             guard let steps = stepCount(arguments[1]), let seed = UInt64(arguments[3]) else { return nil }
             return (steps, seed)
