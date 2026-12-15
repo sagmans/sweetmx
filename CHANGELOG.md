@@ -8,6 +8,16 @@ Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [1.2.4] - 2026-12-15
+
+### Changed
+
+- Window manager built-in default gaps are now 4 pt inner and 4 pt outer
+  (previously 0 pt / 0 pt) so adjacent tiled windows separate cleanly without
+  overlapping drop shadows; explicit `inner = 0` / `outer = 0` in
+  `window-manager.toml` still opts back into edge-to-edge tiling, and omitting
+  either key inherits 4 pt
+
 ## [1.2.3] - 2026-12-15
 
 ### Fixed
