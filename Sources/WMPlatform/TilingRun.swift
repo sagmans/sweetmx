@@ -1,204 +1,41 @@
-import AppKit
+// Thin serial-queue coordinator composing owned value-type collaborators for one tiling run.
+//
+// `WindowEngine` holds one `TilingRun` or none so "is tiling on" and "what does it hold" cannot
+// disagree. Every collaborator (`RunLifecycleGate`, `ProcessWatcher`, `WindowPlacementStore`,
+// `PlacementAuditor`, `FocusCoordinator`, `ActivationRetryController`) owns its mutable state
+// privately while this file sequences queue entry points, timer scheduling, and session saving.
+
+import Dispatch
 import OSLog
 import WMCore
 
-/// One run of tiling, from start to stop: the model, the windows it moved and the apps it watches.
-///
-/// `WindowEngine` has one or none, so "is tiling on" and "what does it hold" cannot disagree. Work
-/// that was scheduled for a run finds it ended and does nothing. Everything here is used on the
-/// engine's queue only, which is why the compiler is told to trust it across threads.
-///
-/// Lifecycle/sleep/display coordination lives in `TilingRunLifecycle.swift`, focus following and
-/// activation retries live in `TilingRunFocus.swift`, and window discovery / full-screen /
-/// geometry reconciliation lives in `TilingRunReconcile.swift`.
+/// Coordinates one active run of tiling from start to stop on `WindowEngine`'s serial queue.
 final class TilingRun: @unchecked Sendable {
-    enum Timing {
-        /// Several notifications arrive for one change (a new window also takes the focus), so
-        /// the run waits this long and then looks once.
-        static let reconcileDelay: DispatchTimeInterval = .milliseconds(10)
-        /// A drag sends a notification for each step. The run waits for a pause this long
-        /// before it puts the window back, and again while the mouse button is down. An app that
-        /// applies a new size late gets the same time before its answer counts as a refusal.
-        static let settleDelay: DispatchTimeInterval = .milliseconds(150)
-        /// Native full-screen Space animations finish asynchronously; waiting briefly before
-        /// reconciling avoids reading a stale `AXFullScreen == true` mid-transition.
-        static let spaceChangeDelay: DispatchTimeInterval = .milliseconds(350)
-        /// External displays take a moment to handshake after wake; settling once avoids false
-        /// disconnect churn while monitors re-enumerate.
-        static let wakeSettleDelay: DispatchTimeInterval = .milliseconds(500)
-        /// Follow-up audit after display topology changes or wake/unlock so late WindowServer and
-        /// AppKit screen-clamping passes never leave tiled windows overlapping or hidden workspaces
-        /// visible on screen.
-        static let displaySettleDelay: DispatchTimeInterval = .milliseconds(400)
-        /// An app that did not answer is left alone for this long, then twice as long after each
-        /// further failure, up to the limit: a stopped app must not cost a timeout on every step.
-        static let firstRetrySeconds = 0.5
-        static let longestRetrySeconds = 5.0
-        /// A window that took a larger size changes the layout, which can make another window
-        /// refuse its new size. Three rounds settle every case seen; a window that still differs
-        /// keeps the size it has.
-        static let layoutRounds = 3
-        /// Short exponential follow-up intervals (`35 ms`, `70 ms`, `140 ms`) when an explicit app
-        /// activation races ahead of macOS updating `kAXFocusedApplicationAttribute` or the app's
-        /// focused/main window.
-        static let activationRetrySeconds = 0.035
-        static let activationRetryLimit = 3
-        /// Upper bound on preserving an unresolved explicit activation across stall-backoff
-        /// retries so a long-hung process can never hijack focus later.
-        static let activationRetryCeilingSeconds = 2.0
-        /// Small margin past `FocusTracker.gracePeriod` so post-grace healing always runs after
-        /// the arrival deadline has strictly elapsed.
-        static let postGraceMargin: DispatchTimeInterval = .milliseconds(5)
-        /// Maximum consecutive re-hide attempts for an escaped hidden window before yielding to an
-        /// app that persistently constrains its own frame back onto screen, preventing AX spin.
-        static let maxConsecutiveRehides = 3
-    }
-
-    /// Explicit run lifecycle state so sleep and wake-settling coalesce display updates cleanly
-    /// and `ensureActiveUnlocked()` protects every Accessibility-emitting path.
-    enum Phase {
-        case active
-        case sleeping(pendingDisplay: Display?)
-        case waking(generation: UInt64, pendingDisplay: Display?)
-        case stopped
-
-        var isActive: Bool {
-            if case .active = self {
-                return true
-            }
-            return false
-        }
-
-        var isStopped: Bool {
-            if case .stopped = self {
-                return true
-            }
-            return false
-        }
-
-        var pendingDisplay: Display? {
-            switch self {
-            case let .sleeping(pending), let .waking(_, pending): pending
-            case .active, .stopped: nil
-            }
-        }
-    }
-
-    /// Where the run last put a window, or may have put it. When it is not known whether a
-    /// move to the corner was made, the record says hidden: an app that did not answer in time
-    /// can still make the move later, and giving back a window that is in view does no harm.
-    enum Placement: Equatable {
-        /// On the screen, in the model's frame. `settled` is the frame the real window had after
-        /// the move; a report of the same frame is the run's own move coming back, not the
-        /// user's. Nil for a window that has not been moved yet.
-        case tiled(settled: Rect?)
-        /// At the corner of the display, with one point showing.
-        case hidden
-        /// Temporarily out of the tiling tree inside a macOS native full-screen Space; never
-        /// resized or hidden until it exits full screen and returns to its saved slot.
-        case fullScreen
-        /// Not in the model now, and where the app or the user left it: minimized, floating by
-        /// per-app rule, or its app is hidden. Still known so it gets its first frame back at stop.
-        case floating
-
-        /// True while the window belongs to a `WMState` workspace tree (tiled or hidden).
-        var isManagedInTree: Bool {
-            switch self {
-            case .tiled, .hidden: true
-            case .floating, .fullScreen: false
-            }
-        }
-    }
-
-    /// One window the run has moved, from the first move until the window closes. The only
-    /// record of it, so no window can be in the layout and missing from the list to give back.
-    struct Tracked {
-        /// Mutable so a retained window reopened with the same `WindowID` refreshes its live
-        /// `AXUIElement` handle instead of keeping an invalidated element.
-        var window: AccessibleWindow
-        let processID: pid_t
-        /// The frame before tiling first moved the window.
-        let original: Rect
-        /// The size the window is last known to have taken, cleared when it floats or fails a
-        /// placement so stale dimensions are never used to skip a resize.
-        var knownSize: Size?
-        var placement: Placement
-        /// True after the window kept a larger size than it was given, once. The size counts as
-        /// its limit only when it does so again after `Timing.settleDelay`.
-        var refusedSize = false
-        /// True after a clamped origin already scheduled one follow-up `replace`, bounding retries.
-        var retriedOrigin = false
-        /// Consecutive re-hide attempts for an escaped `.hidden` window; reset on fresh hides,
-        /// verified hiding-corner frames, wakes, and display topology changes.
-        var rehideAttempts = 0
-    }
-
-    struct Watched {
-        let application: AccessibleApplication
-        var bundleIdentifier: String?
-        /// Fires when the process ends, however it ends. The workspace reports the end of an
-        /// app late or, for a helper app, not at all, and the gap must close at once.
-        let exit: DispatchSourceProcess
-        var observer: ApplicationObserver?
-        /// Set while the app does not answer; no message goes to it before this time.
-        var silentUntil: DispatchTime?
-        var failures = 0
-    }
-
-    let queue: DispatchQueue
-    let logger: Logger
-    let sessionWriter: SessionWriter?
+    private let queue: DispatchQueue
+    private let logger: Logger
+    private let sessionWriter: SessionWriter?
     /// Called when an app refused a message for want of the permission. The engine decides.
-    let onPermissionDoubt: @Sendable () -> Void
+    private let onPermissionDoubt: @Sendable () -> Void
     /// Called whenever the active grid cell or zoom depth changes so UI indicators stay live.
-    let onWorkspaceChange: @Sendable (WorkspaceSummary) -> Void
-    var configuration: WindowEngineConfiguration
-    var state: WMState
-    var tracked: [WindowID: Tracked] = [:]
-    var applications: [pid_t: Watched] = [:]
-    /// Processes awaiting a debounced reconcile; value is true when a focus notification arrived.
-    var pendingReconcile: [pid_t: Bool] = [:]
-    var pendingSettle: Set<pid_t> = []
-    /// One in-flight explicit app activation waiting for macOS Accessibility focus to settle,
-    /// bounded by generation, retry count, and deadline so stale retries cannot steal focus.
-    /// Stored as flat scalar fields rather than a nested struct to avoid Swift nominal-type
-    /// metadata/value-witness overhead pushing the release binary across an arm64 `__TEXT` page.
-    var pendingActivationPID: pid_t?
-    var pendingActivationGeneration: UInt64 = 0
-    var pendingActivationDeadline = DispatchTime(uptimeNanoseconds: 0)
-    var pendingActivationAttempt = 0
-    var pendingActivationTimerArmed = false
-    /// Coalesced deadline for one post-grace passive focus check after an explicit visible click
-    /// was suppressed during an in-flight SweetMX raise transition.
-    var postGraceFocusDeadline: DispatchTime?
-    var focusTracker = FocusTracker()
-    var lastPublishedSummary: WorkspaceSummary?
-    var phase: Phase = .active
+    private let onWorkspaceChange: @Sendable (WorkspaceSummary) -> Void
+    private var lastPublishedSummary: WorkspaceSummary?
     /// True while a non-empty persisted session was loaded at startup before any managed window
-    /// opened (e.g., right after login), protecting `wm-session.json` from being overwritten with
-    /// an empty layout until a window opens or the user issues an explicit command.
-    var preservingEmptyStartupSession = false
-    /// Set when `start(with:session:)` runs while the screen is locked so initial session replay
-    /// and window discovery defer cleanly until unlock. Stored as flat fields alongside
-    /// `pendingActivation*` to avoid extra nominal-type metadata in the release binary.
-    var deferredInitialStart = false
-    /// Validated `wm-session.json` snapshot held until a locked-at-launch run unlocks.
-    var pendingInitialSession: WMSessionSnapshot?
-    var nextWakeGeneration: UInt64 = 0
-    var spaceChangeGeneration: UInt64 = 0
-    /// Monotonic token canceling stale post-transition placement audits on sleep or newer updates.
-    var displaySettleGeneration: UInt64 = 0
+    /// opened (e.g., right after login), protecting `wm-session.json` from empty overwrites.
+    private var preservingEmptyStartupSession = false
+    /// Mirrors `lifecycle.isStopped` so session-save and summary hooks fail closed without reading
+    /// `lifecycle` while an `inout` transition holds exclusive access to it.
+    private var stopped = false
+
+    private var lifecycle = RunLifecycleGate()
+    private var world: TilingWorld
+    private var controllers = TilingControllers()
 
     var windowCount: Int {
-        tracked.count
+        world.placements.count
     }
 
     var currentDisplay: Display {
-        configuration.display
-    }
-
-    var managedWindowIDs: [WindowID] {
-        tracked.filter(\.value.placement.isManagedInTree).keys.sorted()
+        world.configuration.display
     }
 
     init(
@@ -209,407 +46,361 @@ final class TilingRun: @unchecked Sendable {
         onPermissionDoubt: @escaping @Sendable () -> Void,
         onWorkspaceChange: @escaping @Sendable (WorkspaceSummary) -> Void
     ) {
-        self.configuration = configuration
         self.queue = queue
         self.logger = logger
         self.sessionWriter = sessionWriter
         self.onPermissionDoubt = onPermissionDoubt
         self.onWorkspaceChange = onWorkspaceChange
-        state = WMState(displays: configuration.display.screens, gaps: configuration.gaps)
+        let initialState = WMState(displays: configuration.display.screens, gaps: configuration.gaps)
             ?? WMState(screen: configuration.display.tilingArea, gaps: configuration.gaps)
+        world = TilingWorld(
+            configuration: configuration,
+            state: initialState,
+            processes: ProcessWatcher(queue: queue, logger: logger)
+        )
+        world.processes.bind { [weak self] effect in self?.handleProcessEffect(effect) }
     }
 
-    // MARK: - Start and stop
+    // MARK: - Start & Stop
 
-    func manages(_ application: WindowEngineApplication) -> Bool {
-        configuration.manages(application)
-    }
-
-    /// Takes the windows of the apps that run now, in one step, so each one moves once to its
-    /// final frame. When `session` is present and valid, replays the persisted layout directly
-    /// without flashing windows onto Workspace 1.
+    /// Takes the windows of the apps that run now, in one step, replaying `session` directly when valid.
     func start(with running: [WindowEngineApplication], session: WMSessionSnapshot? = nil) {
-        // Arm empty-session protection before any Accessibility IPC so a screen lock mid-attach or
-        // mid-discovery cannot flush an empty 0-window snapshot over `wm-session.json`.
         preservingEmptyStartupSession = session.map { !$0.windows.isEmpty } ?? false
-        let managed = running.filter(manages)
-        if configuration.isScreenLocked() {
-            // Enter `.sleeping` before attaching apps so only process-exit sources register and
-            // zero Accessibility observer IPCs run while the lock screen is active.
-            deferInitialStart(session: session)
+        let managed = running.filter(world.configuration.manages)
+        if world.configuration.isScreenLocked() {
+            lifecycle.deferInitialStart(session: session, world: &world, controllers: &controllers) {
+                self.preservingEmptyStartupSession = $0
+            }
             managed.forEach(attach)
             logger.info("Window tiling deferred while screen is locked: applications=\(managed.count, privacy: .public)")
             return
         }
         managed.forEach(attach)
-        beginInitialTiling(
-            processes: managed.map(\.processID).sorted(),
-            session: session,
-            afterUnlock: false
-        )
+        lifecycle.beginInitialTiling(targetProcesses: managed.map(\.processID).sorted(), trigger: .launch(session: session), world: &world, controllers: &controllers, hooks: lifecycleHooks())
     }
 
-    /// Defers initial replay/discovery into `.sleeping` while protecting any non-empty persisted
-    /// session on disk from being overwritten before the user unlocks.
-    private func deferInitialStart(session: WMSessionSnapshot?) {
-        deferredInitialStart = true
-        pendingInitialSession = session
-        preservingEmptyStartupSession = session.map { !$0.windows.isEmpty } ?? false
-        if case .sleeping = phase {
-            return
-        }
-        phase = .sleeping(pendingDisplay: phase.pendingDisplay)
-        clearPendingNotifications()
-    }
-
-    /// Runs the shared initial replay-or-reconcile startup pipeline, then rescues any leftover
-    /// crash-rescue or stranded windows tiling did not adopt so hidden windows are never flashed
-    /// onto screen before replay claims them. Fails closed and re-defers without clobbering
-    /// `wm-session.json` if the screen locks mid-startup.
-    func beginInitialTiling(
-        processes: [pid_t],
-        session: WMSessionSnapshot?,
-        afterUnlock: Bool
-    ) {
-        guard ensureActiveUnlocked() else {
-            deferInitialStart(session: session)
-            return
-        }
-        let replayed: Bool
-        if let session, replayInitialSession(session, processes: processes) {
-            replayed = true
-        } else {
-            guard ensureActiveUnlocked() else {
-                deferInitialStart(session: session)
-                return
-            }
-            reconcile(processes)
-            guard ensureActiveUnlocked() else {
-                if tracked.isEmpty {
-                    deferInitialStart(session: session)
-                }
-                return
-            }
-            preservingEmptyStartupSession = false
-            scheduleSessionSave(immediate: true)
-            replayed = false
-        }
-        guard ensureActiveUnlocked() else { return }
-        retryDeferredRescue()
-        StrandedWindows.retry(clampTo: configuration.display)
-        if afterUnlock {
-            schedulePlacementVerification()
-        }
-        let mode = replayed ? "session" : "fresh"
-        let trigger = afterUnlock ? "unlock" : "launch"
-        logger.info("Window tiling started: mode=\(mode, privacy: .public) trigger=\(trigger, privacy: .public) applications=\(processes.count, privacy: .public) windows=\(self.tracked.count, privacy: .public)")
-    }
-
-    /// Ends the run and asks every window to take its first frame again. The run ends first:
-    /// a message that fails on the way, or news that arrives, can then start nothing.
-    ///
-    /// Flushes `wm-session.json` before restoring windows (preserving every pre-tiling frame in
-    /// case restore is interrupted), then updates the saved session after restore while retaining
-    /// pre-tiling frames for any stranded or native full-screen window.
-    /// Hidden windows go first via `StrandedWindows.restore`: they are the ones a user cannot get
-    /// back by hand. Native full-screen windows stay in their own Space and are left untouched.
-    /// Returns every window that was not given back, hidden or in view, so its first frame is kept
-    /// until its app answers again.
+    /// Ends the run, flushes pre-tiling frames before and after restore, and returns stranded windows.
     func end() -> [StrandedWindows.Entry] {
-        if let pending = phase.pendingDisplay {
-            configuration.display = pending
+        if let pending = lifecycle.stop() {
+            world.configuration.display = pending
         }
-        flushSession()
-        phase = .stopped
-        clearPendingNotifications()
-        for watched in applications.values {
-            watched.observer?.invalidate()
-            watched.exit.cancel()
-        }
-        let entries = tracked.sorted { $0.key < $1.key }.compactMap { _, tracked -> StrandedWindows.Entry? in
-            guard tracked.placement != .fullScreen else { return nil }
-            return StrandedWindows.Entry(
-                window: tracked.window,
-                processID: tracked.processID,
-                original: tracked.original,
-                needsReveal: tracked.placement == .hidden
-            )
-        }
-        let stranded = StrandedWindows.restore(entries, clampTo: configuration.display)
-        let fullScreenIDs = Set(tracked.filter { $0.value.placement == .fullScreen }.keys)
-        let retainedIDs = Set(stranded.map(\.window.id)).union(fullScreenIDs)
-        flushSession(retainedOriginalIDs: retainedIDs)
+        flushSession(state: world.state, placements: world.placements, processes: world.processes)
+        stopped = true
+        world.processes.invalidateAll()
+        controllers.focus.clearPostGraceCheck()
+        controllers.activation.clear()
+        let stranded = StrandedWindows.restore(world.placements.restoreEntriesForStop(), clampTo: world.configuration.display)
+        let retainedIDs = Set(stranded.map(\.window.id)).union(world.placements.fullScreenWindowIDs)
+        flushSession(state: world.state, placements: world.placements, processes: world.processes, retainedOriginalIDs: retainedIDs)
         return stranded
     }
 
-    /// Runs `work` on the queue later, as long as this run has not stopped.
-    func later(_ deadline: DispatchTime, _ work: @escaping @Sendable (TilingRun) -> Void) {
-        queue.asyncAfter(deadline: deadline) { [weak self] in
-            guard let self, !phase.isStopped else { return }
-            work(self)
-        }
-    }
+    // MARK: - Engine Entry Points
 
-    // MARK: - Model stepping & effects
-
-    /// Sends inputs through the model and applies what comes back.
-    ///
-    /// `raise` is true only for a command. After a passive event the system has already chosen where
-    /// the keyboard goes, and the model follows it; raising a window then would take the keyboard
-    /// away from whatever the user is typing in.
-    func step(_ inputs: [Input], raise: Bool) {
-        let didReceiveInputs = !inputs.isEmpty
-        var inputs = inputs
-        var round = 0
-        while !inputs.isEmpty, round < Timing.layoutRounds {
-            round += 1
-            let current = state
-            var next = current
-            var reportedFocus: WindowID?
-            var destroyed: Set<WindowID> = []
-            for input in inputs {
-                next = reduce(next, input).state
-                switch input {
-                case let .event(.focused(window)):
-                    reportedFocus = window
-                case let .event(.destroyed(window)):
-                    destroyed.insert(window)
-                default:
-                    break
+    /// An app started, was hidden, was shown, or (when `activated` is true) became frontmost.
+    func applicationChanged(_ application: WindowEngineApplication, activated: Bool = false) {
+        guard !lifecycle.isStopped else { return }
+        guard world.configuration.manages(application) else {
+            if activated {
+                controllers.activation.clear()
+                if ensureActiveUnlocked(), AccessibleApplication.focusedProcess() == application.processID {
+                    controllers.focus.noteUnmanagedFocus(currentFocus: world.state.currentWorkspace.focusedWindow, activeProcessID: application.processID)
                 }
             }
-            state = next
-            // One difference for the whole batch, so a window moves once and not once per input.
-            let previousPresentation = Presentation(of: current)
-            let nextPresentation = Presentation(of: next)
-            let effects = previousPresentation.effects(
-                to: nextPresentation,
-                reportedFocus: reportedFocus,
-                invalidated: destroyed
-            )
-            inputs = apply(effects, raise: raise, outgoingFocus: previousPresentation.focus)
-            if raise, nextPresentation.focus == nil {
-                focusTracker.noteEmptyWorkspace(outgoing: windowRef(for: previousPresentation.focus))
+            return
+        }
+        attach(application)
+        guard ensureActiveUnlocked() else { return }
+        observe(application.processID)
+        if activated {
+            if controllers.focus.handleApplicationActivated(application.processID, in: &world, activation: &controllers.activation, hooks: focusHooks()) {
+                willSleep()
+            }
+        } else {
+            reconcile([application.processID])
+        }
+    }
+
+    /// Switches to the workspace holding a live managed window of `processIDs` and focuses it.
+    func focusApplication(processIDs: Set<pid_t>) -> Bool {
+        guard ensureActiveUnlocked() else { return false }
+        return controllers.focus.focusApplication(processIDs: processIDs, in: &world, activation: &controllers.activation, hooks: focusHooks())
+    }
+
+    /// Removes an exited process and its windows from layout state (without AX IPC while paused).
+    func detach(_ processID: pid_t) {
+        guard !lifecycle.isStopped, world.processes.detach(processID) else { return }
+        controllers.activation.clear(for: processID)
+        controllers.focus.forget(processID: processID)
+        let processes = world.processes
+        let inputs = world.placements.windows(of: processID).compactMap { id in
+            world.placements.drop(id, processes: processes) { controllers.focus.forget($0) }
+        }
+        if ensureActiveUnlocked() {
+            world.step(inputs, raise: false, hooks: stepHooks())
+            if controllers.focus.followSystemFocus(trigger: .passive, in: &world, activation: &controllers.activation, hooks: focusHooks()) {
+                willSleep()
+            }
+        } else {
+            for input in inputs {
+                world.state = reduce(world.state, input).state
+            }
+            world.placements.publishCrashRescue(display: world.configuration.display)
+            scheduleSessionSave(state: world.state, placements: world.placements, processes: world.processes)
+        }
+    }
+
+    /// Applies or defers a connected display topology change.
+    func moveTo(_ display: Display) {
+        lifecycle.moveTo(display, world: &world, controllers: &controllers, hooks: lifecycleHooks())
+    }
+
+    /// Pauses layout churn while the Mac, its displays, or the lock screen are inactive.
+    func willSleep(pendingDisplay: Display? = nil) {
+        lifecycle.willSleep(pendingDisplay: pendingDisplay, world: &world, controllers: &controllers, hooks: lifecycleHooks())
+    }
+
+    /// Enters wake settling after sleep/unlock so external displays finish re-enumerating before
+    /// frames are re-applied.
+    func didWake(display: Display?) {
+        guard let generation = lifecycle.beginWake(display: display, world: &world, controllers: &controllers) else { return }
+        later(.now() + RunLifecycleGate.Timing.wakeSettleDelay) { run in
+            run.lifecycle.completeWake(generation: generation, world: &run.world, controllers: &run.controllers, hooks: run.lifecycleHooks())
+        }
+    }
+
+    /// Reconciles after a macOS Space switch (entering or exiting a native full-screen Space).
+    func activeSpaceChanged() {
+        guard ensureActiveUnlocked() else { return }
+        let generation = lifecycle.nextSpaceChangeGeneration()
+        later(.now() + RunLifecycleGate.Timing.spaceChangeDelay) { run in
+            guard run.lifecycle.isCurrentSpaceChange(generation), run.ensureActiveUnlocked() else { return }
+            if let context = LaunchRescue.Context(configuration: run.world.configuration, queue: run.queue, logger: run.logger) {
+                LaunchRescue.retryDeferred(context: context, display: run.world.configuration.display)
+            }
+            run.reconcile(run.world.processes.watchedProcessIDs)
+        }
+    }
+
+    /// Applies updated gap spacing from a reloaded config (immediately when active, or on wake).
+    func setGaps(_ gaps: Gaps) {
+        world.configuration.gaps = gaps
+        guard ensureActiveUnlocked() else { return }
+        world.step([.event(.gapsChanged(gaps))], raise: false, hooks: stepHooks())
+    }
+
+    /// Applies updated per-app rules from a reloaded config (immediately when active, or on wake).
+    func setRules(_ rules: AppRuleTable) {
+        world.configuration.rules = rules
+        guard ensureActiveUnlocked() else { return }
+        reconcile(world.processes.watchedProcessIDs)
+    }
+
+    func perform(_ command: Command) {
+        guard ensureActiveUnlocked() else { return }
+        controllers.focus.clearPostGraceCheck()
+        controllers.activation.clear()
+        preservingEmptyStartupSession = false
+        if command.targetsFocusedWindowOrDisplay,
+           controllers.focus.syncVisibleFocusBeforeCommand(in: &world, activation: &controllers.activation, hooks: focusHooks())
+        {
+            willSleep()
+            return
+        }
+        world.step([.command(command)], raise: true, hooks: stepHooks(forRaise: true))
+    }
+
+    func report() -> WindowEngineSnapshot {
+        world.placements.report(state: world.state, processes: &world.processes)
+    }
+
+    // MARK: - Collaborator Glue, Timers & Session Persistence
+
+    private func ensureActiveUnlocked(pendingDisplay: Display? = nil) -> Bool {
+        lifecycle.ensureActiveUnlocked(pendingDisplay: pendingDisplay, world: &world, controllers: &controllers, hooks: lifecycleHooks())
+    }
+
+    private func replace(_ ids: [WindowID]) {
+        guard !ids.isEmpty, ensureActiveUnlocked() else { return }
+        world.replace(ids, hooks: stepHooks())
+    }
+
+    private func attach(_ application: WindowEngineApplication) {
+        if world.processes.attach(application) {
+            observe(application.processID)
+        }
+    }
+
+    private func observe(_ processID: pid_t) {
+        guard world.processes.needsObserver(processID), ensureActiveUnlocked() else { return }
+        world.processes.observe(processID)
+    }
+
+    private func reconcile(_ targetProcesses: [pid_t], trigger: FocusTracker.Trigger = .passive) {
+        guard ensureActiveUnlocked() else { return }
+        if controllers.focus.reconcile(targetProcesses, trigger: trigger, in: &world, activation: &controllers.activation, hooks: focusHooks()) {
+            willSleep()
+        }
+    }
+
+    private func handleProcessEffect(_ effect: ProcessWatcher.SideEffect) {
+        switch effect {
+        case let .notification(change, processID):
+            guard ensureActiveUnlocked() else { return }
+            world.processes.note(change, from: processID)
+        case let .scheduleReconcile(processID):
+            later(.now() + ProcessWatcher.Timing.reconcileDelay) { run in
+                guard let sawFocus = run.world.processes.consumePendingReconcile(for: processID), run.ensureActiveUnlocked() else { return }
+                run.reconcile([processID], trigger: sawFocus ? .explicit(processID) : .passive)
+            }
+        case let .scheduleSettle(processID): settleLater(processID)
+        case let .scheduleRetry(processID, after: wait): later(.now() + wait) { $0.retry(processID) }
+        case .permissionDoubt: later(.now()) { $0.onPermissionDoubt() }
+        case let .processExited(processID): detach(processID)
+        case let .scheduleDetach(processID): later(.now()) { $0.detach(processID) }
+        }
+    }
+
+    private func retry(_ processID: pid_t) {
+        let now = DispatchTime.now()
+        guard ensureActiveUnlocked(), world.processes.beginRetry(for: processID, now: now) else { return }
+        let result = controllers.focus.probePendingActivation(for: processID, now: now, in: &world, activation: &controllers.activation, hooks: focusHooks())
+        if result.screenLocked {
+            willSleep(); return
+        }
+        if !result.probed {
+            reconcile([processID])
+        }
+        guard world.processes.isAnswering(processID) else { return }
+        replace(world.placements.windows(of: processID))
+    }
+
+    private func settleLater(_ processID: pid_t) {
+        later(.now() + PlacementAuditor.Timing.settleDelay) { run in
+            guard run.world.processes.hasPendingSettle(for: processID) else { return }
+            guard run.ensureActiveUnlocked() else {
+                run.world.processes.clearPendingSettle(for: processID)
+                return
+            }
+            guard !WindowServer.isDragging else {
+                run.settleLater(processID)
+                return
+            }
+            run.world.processes.clearPendingSettle(for: processID)
+            if run.controllers.auditor.settle(processID: processID, in: &run.world, focus: &run.controllers.focus, activation: &run.controllers.activation, hooks: run.focusHooks()) {
+                run.willSleep()
             }
         }
-        publishCrashRescue()
-        publishWorkspaceSummary()
-        if didReceiveInputs {
-            if !tracked.isEmpty {
-                preservingEmptyStartupSession = false
+    }
+
+    private func verifyManagedPlacement(generation: UInt64) {
+        guard ensureActiveUnlocked() else { return }
+        switch controllers.auditor.verifyManagedPlacement(generation: generation, in: &world, focus: &controllers.focus, activation: &controllers.activation, hooks: focusHooks()) {
+        case .ignored, .completed: return
+        case .dragging: later(.now() + PlacementAuditor.Timing.settleDelay) { $0.verifyManagedPlacement(generation: generation) }
+        case .screenLocked: willSleep()
+        }
+    }
+
+    private func stepHooks(forRaise: Bool = false) -> TilingStepHooks {
+        TilingStepHooks(
+            onScheduleRetry: { [weak self] id in
+                self?.later(.now() + PlacementAuditor.Timing.settleDelay) { $0.replace([id]) }
+            },
+            onRaised: forRaise ? { [weak self] targetRef, outgoingRef in
+                self?.controllers.focus.noteRaised(target: targetRef, outgoing: outgoingRef)
+            } : { _, _ in },
+            onEmptyWorkspace: forRaise ? { [weak self] outgoingRef in
+                self?.controllers.focus.noteEmptyWorkspace(outgoing: outgoingRef)
+            } : { _ in },
+            afterStep: { [weak self] state, placements, processes, didReceiveInputs in
+                self?.finishStep(state: state, placements: placements, processes: processes, didReceiveInputs: didReceiveInputs)
             }
-            scheduleSessionSave()
-        }
-    }
-
-    func scheduleSessionSave(immediate: Bool = false) {
-        guard !phase.isStopped, !preservingEmptyStartupSession, let sessionWriter else { return }
-        sessionWriter.schedule(makeSessionSnapshot(), immediate: immediate)
-    }
-
-    func flushSession(retainedOriginalIDs: Set<WindowID>? = nil) {
-        guard !preservingEmptyStartupSession, let sessionWriter else { return }
-        sessionWriter.flush(makeSessionSnapshot(retainedOriginalIDs: retainedOriginalIDs))
-    }
-
-    private func makeSessionSnapshot(retainedOriginalIDs: Set<WindowID>? = nil) -> WMSessionSnapshot {
-        let metadata: [SessionWindowMetadata] = state.orderedWindows.compactMap { id in
-            guard let known = tracked[id] else { return nil }
-            let keepOriginal = retainedOriginalIDs.map { $0.contains(id) } ?? true
-            return SessionWindowMetadata(
-                windowID: id,
-                processID: known.processID,
-                bundleIdentifier: applications[known.processID]?.bundleIdentifier,
-                originalFrame: keepOriginal ? known.original : nil
-            )
-        }
-        return WMSessionSnapshot.capture(
-            from: state,
-            windows: metadata,
-            bootSessionID: PrivateFileStore.currentBootSessionID
         )
     }
 
-    func publishCrashRescue() {
-        let records = tracked.values.filter { $0.placement == .hidden }.map {
-            CrashRescue.WindowRecord(window: $0.window, processID: $0.processID, original: $0.original)
-        }
-        CrashRescue.remember(records, slot: .hidden, clampTo: configuration.display)
+    private func focusHooks() -> FocusCoordinator.Hooks {
+        FocusCoordinator.Hooks(
+            step: stepHooks(),
+            onSchedulePostGrace: { [weak self] target in
+                self?.later(target) { run in
+                    guard run.controllers.focus.consumePostGraceCheck(at: target), run.ensureActiveUnlocked() else { return }
+                    if run.controllers.focus.followSystemFocus(trigger: .passive, in: &run.world, activation: &run.controllers.activation, hooks: run.focusHooks()) {
+                        run.willSleep()
+                    }
+                }
+            },
+            onScheduleActivationRetry: { [weak self] deadline, generation in
+                self?.later(deadline) { run in
+                    guard run.ensureActiveUnlocked(), let processID = run.controllers.activation.beginRetry(generation: generation) else { return }
+                    let outcome = run.controllers.focus.probePendingActivation(for: processID, now: .now(), in: &run.world, activation: &run.controllers.activation, hooks: run.focusHooks())
+                    if outcome.screenLocked {
+                        run.willSleep()
+                    }
+                }
+            }
+        )
     }
 
-    func publishWorkspaceSummary() {
-        guard !phase.isStopped else { return }
+    private func lifecycleHooks() -> RunLifecycleGate.Hooks {
+        RunLifecycleGate.Hooks(
+            queue: queue,
+            logger: logger,
+            focusHooks: focusHooks(),
+            onScheduleVerification: { [weak self] generation in
+                self?.later(.now() + PlacementAuditor.Timing.displaySettleDelay) { $0.verifyManagedPlacement(generation: generation) }
+            },
+            onSetPreservingEmptySession: { [weak self] in self?.preservingEmptyStartupSession = $0 },
+            onPublishSummary: { [weak self] in self?.publishWorkspaceSummary(for: $0) },
+            onScheduleImmediateSessionSave: { [weak self] in self?.scheduleSessionSave(state: $0, placements: $1, processes: $2, immediate: true) },
+            onFlushSession: { [weak self] in self?.flushSession(state: $0, placements: $1, processes: $2) }
+        )
+    }
+
+    private func finishStep(state: WMState, placements: WindowPlacementStore, processes: ProcessWatcher, didReceiveInputs: Bool) {
+        publishWorkspaceSummary(for: state)
+        if didReceiveInputs {
+            if !placements.isEmpty {
+                preservingEmptyStartupSession = false
+            }
+            scheduleSessionSave(state: state, placements: placements, processes: processes)
+        }
+    }
+
+    private func scheduleSessionSave(state: WMState, placements: WindowPlacementStore, processes: ProcessWatcher, immediate: Bool = false) {
+        guard !stopped, !preservingEmptyStartupSession, let sessionWriter else { return }
+        sessionWriter.schedule(placements.makeSessionSnapshot(state: state, processes: processes), immediate: immediate)
+    }
+
+    private func flushSession(state: WMState, placements: WindowPlacementStore, processes: ProcessWatcher, retainedOriginalIDs: Set<WindowID>? = nil) {
+        guard !preservingEmptyStartupSession, let sessionWriter else { return }
+        sessionWriter.flush(placements.makeSessionSnapshot(state: state, processes: processes, retainedOriginalIDs: retainedOriginalIDs))
+    }
+
+    private func publishWorkspaceSummary(for state: WMState) {
+        guard !stopped else { return }
         let summary = state.workspaceSummary
         guard summary != lastPublishedSummary else { return }
         lastPublishedSummary = summary
         onWorkspaceChange(summary)
     }
 
-    /// Returns what the windows said back: a window that kept a larger size than it was given
-    /// has a smallest size, which the model must know before the layout is right.
-    func apply(_ effects: [Effect], raise: Bool, outgoingFocus: WindowID?) -> [Input] {
-        var limits: [Input] = []
-        for effect in effects {
-            switch effect {
-            case let .hide(window):
-                hide(window)
-            case let .setFrame(window, frame):
-                if let limit = place(window, at: frame) {
-                    limits.append(.event(.minimumSize(window, limit)))
-                }
-            case let .raiseAndFocus(window):
-                if raise {
-                    raiseAndTrack(window, outgoing: outgoingFocus)
-                }
-            }
+    /// Runs `work` on the queue later, as long as this run has not stopped.
+    private func later(_ deadline: DispatchTime, _ work: @escaping @Sendable (TilingRun) -> Void) {
+        queue.asyncAfter(deadline: deadline) { [weak self] in
+            guard let self, !lifecycle.isStopped else { return }
+            work(self)
         }
-        return limits
-    }
-
-    /// A window whose app did not answer keeps its record: one that is still at the corner must
-    /// stay known as hidden, or nothing would bring it back at the end.
-    private func place(_ id: WindowID, at frame: Rect) -> Size? {
-        let knownSize = tracked[id]?.knownSize
-        guard let actual = attempt(on: id, { window throws(AccessibilityFailure) in try window.setFrame(frame, knownSize: knownSize) }) else {
-            tracked[id]?.knownSize = nil
-            return nil
-        }
-        tracked[id]?.knownSize = actual.size
-        // Always record `actual` as the settled frame so permanently clamped windows do not
-        // re-trigger infinite 150 ms `settle()` loops or break `crossDisplayMove` translation checks.
-        tracked[id]?.placement = .tiled(settled: actual)
-        var scheduleRetry = false
-        if AccessibleWindow.matchesOrigin(actual, frame.origin) {
-            tracked[id]?.retriedOrigin = false
-        } else if tracked[id]?.retriedOrigin != true {
-            tracked[id]?.retriedOrigin = true
-            scheduleRetry = true
-        }
-        let sizeResult = limit(of: id, given: frame, took: actual)
-        if scheduleRetry || sizeResult.needsRetry {
-            later(.now() + Timing.settleDelay) { run in
-                run.replace([id])
-            }
-        }
-        return sizeResult.limit
-    }
-
-    /// What a placement says about the smallest size of a window; nil when it says nothing new.
-    ///
-    /// A larger size counts only the second time. Some apps apply a new size a moment late and
-    /// answer with the old one; taking that for a limit would keep the window large for good.
-    /// So the first time the run only asks again after a pause. A window that takes a frame
-    /// below the limit on record proves the record wrong, and the limit comes down.
-    private func limit(of id: WindowID, given frame: Rect, took actual: Rect) -> (limit: Size?, needsRetry: Bool) {
-        let known = state.minimumSize(of: id)
-        let tolerance = AccessibleWindow.frameTolerance
-        let wider = actual.width > frame.width + tolerance
-        let taller = actual.height > frame.height + tolerance
-        guard wider || taller else {
-            tracked[id]?.refusedSize = false
-            let proven = Size(width: min(known.width, frame.width), height: min(known.height, frame.height))
-            return (proven == known ? nil : proven, false)
-        }
-        guard tracked[id]?.refusedSize == true else {
-            tracked[id]?.refusedSize = true
-            return (nil, true)
-        }
-        let limit = Size(width: wider ? actual.width : known.width, height: taller ? actual.height : known.height)
-        return (limit == known ? nil : limit, false)
-    }
-
-    func hide(_ id: WindowID) {
-        let corner = configuration.display.hidingCorner(for: state.displayID(of: id))
-        let width: Double
-        if corner.edge == .left {
-            // Left-edge hiding depends on the window's exact width: overestimating by even 2 pt
-            // puts the whole window off-screen and makes macOS snap it back into view.
-            if let liveSize = attempt(on: id, { window throws(AccessibilityFailure) in try window.size() }) {
-                tracked[id]?.knownSize = liveSize
-                width = liveSize.width
-            } else {
-                width = tracked[id]?.knownSize?.width ?? tracked[id]?.original.width ?? 0
-            }
-        } else {
-            width = 0
-        }
-        let point = corner.origin(forWindowWidth: width)
-        // Before the message, because its result may never be known: an app that does not
-        // answer in time can still make the move later.
-        let wasHidden = tracked[id]?.placement == .hidden
-        tracked[id]?.placement = .hidden
-        tracked[id]?.retriedOrigin = false
-        if !wasHidden {
-            tracked[id]?.rehideAttempts = 0
-        }
-        _ = attempt(on: id) { window throws(AccessibilityFailure) in try window.move(to: point) }
-    }
-
-    func focus(_ id: WindowID) -> Bool {
-        guard let processID = tracked[id]?.processID,
-              attempt(on: id, { window throws(AccessibilityFailure) in try window.raise() }) != nil
-        else { return false }
-        if NSRunningApplication(processIdentifier: processID)?.activate() != true,
-           let application = applications[processID]?.application
-        {
-            _ = attempt(processID) { () throws(AccessibilityFailure) in
-                try application.activate()
-            }
-        }
-        return true
-    }
-
-    func windowRef(for id: WindowID?) -> FocusTracker.WindowRef? {
-        guard let id, let processID = tracked[id]?.processID else { return nil }
-        return FocusTracker.WindowRef(window: id, processID: processID)
-    }
-
-    /// Raises `target` and records the transition in `focusTracker` only when raising succeeded.
-    @discardableResult
-    func raiseAndTrack(
-        _ target: WindowID,
-        outgoing: WindowID?,
-        awaitingArrival: Bool = true
-    ) -> Bool {
-        guard focus(target), let targetRef = windowRef(for: target) else { return false }
-        focusTracker.noteRaised(
-            target: targetRef,
-            outgoing: windowRef(for: outgoing),
-            awaitingArrival: awaitingArrival
-        )
-        return true
-    }
-
-    /// Gives windows the place the model has for them now, whatever they have on the screen.
-    func replace(_ ids: [WindowID]) {
-        guard !ids.isEmpty, ensureActiveUnlocked() else { return }
-        let presentation = Presentation(of: state)
-        let frames = presentation.frameByWindow
-        let hidden = Set(presentation.hidden)
-        let effects = ids.compactMap { id -> Effect? in
-            if let frame = frames[id] {
-                return .setFrame(id, frame)
-            }
-            return hidden.contains(id) ? .hide(id) : nil
-        }
-        step(apply(effects, raise: false, outgoingFocus: nil), raise: false)
-    }
-
-    func report() -> WindowEngineSnapshot {
-        let frames = Presentation(of: state).frameByWindow
-        let rows = tracked.sorted { $0.key < $1.key }
-            .filter(\.value.placement.isManagedInTree)
-            .map { id, known in
-                WindowEngineManagedWindow(id: id, processID: known.processID, frame: frames[id],
-                                          actual: attempt(on: id) { window throws(AccessibilityFailure) in try window.frame() })
-            }
-        return WindowEngineSnapshot(state: state, windows: rows)
     }
 }
 
-extension Presentation {
-    /// The frame of each window in view, by window.
-    var frameByWindow: [WindowID: Rect] {
-        Dictionary(frames.map { ($0.window, $0.frame) }) { first, _ in first }
+private extension Command {
+    /// True when the command acts on the focused window or focused display rather than switching
+    /// all connected displays to another workspace coordinate.
+    var targetsFocusedWindowOrDisplay: Bool {
+        switch self {
+        case .gotoWorkspace, .gridMove: false
+        case .focus, .focusDisplay, .move, .moveToDisplay, .split, .resize, .zoomIn, .zoomOut, .sendToWorkspace: true
+        }
     }
 }
