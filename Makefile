@@ -11,7 +11,8 @@ BUNDLE_ID := com.sagmans.sweetmx
 # Former bundle IDs, newest first, for one-time migration; keep in step with
 # `legacySources` in LegacyDataMigration.swift so `make install` blocks overlap.
 LEGACY_BUNDLE_IDS := com.assagman.bitekey com.assagman.applebox
-BUILD_ROOT := .build
+# Fixed build root; SwiftPM, bundle-app.sh, icon catalog guards, and `clean` all pin `.build`.
+override BUILD_ROOT := .build
 BUILD_DIR := $(BUILD_ROOT)/release
 APP_BUNDLE := $(BUILD_DIR)/$(APP_NAME).app
 VERSION ?= $(shell /usr/libexec/PlistBuddy -c "Print CFBundleVersion" Resources/Info.plist 2>/dev/null || echo "0.0.0")
@@ -351,6 +352,6 @@ version-bump:
 clean: stop
 	@echo "$(BLUE)Cleaning build artifacts...$(NC)"
 	@swift package clean 2>/dev/null || true
-	@rm -rf "$(BUILD_ROOT)" .swiftpm build DerivedData *.xcodeproj xcuserdata *.dSYM *.dSYM.zip
+	@rm -rf -- "$(BUILD_ROOT)" .swiftpm build DerivedData *.xcodeproj xcuserdata *.dSYM *.dSYM.zip
 	@find . -name ".DS_Store" -delete 2>/dev/null || true
 	@echo "$(GREEN)Cleaned$(NC)"
