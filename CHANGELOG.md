@@ -8,6 +8,21 @@ Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [1.2.5] - 2026-12-16
+
+### Changed
+
+- Modularized the launcher, clipboard history, Quick Scratchpad, settings, and
+  tiling window manager internals into acyclic single-responsibility modules
+  with strict main-actor clipboard isolation and simplified window-engine
+  lifecycle contracts
+- Hardened security boundaries by isolating the dynamic multitouch C-ABI loader
+  from gesture monitoring and isolating the Quick Scratchpad plain-text
+  pasteboard and drag overrides
+- Expanded automated characterization coverage across Quick Scratchpad Markdown
+  editing, settings persistence, and window-manager focus tracking, and
+  consolidated build, release preflight, and coverage-badge scripts
+
 ## [1.2.4] - 2026-12-15
 
 ### Changed
