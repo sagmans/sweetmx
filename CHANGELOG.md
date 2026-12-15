@@ -8,6 +8,25 @@ Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [1.2.3] - 2026-12-15
+
+### Fixed
+
+- Unplugging an external Main Display now preserves workspace split trees,
+  resize proportions, zoom, and hidden inactive workspaces on the remaining
+  Main Display, consolidating workspaces occupied on both displays into
+  side-by-side splits
+- Reconnecting an external monitor set as Main Display—or switching the Main
+  Display in System Settings—restores remembered two-display window ownership
+  across reconnects and restarts and moves the Main Display layout onto the
+  active Main Display
+- Locking macOS or waking displays onto the lock screen now pauses tiling
+  immediately without scrambling workspace assignments or overwriting saved
+  layouts, and resumes cleanly on unlock
+- Visible tiled windows now verify and re-settle out of overlapping positions
+  after moves and display transitions, and inactive-workspace windows pulled
+  back onto screen by macOS are automatically re-hidden
+
 ## [1.2.2] - 2026-12-14
 
 ### Fixed
