@@ -53,6 +53,7 @@ final class AppStatusMenuController: NSObject, NSMenuDelegate {
     }
 
     private let windowManager: WindowManagerController
+    private let hotkeyManager: HotkeyManager
     private let actions: Actions
     private let loginItemMenu = LoginItemMenu()
     private let pasteRelaunch = PasteRelaunchMenu()
@@ -62,7 +63,6 @@ final class AppStatusMenuController: NSObject, NSMenuDelegate {
     }
 
     private let logger = Logger(subsystem: LogSubsystem.name, category: "app")
-    private weak var hotkeyManager: HotkeyManager?
     private var statusItem: NSStatusItem?
     private var needsPasteRelaunch = false
 
@@ -77,8 +77,9 @@ final class AppStatusMenuController: NSObject, NSMenuDelegate {
         return windowManagerMenu.workspaceItem.title
     }
 
-    init(windowManager: WindowManagerController, actions: Actions) {
+    init(windowManager: WindowManagerController, hotkeyManager: HotkeyManager, actions: Actions) {
         self.windowManager = windowManager
+        self.hotkeyManager = hotkeyManager
         self.actions = actions
         super.init()
     }
@@ -89,8 +90,7 @@ final class AppStatusMenuController: NSObject, NSMenuDelegate {
     }
 
     /// Creates the system status bar item, wires submenu controllers, and performs the launch paste check.
-    func install(hotkeyManager: HotkeyManager) {
-        self.hotkeyManager = hotkeyManager
+    func install() {
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         if let button = item.button, let icon = statusIconImage() {
             button.image = icon
@@ -133,7 +133,7 @@ final class AppStatusMenuController: NSObject, NSMenuDelegate {
 
     /// Rebuilds the Global Shortcuts submenu and publishes the updated spoken shortcut help text.
     func refreshShortcutMenu() {
-        guard let hotkeyManager, let item = statusItem?.menu?.item(withTitle: MenuTitle.shortcuts) else { return }
+        guard let item = statusItem?.menu?.item(withTitle: MenuTitle.shortcuts) else { return }
         let menu = NSMenu(title: MenuTitle.shortcuts)
         for mode in HotkeyMode.allCases {
             let title: String = switch mode {
@@ -142,7 +142,7 @@ final class AppStatusMenuController: NSObject, NSMenuDelegate {
             case .scratchpad: MenuTitle.scratchpad
             }
             let modeItem = NSMenuItem(title: title, action: nil, keyEquivalent: "")
-            modeItem.submenu = shortcutOptions(for: mode, title: title, manager: hotkeyManager)
+            modeItem.submenu = shortcutOptions(for: mode, title: title)
             menu.addItem(modeItem)
         }
         item.submenu = menu
@@ -224,14 +224,14 @@ final class AppStatusMenuController: NSObject, NSMenuDelegate {
     }
 
     @objc private func retryShortcutsFromMenu() {
-        hotkeyManager?.start()
+        hotkeyManager.start()
         refreshShortcutMenu()
     }
 
-    private func shortcutOptions(for mode: HotkeyMode, title: String, manager: HotkeyManager) -> NSMenu {
+    private func shortcutOptions(for mode: HotkeyMode, title: String) -> NSMenu {
         let menu = NSMenu(title: title)
-        let preferred = manager.preferredPreset(for: mode)
-        let active = manager.activePreset(for: mode)
+        let preferred = hotkeyManager.preferredPreset(for: mode)
+        let active = hotkeyManager.activePreset(for: mode)
         if active != preferred {
             menu.addItem(NSMenuItem(title: "\(preferred.keyChord.symbolLabel) unavailable", action: nil, keyEquivalent: ""))
         }
@@ -249,7 +249,7 @@ final class AppStatusMenuController: NSObject, NSMenuDelegate {
     }
 
     @objc private func chooseShortcutFromMenu(_ item: NSMenuItem) {
-        guard let choice = item.representedObject as? ShortcutChoice, let hotkeyManager else { return }
+        guard let choice = item.representedObject as? ShortcutChoice else { return }
         let outcome = hotkeyManager.choose(choice.preset, for: choice.mode)
         refreshShortcutMenu()
         let detail: String

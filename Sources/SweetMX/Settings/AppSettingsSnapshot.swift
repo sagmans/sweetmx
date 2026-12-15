@@ -14,7 +14,6 @@ struct AppSettingsSnapshot: Codable, Equatable, Sendable {
     enum Limit {
         static let maxBytes = 64 * 1024
         static let bundleDigestLength = 64
-        static let tempPrefix = ".app-settings-"
         static let bundlePathExtension = "app"
         static let hexByteFormat = "%02x"
         static let asciiZero: UInt8 = 0x30

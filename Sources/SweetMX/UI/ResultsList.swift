@@ -101,7 +101,7 @@ struct ResultsList: View {
                             if let title = header(at: index, in: shownHeaders) {
                                 sectionHeader(title)
                             }
-                            container(index: index, id: row.id, style: style) { isSelected in
+                            container(index: index, id: .application(row.id), style: style) { isSelected in
                                 AppRow(data: row, isSelected: isSelected).equatable()
                             }
                             .transition(arrival(at: index))
@@ -116,7 +116,7 @@ struct ResultsList: View {
                             if let title = header(at: index, in: shownHeaders) {
                                 sectionHeader(title)
                             }
-                            container(index: index, id: row.id, style: style) { isSelected in
+                            container(index: index, id: .clipboard(row.id), style: style) { isSelected in
                                 ThumbnailClipRow(data: row, isSelected: isSelected, clips: model.clips, reference: referenceDate).equatable()
                             }
                             .transition(arrival(at: index))
@@ -205,7 +205,7 @@ struct ResultsList: View {
 
     /// Wraps a row with the selection capsule, pointer handling and accessibility traits. The selection is
     /// read inside `SelectableRow`, never here, so building rows does not depend on it.
-    private func container(index: Int, id: some Hashable, style: SelectionStyle, @ViewBuilder content: @escaping (Bool) -> some View) -> some View {
+    private func container(index: Int, id: LauncherRowID, style: SelectionStyle, @ViewBuilder content: @escaping (Bool) -> some View) -> some View {
         SelectableRow(
             flag: model.rowSelection.flag(at: index),
             selectionFlags: model.rowSelection,
@@ -215,17 +215,17 @@ struct ResultsList: View {
             // The row acts by its id, not the selection, so a search landing meanwhile cannot redirect it.
             onActivate: {
                 model.select(index)
-                model.activate(id: AnyHashable(id))
+                model.activate(id: id)
             },
             content: content
         )
         .id(id)
     }
 
-    private func rowID(at index: Int) -> AnyHashable? {
+    private func rowID(at index: Int) -> LauncherRowID? {
         switch model.mode {
-        case .applications: model.apps.rows.indices.contains(index) ? model.apps.rows[index].id : nil
-        case .clipboard: model.clips.rows.indices.contains(index) ? model.clips.rows[index].id : nil
+        case .applications: model.apps.rows.indices.contains(index) ? .application(model.apps.rows[index].id) : nil
+        case .clipboard: model.clips.rows.indices.contains(index) ? .clipboard(model.clips.rows[index].id) : nil
         }
     }
 

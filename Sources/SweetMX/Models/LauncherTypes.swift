@@ -12,6 +12,13 @@ nonisolated enum SearchMode: Sendable {
     case clipboard
 }
 
+/// Typed identity of a visible launcher row across both modes, avoiding `AnyHashable` boxing
+/// and runtime downcasting when preserving selection or activating a clicked row.
+nonisolated enum LauncherRowID: Hashable, Sendable {
+    case application(String)
+    case clipboard(UUID)
+}
+
 /// Why the launcher session ended, letting the shell decide whether to restore focus to an in-process panel.
 nonisolated enum LauncherDismissReason: Equatable, Sendable {
     case cancelled

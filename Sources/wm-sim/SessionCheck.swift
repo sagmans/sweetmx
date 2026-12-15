@@ -285,7 +285,7 @@ enum SessionCheck {
 
     private typealias BrokenSnapshotBuilder = @Sendable (inout SeededGenerator) -> WMSessionSnapshot
 
-    private static let brokenTreeBuilders: [BrokenSnapshotBuilder] = [
+    private static let brokenSnapshotBuilders: [BrokenSnapshotBuilder] = [
         { _ in snapshotFixture(version: 99) },
         { generator in snapshotFixture(bootSessionID: invalidBootIDs[generator.index(below: invalidBootIDs.count)]) },
         { _ in snapshotFixture(focusedDisplay: 0) },
@@ -294,9 +294,6 @@ enum SessionCheck {
         { _ in snapshotFixture(root: BrokenFixture.validSplit, viewRoot: 1, focus: 2, windows: [BrokenFixture.meta1, BrokenFixture.meta2]) },
         { _ in snapshotFixture(root: BrokenFixture.validSplit, viewRoot: 0, focus: 0, windows: [BrokenFixture.meta1, BrokenFixture.meta2]) },
         makeBadWeightSnapshot,
-    ]
-
-    private static let brokenMetadataBuilders: [BrokenSnapshotBuilder] = [
         { _ in snapshotFixture(root: BrokenFixture.emptySplit, viewRoot: 0, focus: 0) },
         { _ in
             let slot = WMSessionSnapshot.FullScreenSlotRecord(windowID: 1, workspace: .origin, displayID: 1, location: .soleRoot)
@@ -335,20 +332,8 @@ enum SessionCheck {
     /// Generates structurally broken or out-of-bounds `WMSessionSnapshot` values covering every
     /// validation guard (version, IDs, weights, depth, references, metadata, non-finite values).
     private static func makeBrokenSnapshot(_ generator: inout SeededGenerator) -> WMSessionSnapshot {
-        let total = brokenTreeBuilders.count + brokenMetadataBuilders.count
-        let kind = generator.index(below: total)
-        if kind < brokenTreeBuilders.count {
-            return makeBrokenTreeSnapshot(kind: kind, generator: &generator)
-        }
-        return makeBrokenMetadataSnapshot(kind: kind - brokenTreeBuilders.count, generator: &generator)
-    }
-
-    private static func makeBrokenTreeSnapshot(kind: Int, generator: inout SeededGenerator) -> WMSessionSnapshot {
-        brokenTreeBuilders[kind](&generator)
-    }
-
-    private static func makeBrokenMetadataSnapshot(kind: Int, generator: inout SeededGenerator) -> WMSessionSnapshot {
-        brokenMetadataBuilders[kind](&generator)
+        let kind = generator.index(below: brokenSnapshotBuilders.count)
+        return brokenSnapshotBuilders[kind](&generator)
     }
 
     private static func makeBadWeightSnapshot(_ generator: inout SeededGenerator) -> WMSessionSnapshot {

@@ -1,10 +1,11 @@
 // Root observable launcher facade coordinating modes, selection, actions, and submodels.
 //
-// Delegates async search generation, Return/pointer activation, selection-preservation policy, and
-// background refresh observers to `LauncherSearchCoordinator` while consuming leaf `LauncherTypes`.
+// Delegates async search generation, Return-key readiness waiting, selection-preservation policy,
+// and background refresh observers to `LauncherSearchCoordinator` while consuming leaf `LauncherTypes`.
 
 import AppKit
 import Observation
+import OSLog
 
 /// Mode, query, selection and status for the launcher, in terms of intents rather than views.
 ///
@@ -45,7 +46,8 @@ final class LauncherModel {
     }
 
     @ObservationIgnored private let searchCoordinator: LauncherSearchCoordinator
-    @ObservationIgnored private var selectedRowID: AnyHashable?
+    @ObservationIgnored private let logger = Logger(subsystem: LogSubsystem.name, category: "launcher")
+    @ObservationIgnored private var selectedRowID: LauncherRowID?
     @ObservationIgnored private var isResettingResults = false
 
     init(
@@ -191,12 +193,7 @@ final class LauncherModel {
     }
 
     private func startSearch(preservingSelection: Bool, immediately: Bool) {
-        searchCoordinator.startSearch(
-            mode: mode,
-            query: query,
-            preservingSelection: preservingSelection,
-            immediately: immediately
-        )
+        searchCoordinator.startSearch(mode: mode, query: query, preservingSelection: preservingSelection, immediately: immediately)
     }
 
     /// Re-runs the current query after the underlying data changed, keeping the user's row if it survives.
@@ -231,17 +228,17 @@ final class LauncherModel {
         selectedRowID = index.flatMap(rowID(at:))
     }
 
-    private func rowID(at index: Int) -> AnyHashable? {
+    private func rowID(at index: Int) -> LauncherRowID? {
         switch mode {
-        case .clipboard: clips.rows.indices.contains(index) ? clips.rows[index].id : nil
-        case .applications: apps.rows.indices.contains(index) ? apps.rows[index].id : nil
+        case .clipboard: clips.rows.indices.contains(index) ? .clipboard(clips.rows[index].id) : nil
+        case .applications: apps.rows.indices.contains(index) ? .application(apps.rows[index].id) : nil
         }
     }
 
-    private var rowIDs: [AnyHashable] {
+    private var rowIDs: [LauncherRowID] {
         switch mode {
-        case .clipboard: clips.rows.map(\.id)
-        case .applications: apps.rows.map(\.id)
+        case .clipboard: clips.rows.map { .clipboard($0.id) }
+        case .applications: apps.rows.map { .application($0.id) }
         }
     }
 
@@ -249,25 +246,46 @@ final class LauncherModel {
 
     /// Launches the highlighted app or pastes the highlighted clip, then dismisses on success.
     ///
-    /// Return acts on what was typed, so a search still in flight finishes first; the row is then named by
-    /// its stable identity at that moment, so later list changes cannot redirect the action.
+    /// Return waits for any in-flight search so later list changes cannot redirect the action.
     func activateSelection() {
         searchCoordinator.activateWhenReady(
             currentMode: { [weak self] in self?.mode },
-            perform: { [weak self] in
-                guard let self, let index = selection, index < resultCount, let id = rowID(at: index) else { return }
-                searchCoordinator.activateItem(id: id, mode: mode, cancelPending: false) { [weak self] in
-                    self?.onDismiss(.completed)
-                }
-            }
+            perform: { [weak self] in self?.activateCurrentRow() }
         )
     }
 
-    /// Launches the app or pastes the clip the pointer double-clicked, named by its row identity.
-    func activate(id: AnyHashable) {
-        searchCoordinator.activateItem(id: id, mode: mode, cancelPending: true) { [weak self] in
-            self?.onDismiss(.completed)
+    /// Launches the app or pastes the clip the pointer double-clicked, cancelling in-flight searches
+    /// first so a landing refresh cannot redirect the click.
+    func activate(id: LauncherRowID) {
+        searchCoordinator.cancelWork()
+        switch (mode, id) {
+        case let (.applications, .application(bundlePath)) where apps.rows.contains { $0.id == bundlePath }:
+            Task { [apps] in _ = await apps.launch(bundlePath: bundlePath) }
+        case let (.clipboard, .clipboard(clipID)):
+            if !clips.replay(id: clipID, pasteAutomatically: true, dismiss: { onDismiss(.completed) }) {
+                logStalePointerActivation()
+            }
+        case (.applications, _), (.clipboard, _):
+            logStalePointerActivation()
         }
+    }
+
+    private func activateCurrentRow() {
+        guard let index = selection else { return }
+        switch mode {
+        case .clipboard where clips.rows.indices.contains(index):
+            clips.replay(id: clips.rows[index].id, pasteAutomatically: true) { onDismiss(.completed) }
+        case .applications where apps.rows.indices.contains(index):
+            let bundlePath = apps.rows[index].id
+            Task { [apps] in _ = await apps.launch(bundlePath: bundlePath) }
+        case .clipboard, .applications:
+            break
+        }
+    }
+
+    /// Only the mode is logged: row IDs are clip UUIDs or bundle paths, and neither may reach the log.
+    private func logStalePointerActivation() {
+        logger.info("Pointer activation skipped: row no longer listed, mode=\(String(describing: self.mode), privacy: .public)")
     }
 
     /// Copies the highlighted clip without pasting. Returns whether the key press was consumed, which in
@@ -289,15 +307,15 @@ final class LauncherModel {
 
     /// The selected clip's identity is stable across live history updates while a prompt is open.
     var selectedClipID: UUID? {
-        guard mode == .clipboard else { return nil }
-        return selectedRowID as? UUID
+        guard mode == .clipboard, case let .clipboard(id) = selectedRowID else { return nil }
+        return id
     }
 
     /// The highlighted app's bundle path, which is its row identity. Read from the selection so a prompt
     /// opened by key or menu always names the row the person sees highlighted.
     var selectedAppPath: String? {
-        guard mode == .applications else { return nil }
-        return selectedRowID as? String
+        guard mode == .applications, case let .application(path) = selectedRowID else { return nil }
+        return path
     }
 
     /// Highlights the row now showing the app at `path` and returns its index, or returns nil and changes
@@ -311,7 +329,7 @@ final class LauncherModel {
     }
 
     /// A confirmation only applies while its clipboard session is still open.
-    func removeClips(_ removal: ClipboardManager.HistoryRemoval) {
+    func removeClips(_ removal: ClipboardHistoryRemoval) {
         guard isPresented, mode == .clipboard else { return }
         clips.remove(removal)
     }
@@ -356,7 +374,7 @@ final class LauncherModel {
     }
 
     /// Shows precomputed clipboard matches, for snapshot fixtures that bypass the history.
-    func setClipboardMatches(_ matches: [ClipboardManager.ClipboardSearchMatch], query: String = "") {
+    func setClipboardMatches(_ matches: [ClipboardSearchMatch], query: String = "") {
         mode = .clipboard
         resetResults { clips.setMatches(matches, query: query) }
     }
@@ -399,10 +417,7 @@ final class LauncherModel {
         apps.onRecentsChanged = { [weak self] in
             guard let self, isPresented, mode == .applications,
                   query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
-            searchCoordinator.preservesSelectionOnPublish = true
-            apps.showRecents()
-            // Nothing is published when no index exists yet, and the flag must not outlive this refresh.
-            searchCoordinator.preservesSelectionOnPublish = false
+            searchCoordinator.withPreservedSelection { apps.showRecents() }
         }
     }
 

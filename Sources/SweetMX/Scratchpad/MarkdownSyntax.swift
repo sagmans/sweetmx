@@ -205,10 +205,15 @@ nonisolated enum MarkdownSyntax {
 
     /// Returns the inclusive range of parsed line indices touched by a UTF-16 selection.
     static func lineRange(in lines: [LineInfo], forUTF16Selection selection: NSRange) -> ClosedRange<Int> {
-        let start = lineIndex(in: lines, forUTF16Location: selection.location)
+        lineRange(count: lines.count, selection: selection) { NSMaxRange(lines[$0].range) }
+    }
+
+    /// Returns the inclusive range of sorted line indices touched by `selection`.
+    static func lineRange(count: Int, selection: NSRange, lineEnd: (Int) -> Int) -> ClosedRange<Int> {
+        let start = firstLineIndex(count: count, location: selection.location, lineEnd: lineEnd)
         guard selection.length > 0 else { return start ... start }
         let endLocation = max(selection.location, NSMaxRange(selection) - 1)
-        let end = lineIndex(in: lines, forUTF16Location: endLocation)
+        let end = firstLineIndex(count: count, location: endLocation, lineEnd: lineEnd)
         return start ... max(start, end)
     }
 

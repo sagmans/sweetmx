@@ -242,36 +242,31 @@ final class UninstallSheetModel {
         let workspace = dependencies.workspace
         loadTask = Task { [weak self] in
             guard let resolved = try? await UninstallInspection.resolve(path: path, resolver: resolver) else { return }
-            let outcome: UninstallInspection.Outcome
             switch resolved {
             case let .failure(refusal):
-                outcome = .refused(refusal)
+                guard !Task.isCancelled, let self else { return }
+                self.refusal = refusal
+                phase = .ready
+                onTitleChange(title)
             case let .success(target):
                 // Asked on the main actor between the two disk steps: the workspace is a main-actor seam,
                 // and the answer needs the bundle ID only the resolver knows.
                 let copies = workspace.urlsForApplications(withBundleIdentifier: target.bundleID)
-                guard let inspected = try? await UninstallInspection.inspect(
+                guard let report = try? await UninstallInspection.inspect(
                     target, library: library, fileSystem: fileSystem, installedApps: installedApps, registeredCopies: copies
-                ) else { return }
-                outcome = inspected
+                ), !Task.isCancelled, let self else { return }
+                apply(target: target, report: report)
             }
-            guard !Task.isCancelled, let self else { return }
-            apply(outcome)
         }
     }
 
-    private func apply(_ outcome: UninstallInspection.Outcome) {
-        switch outcome {
-        case let .refused(refusal):
-            self.refusal = refusal
-        case let .ready(target, appSize, items, notices):
-            self.target = target
-            appSizeBytes = appSize
-            self.notices = notices
-            rows = (items.filter { $0.lock == nil } + items.filter { $0.lock != nil }).map { Row(item: $0, isTicked: false) }
-            appIsRunning = dependencies.workspace.runningApplications(atBundleURL: target.bundleURL)
-                .contains { !$0.isTerminated }
-        }
+    private func apply(target: UninstallTarget, report: UninstallInspection.Report) {
+        self.target = target
+        appSizeBytes = report.appSize
+        notices = report.notices
+        rows = (report.items.filter { $0.lock == nil } + report.items.filter { $0.lock != nil }).map { Row(item: $0, isTicked: false) }
+        appIsRunning = dependencies.workspace.runningApplications(atBundleURL: target.bundleURL)
+            .contains { !$0.isTerminated }
         phase = .ready
         onTitleChange(title)
     }

@@ -148,7 +148,7 @@ nonisolated extension MarkdownSyntax {
         let units = Array(text.utf16)
         let clamped = selection.clamped(toUTF16Length: units.count)
         let rawLines = splitLines(units)
-        let rangeIndices = rawLineRange(in: rawLines, forUTF16Selection: clamped)
+        let rangeIndices = lineRange(count: rawLines.count, selection: clamped) { NSMaxRange(rawLines[$0].range) }
 
         let spanStart = rawLines[rangeIndices.lowerBound].range.location
         let spanEnd = NSMaxRange(rawLines[rangeIndices.upperBound].range)
@@ -301,14 +301,6 @@ nonisolated extension MarkdownSyntax {
         case .paragraph, .heading, .blockquote, .codeFence, .codeBlockLine:
             return nil
         }
-    }
-
-    private static func rawLineRange(in lines: [RawLine], forUTF16Selection selection: NSRange) -> ClosedRange<Int> {
-        let start = firstLineIndex(count: lines.count, location: selection.location) { NSMaxRange(lines[$0].range) }
-        guard selection.length > 0 else { return start ... start }
-        let endLocation = max(selection.location, NSMaxRange(selection) - 1)
-        let end = firstLineIndex(count: lines.count, location: endLocation) { NSMaxRange(lines[$0].range) }
-        return start ... max(start, end)
     }
 
     private static func outdentWidth(_ units: [UInt16], lineStart: Int, lineEnd: Int) -> Int {

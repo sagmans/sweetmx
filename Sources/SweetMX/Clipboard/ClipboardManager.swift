@@ -8,9 +8,6 @@ import AppKit
 /// Polls the system pasteboard on the main actor, enforces privacy exclusions and source validation,
 /// and forwards accepted clips to `ClipboardHistoryStore`.
 final class ClipboardManager {
-    typealias HistoryRemoval = ClipboardHistoryRemoval
-    typealias ClipboardSearchMatch = SweetMX.ClipboardSearchMatch
-
     static let readAccessDidChange = Notification.Name("sweetmx.clipboardReadAccess.didChange")
     /// Posted after history changes so views refresh without polling; shared so poster and observers cannot drift.
     static let historyDidUpdate = ClipboardHistoryStore.historyDidUpdate
@@ -130,7 +127,7 @@ final class ClipboardManager {
     }
 
     /// Persists a confirmed single-clip or clear-all removal before pruning in-memory history.
-    func removeHistory(_ removal: HistoryRemoval, completion: @escaping @MainActor @Sendable (Bool) -> Void) {
+    func removeHistory(_ removal: ClipboardHistoryRemoval, completion: @escaping @MainActor @Sendable (Bool) -> Void) {
         historyStore.removeHistory(removal, completion: completion)
     }
 

@@ -7,10 +7,12 @@ import Foundation
 
 /// Runs uninstall target resolution and Library inspection on the global concurrent executor.
 enum UninstallInspection {
-    /// Result of resolving and inspecting an app bundle; plain values so it crosses back to MainActor.
-    nonisolated enum Outcome: Sendable {
-        case refused(UninstallRefusal)
-        case ready(target: UninstallTarget, appSize: Int64?, items: [RelatedItem], notices: [UninstallNotice])
+    /// Inspected size, related Library items, and notices for one confirmed uninstall target; plain
+    /// values so the report crosses back to the main actor cleanly.
+    nonisolated struct Report: Sendable {
+        let appSize: Int64?
+        let items: [RelatedItem]
+        let notices: [UninstallNotice]
     }
 
     /// Resolves the app bundle and verifies its code identity off the main actor.
@@ -32,7 +34,7 @@ enum UninstallInspection {
         fileSystem: FileSystemProtocol,
         installedApps: [ApplicationInfo]?,
         registeredCopies: [URL]
-    ) async throws -> Outcome {
+    ) async throws -> Report {
         try Task.checkCancellation()
         let homebrew = HomebrewReceipt.find(for: target, library: library, fileSystem: fileSystem)
         let items = RelatedItemScanner(fileSystem: fileSystem, library: library).scan(
@@ -45,6 +47,6 @@ enum UninstallInspection {
         let notices = UninstallNotice.notices(for: target, homebrew: homebrew, fileSystem: fileSystem)
         try Task.checkCancellation()
         let size = fileSystem.allocatedSize(at: target.bundleURL, limit: RelatedItemScanner.sizeEntryLimit)
-        return .ready(target: target, appSize: size, items: items, notices: notices)
+        return Report(appSize: size, items: items, notices: notices)
     }
 }

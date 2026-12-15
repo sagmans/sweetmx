@@ -134,18 +134,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
         }
         manager.externalConflict = { [weak self] chord in
-            self?.windowManager.activeBindingDescription(for: chord)
+            self?.windowManager.config.activeBindingDescription(for: chord)
         }
         hotkeyManager = manager
-        windowManager.reservedShortcuts = { [weak manager] in
+        windowManager.config.reservedShortcuts = { [weak manager] in
             manager?.reservedShortcuts() ?? ReservedShortcut.defaults
         }
 
-        let menuController = AppStatusMenuController(windowManager: windowManager, actions: makeMenuActions(launcher: launcher))
+        let menuController = AppStatusMenuController(
+            windowManager: windowManager,
+            hotkeyManager: manager,
+            actions: makeMenuActions(launcher: launcher)
+        )
         statusMenuController = menuController
         menuController.reconcileLoginItem(with: settings)
         // The menu must be available even if macOS rejects every global shortcut.
-        menuController.install(hotkeyManager: manager)
+        menuController.install()
         manager.start()
         menuController.refreshShortcutMenu()
         return manager

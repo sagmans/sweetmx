@@ -141,11 +141,11 @@ final class SnapshotTests: XCTestCase {
 
     /// Matches with fixed copy times. They go straight to the model because the history drops clips older
     /// than its retention window, which would make any fixed date expire.
-    private func clipMatches(_ texts: [String] = Fixture.clipTexts, query: String = "") throws -> [ClipboardManager.ClipboardSearchMatch] {
+    private func clipMatches(_ texts: [String] = Fixture.clipTexts, query: String = "") throws -> [ClipboardSearchMatch] {
         try texts.enumerated().map { index, text in
             let item = try clip(text, copiedAt: Fixture.copyTimes[index % Fixture.copyTimes.count])
             let match = query.isEmpty ? nil : FuzzyMatcher.matchWithIndices(query: query, candidate: text)
-            return ClipboardManager.ClipboardSearchMatch(
+            return ClipboardSearchMatch(
                 item: item,
                 score: match?.score ?? 0,
                 matchedIndices: match?.matchedIndices ?? []

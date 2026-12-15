@@ -1,19 +1,19 @@
-// Async search generation, activation dispatch, publish selection policy, and background refresh wiring.
+// Async search generation, Return-key readiness waiting, selection policy, and background refresh wiring.
 //
-// Extracted from `LauncherModel` so race-sensitive task generation, Return-key waiting, pointer
-// activation validation, and NotificationCenter refresh observers live behind one dedicated
-// coordinator with no circular dependency on the root observable facade.
+// Extracted from `LauncherModel` so race-sensitive task generation, Return-key waiting, and
+// NotificationCenter refresh observers live behind one dedicated coordinator with no circular
+// dependency on the root observable facade.
 
 import Foundation
 import OSLog
 
-/// Coordinates in-flight asynchronous searches, selection-preservation handoff, Return/pointer
-/// activation, and background index/clipboard refresh notifications for `LauncherModel`.
+/// Coordinates in-flight asynchronous searches, selection-preservation handoff, Return-key
+/// readiness waiting, and background index/clipboard refresh notifications for `LauncherModel`.
 final class LauncherSearchCoordinator {
     /// The search a query change started. Awaiting it is how a caller knows the rows are final.
     private(set) var inFlightSearch: Task<Void, Never>?
     /// Whether the next published result set should preserve selection by row identity.
-    var preservesSelectionOnPublish = false
+    private var preservesSelectionOnPublish = false
 
     private let apps: AppSearchModel
     private let clips: ClipboardModel
@@ -27,7 +27,7 @@ final class LauncherSearchCoordinator {
     /// would each act and a doubled paste is lost. Cleared by cancellation so a later session starts clean.
     private var pendingActivation: UUID?
     private var observers: [NSObjectProtocol] = []
-    /// Logs superseded searches and stale pointer clicks using counts/modes only (never queries, clips, or paths).
+    /// Logs superseded searches using counts and elapsed time only (never queries, clips, or paths).
     private let logger = Logger(
         subsystem: LogSubsystem.name,
         category: "launcher"
@@ -115,13 +115,21 @@ final class LauncherSearchCoordinator {
         }
     }
 
+    /// Runs a synchronous publish step (such as reloading recents) while preserving the selected
+    /// row by identity, always clearing the flag on exit even when nothing publishes.
+    func withPreservedSelection(_ work: () -> Void) {
+        preservesSelectionOnPublish = true
+        defer { preservesSelectionOnPublish = false }
+        work()
+    }
+
     /// Resolves the post-publish row index, preserving `selectedRowID` only when the publish was a
     /// background refresh rather than a fresh user query.
     func nextSelectionAfterPublish(
         previousCount: Int,
         resultCount: Int,
-        selectedRowID: AnyHashable?,
-        rowIDs: [AnyHashable]
+        selectedRowID: LauncherRowID?,
+        rowIDs: [LauncherRowID]
     ) -> Int? {
         let preserving = preservesSelectionOnPublish
         preservesSelectionOnPublish = false
@@ -176,43 +184,6 @@ final class LauncherSearchCoordinator {
             guard currentMode() == modeAtPress else { return }
             perform()
         }
-    }
-
-    /// Launches the app or pastes the clip identified by `id` in `mode`. When `logIfMissing` is true
-    /// (pointer double-click), cancels in-flight searches first so a landing refresh cannot redirect the click.
-    func activateItem(
-        id: AnyHashable,
-        mode: SearchMode,
-        cancelPending: Bool,
-        onCompleted: @escaping () -> Void
-    ) {
-        if cancelPending {
-            cancelWork()
-        }
-        switch mode {
-        case .clipboard:
-            guard let clipID = id.base as? UUID,
-                  clips.replay(id: clipID, pasteAutomatically: true, dismiss: onCompleted)
-            else {
-                if cancelPending {
-                    logStaleActivation(mode: mode)
-                }
-                return
-            }
-        case .applications:
-            guard let bundlePath = id.base as? String,
-                  !cancelPending || apps.rows.contains(where: { $0.id == bundlePath })
-            else {
-                logStaleActivation(mode: mode)
-                return
-            }
-            Task { [apps] in _ = await apps.launch(bundlePath: bundlePath) }
-        }
-    }
-
-    /// Only the mode is logged: the id is a clip or a bundle path, and neither may reach the log.
-    private func logStaleActivation(mode: SearchMode) {
-        logger.info("Pointer activation skipped: row no longer listed, mode=\(String(describing: mode), privacy: .public)")
     }
 
     /// A superseded search must not clear the flag of the search that replaced it.

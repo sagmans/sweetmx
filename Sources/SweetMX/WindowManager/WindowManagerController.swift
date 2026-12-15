@@ -22,9 +22,6 @@ final class WindowManagerController {
         case needsPermission
     }
 
-    /// Outcome of a config load or reload attempt.
-    typealias ConfigReloadOutcome = WMConfigController.ReloadOutcome
-
     /// Formatted workspace status rendered in the macOS menu bar and SweetMX dropdown menu.
     struct WorkspaceIndicator: Equatable {
         let menuBarLabel: String
@@ -34,9 +31,6 @@ final class WindowManagerController {
     /// A new key, not the one the first switch wrote: that switch did nothing, so a choice made
     /// with it was never a choice to have windows moved.
     static let preferenceKey = "WindowManager.tiling"
-    static let configFileName = WMConfigController.configFileName
-    static let rescueFileName = WMConfigController.rescueFileName
-    static let sessionFileName = WMConfigController.sessionFileName
 
     private enum Timing {
         /// How long quitting waits for windows to go back. A hung app must not keep SweetMX alive.
@@ -53,11 +47,6 @@ final class WindowManagerController {
         }
     }
 
-    /// The last config load or reload failure while tiling is on; nil when the active config is clean.
-    var lastConfigError: String? {
-        configController.lastConfigError
-    }
-
     /// Active workspace indicator while tiling is on; nil while tiling is off.
     private(set) var workspaceIndicator: WorkspaceIndicator? {
         didSet {
@@ -66,73 +55,34 @@ final class WindowManagerController {
         }
     }
 
-    /// Mutually exclusive trackpad gesture notice surfaced in the status menu while tiling is on.
-    var gestureNotice: GestureNotice {
-        gestureCoordinator.notice
-    }
-
     /// Called on every change of `status`, so the menu always shows what is true.
     var onStatusChange: ((Status) -> Void)?
-    /// Called when a config error appears or clears, so the menu shows or hides the error line.
-    var onConfigErrorChange: ((String?) -> Void)?
     /// Called whenever the menu bar / dropdown workspace indicator changes or clears.
     var onWorkspaceIndicatorChange: ((WorkspaceIndicator?) -> Void)?
-    /// Called whenever trackpad gesture conflict or unavailability state changes.
-    var onGestureNoticeChange: ((GestureNotice) -> Void)?
-    /// Supplies SweetMX's active launcher shortcuts so colliding bindings are rejected with the owner name.
-    var reservedShortcuts: () -> [ReservedShortcut] {
-        get { configController.reservedShortcuts }
-        set { configController.reservedShortcuts = newValue }
-    }
 
     /// Called immediately when a bound window manager hotkey fires, before any window movement begins.
     var onHotkeyDispatched: ((KeyChord, BindingAction) -> Void)?
     /// Called immediately when a bound trackpad gesture dispatches, carrying recognition uptime ns.
     var onGestureDispatched: ((TrackpadGesture, BindingAction, UInt64) -> Void)?
 
-    private let preferences: UserDefaults
-    private let logger = Logger(subsystem: LogSubsystem.name, category: "window-manager")
-    private let configController: WMConfigController
-    private let eventBridge = WMSystemEventBridge()
-    private let gestureCoordinator: GestureCoordinator
+    /// Exposed read-only so `WindowManagerMenu`, `DevelopmentControl`, and `AppDelegate` read and
+    /// observe config state and Carbon hotkey bindings directly without pass-through relays.
+    let config: WMConfigController
+    /// Exposed read-only so `WindowManagerMenu` and `DevelopmentControl` read and observe gesture
+    /// status and conflict notices directly without pass-through relays.
+    let gestures: GestureCoordinator
     /// Read by the development control, which asks the engine for its state.
     private(set) var engine: WindowEngine?
+
+    private let preferences: UserDefaults
+    private let logger = Logger(subsystem: LogSubsystem.name, category: "window-manager")
+    private let eventBridge = WMSystemEventBridge()
     /// Active engine configuration while tiling is on; shares the exact app-management predicate.
     private var activeEngineConfiguration: WindowEngine.Configuration?
     /// Latest grid cell and zoom depth reported by the running engine.
     private var currentWorkspaceSummary: WorkspaceSummary?
     /// Counts the engines made, so a late message from an old one is not taken for the new one.
     private var engineCount = 0
-
-    /// Active validated config while tiling is on; nil while off or after a failed initial load.
-    var activeConfig: WMConfig? {
-        configController.activeConfig
-    }
-
-    /// Number of window manager hotkeys currently registered with Carbon.
-    var activeBindingsCount: Int {
-        configController.activeBindingsCount
-    }
-
-    /// Number of trackpad gestures currently bound from `window-manager.toml`.
-    var activeGestureBindingsCount: Int {
-        gestureCoordinator.activeBindingsCount
-    }
-
-    /// Current runtime status of the multitouch gesture monitor.
-    var touchStatus: TouchMonitor.Status {
-        gestureCoordinator.touchStatus
-    }
-
-    /// Number of validated per-app rules currently active from `window-manager.toml`.
-    var activeRulesCount: Int {
-        configController.activeRulesCount
-    }
-
-    /// Active workspace name/coordinate mapping, falling back to built-in defaults before load.
-    var activeWorkspaces: WorkspaceMap {
-        configController.activeWorkspaces
-    }
 
     /// What a check may change about the next start. A value with release defaults, so this
     /// type holds no code that exists in development builds only.
@@ -150,26 +100,15 @@ final class WindowManagerController {
 
     init(preferences: UserDefaults = .standard, fileManager: FileManager = .default) {
         self.preferences = preferences
-        configController = WMConfigController(fileManager: fileManager)
-        gestureCoordinator = GestureCoordinator(preferences: preferences, logSubsystem: LogSubsystem.name)
-        configController.onConfigErrorChange = { [weak self] error in
-            self?.onConfigErrorChange?(error)
-        }
-        gestureCoordinator.onNoticeChange = { [weak self] notice in
-            self?.onGestureNoticeChange?(notice)
-        }
+        config = WMConfigController(fileManager: fileManager)
+        gestures = GestureCoordinator(preferences: preferences, logSubsystem: LogSubsystem.name)
     }
 
     /// Re-inspects macOS trackpad preferences (read-only) so the menu guidance item disappears
     /// immediately once the user disables conflicting system gestures in System Settings.
     func refreshGestureConflicts() {
         guard status == .on else { return }
-        gestureCoordinator.refreshConflicts()
-    }
-
-    /// Description of an active window manager binding for `chord`, or nil if unbound.
-    func activeBindingDescription(for chord: KeyChord) -> String? {
-        configController.activeBindingDescription(for: chord)
+        gestures.refreshConflicts()
     }
 
     /// Reloads `window-manager.toml` and atomically swaps active bindings, gaps, and per-app rules.
@@ -177,13 +116,13 @@ final class WindowManagerController {
     /// On any parse, validation, conflict, or Carbon registration error, the previously active
     /// bindings, gaps, and rules remain untouched and one error is recorded and returned.
     @discardableResult
-    func reloadConfig() -> ConfigReloadOutcome {
+    func reloadConfig() -> WMConfigController.ReloadOutcome {
         guard let engine else {
             return .failed("the window manager is off")
         }
-        let previousGaps = configController.activeGaps
-        let previousRules = configController.activeRules
-        let outcome = configController.applyFromDisk(operation: .reload)
+        let previousGaps = config.activeGaps
+        let previousRules = config.activeRules
+        let outcome = config.applyFromDisk(operation: .reload)
         if case let .applied(loaded) = outcome {
             if loaded.gaps != previousGaps {
                 engine.setGaps(loaded.gaps)
@@ -191,7 +130,7 @@ final class WindowManagerController {
             if loaded.rules != previousRules {
                 engine.setRules(loaded.rules)
             }
-            gestureCoordinator.apply(loaded.bindings, interactiveEnable: false)
+            gestures.apply(loaded.bindings, interactiveEnable: false)
             refreshWorkspaceIndicator()
         }
         return outcome
@@ -211,7 +150,7 @@ final class WindowManagerController {
     /// starts, regardless of whether the window manager preference is currently on or off.
     func rescueCrashedWindowsOnLaunch() {
         WindowEngine.rescueOnLaunch(
-            rescueFileURL: configController.rescueFileURL(),
+            rescueFileURL: config.rescueFileURL(),
             display: Display.current(),
             logSubsystem: LogSubsystem.name,
             isTrusted: trustCheck(),
@@ -280,7 +219,7 @@ final class WindowManagerController {
         }
         engineCount += 1
         let number = engineCount
-        _ = configController.applyFromDisk(operation: .start)
+        _ = config.applyFromDisk(operation: .start)
         // Dispatch onto DispatchQueue.main directly so rapid workspace switches always deliver in
         // strict FIFO order without reordering stale indicators.
         let engine = WindowEngine(
@@ -291,7 +230,7 @@ final class WindowManagerController {
                 DispatchQueue.main.async { MainActor.assumeIsolated { self?.workspaceSummaryChanged(summary, number: number) } }
             }
         )
-        let engineConfig = configController.makeEngineConfiguration(
+        let engineConfig = config.makeEngineConfiguration(
             display: display,
             scope: overrides.scope,
             isTrusted: trustCheck(),
@@ -299,20 +238,20 @@ final class WindowManagerController {
         )
         self.engine = engine
         activeEngineConfiguration = engineConfig
-        configController.onAction = { [weak self] chord, action in
+        config.onAction = { [weak self] chord, action in
             self?.handleHotkey(chord: chord, action: action)
         }
-        gestureCoordinator.onAction = { [weak self] gesture, action, recognizedAtNs in
+        gestures.onAction = { [weak self] gesture, action, recognizedAtNs in
             self?.handleGesture(gesture: gesture, action: action, recognizedAtNs: recognizedAtNs)
         }
         // Register sleep/lock/unlock observers before enqueuing `engine.start` so an unlock
         // arriving right after a locked-at-launch defer is never missed.
-        eventBridge.start(engine: engine, gestureCoordinator: gestureCoordinator)
+        eventBridge.start(engine: engine, gestureCoordinator: gestures)
         engine.start(engineConfig, applications: NSWorkspace.shared.runningApplications.map(WMSystemEventBridge.application))
         currentWorkspaceSummary = WorkspaceSummary(coord: .origin, zoomDepth: 0)
         status = .on
-        if let bindings = configController.activeConfig?.bindings {
-            gestureCoordinator.apply(bindings, interactiveEnable: interactive)
+        if let bindings = config.activeConfig?.bindings {
+            gestures.apply(bindings, interactiveEnable: interactive)
         }
         refreshWorkspaceIndicator()
     }
@@ -348,7 +287,7 @@ final class WindowManagerController {
             workspaceIndicator = nil
             return
         }
-        let workspaces = activeWorkspaces
+        let workspaces = config.activeWorkspaces
         workspaceIndicator = WorkspaceIndicator(
             menuBarLabel: workspaces.menuBarLabel(for: summary),
             menuStatusLine: workspaces.menuStatusLine(for: summary)
@@ -356,9 +295,9 @@ final class WindowManagerController {
     }
 
     private func tearDown(forExit: Bool = false) {
-        configController.stop()
-        gestureCoordinator.onAction = nil
-        gestureCoordinator.stop(forExit: forExit)
+        config.stop()
+        gestures.onAction = nil
+        gestures.stop(forExit: forExit)
         currentWorkspaceSummary = nil
         workspaceIndicator = nil
         eventBridge.stop()

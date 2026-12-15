@@ -46,7 +46,7 @@ enum ClipboardRemovalPrompt {
     private static let logger = Logger(subsystem: LogSubsystem.name, category: "clipboard-confirmation")
 
     /// Binds the removal to the clip ID named when the sheet opens, since live capture can reorder results.
-    static func present(_ removal: ClipboardManager.HistoryRemoval, for model: LauncherModel, over window: NSWindow?) {
+    static func present(_ removal: ClipboardHistoryRemoval, for model: LauncherModel, over window: NSWindow?) {
         guard model.isPresented, model.mode == .clipboard, let window, window.attachedSheet == nil else { return }
         switch removal {
         case let .item(id):

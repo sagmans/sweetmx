@@ -394,7 +394,7 @@ final class AppSettingsStoreTests: XCTestCase {
     private func writePrivateData(_ data: Data) {
         let outcome = PrivateFileStore.write(
             data, to: fileURL,
-            tempPrefix: AppSettingsSnapshot.Limit.tempPrefix, maxBytes: AppSettingsSnapshot.Limit.maxBytes
+            tempPrefix: AppSettingsStore.tempPrefix, maxBytes: AppSettingsSnapshot.Limit.maxBytes
         )
         XCTAssertEqual(outcome, .written)
     }

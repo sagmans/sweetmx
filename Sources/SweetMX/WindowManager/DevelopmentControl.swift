@@ -292,7 +292,7 @@
         private func run(_ text: String) async -> ControlSocket.Reply {
             let command: Command
             do {
-                command = try CommandText.command(text, workspaces: controller.activeWorkspaces)
+                command = try CommandText.command(text, workspaces: controller.config.activeWorkspaces)
             } catch {
                 return .failed(error.message)
             }
@@ -347,7 +347,7 @@
         }
 
         private func encode(snapshot: WindowEngine.Snapshot?) -> ControlSocket.Reply {
-            let workspaces = controller.activeWorkspaces
+            let workspaces = controller.config.activeWorkspaces
             let state = snapshot?.state
             let currentWorkspace = state.map { ReportWorkspace(summary: $0.workspaceSummary, workspaces: workspaces) }
             let workspaceCells = state.map { activeState in
@@ -366,12 +366,12 @@
             } ?? []
             let report = Report(
                 status: statusText,
-                bindingsCount: controller.activeBindingsCount,
-                gestureBindingsCount: controller.activeGestureBindingsCount,
-                gesturesStatus: controller.touchStatus.summaryText,
-                gestureConflicts: controller.gestureNotice.conflicts.map(\.settingName),
-                rulesCount: controller.activeRulesCount,
-                configError: controller.lastConfigError,
+                bindingsCount: controller.config.activeBindingsCount,
+                gestureBindingsCount: controller.gestures.activeBindingsCount,
+                gesturesStatus: controller.gestures.touchStatus.summaryText,
+                gestureConflicts: controller.gestures.notice.conflicts.map(\.settingName),
+                rulesCount: controller.config.activeRulesCount,
+                configError: controller.config.lastConfigError,
                 launcherShortcuts: launcherShortcuts(),
                 menuBarTitle: menuBarTitle(),
                 menuWorkspaceLine: menuWorkspaceLine(),

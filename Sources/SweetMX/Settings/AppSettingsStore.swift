@@ -11,6 +11,8 @@ import WMPlatform
 /// Synchronizes `app-settings.json` with `UserDefaults` and `LoginItemMenu` using `PrivateFileStore`.
 final class AppSettingsStore {
     static let fileName = "app-settings.json"
+    /// Temp-file prefix used for atomic same-directory replacement via `PrivateFileStore`.
+    static let tempPrefix = ".app-settings-"
     /// Marker recorded in `UserDefaults` once a domain has been reconciled with `app-settings.json`.
     /// Distinguishes an individual `defaults delete com.sagmans.sweetmx Uninstall.enabled` (marker
     /// stays set, so the deletion is honored) from a full domain reset or fresh Mac (marker is
@@ -163,7 +165,7 @@ final class AppSettingsStore {
         switch PrivateFileStore.write(
             data,
             to: fileURL,
-            tempPrefix: AppSettingsSnapshot.Limit.tempPrefix,
+            tempPrefix: Self.tempPrefix,
             maxBytes: AppSettingsSnapshot.Limit.maxBytes
         ) {
         case .written:

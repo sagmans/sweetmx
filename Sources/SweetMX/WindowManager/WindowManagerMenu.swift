@@ -57,15 +57,15 @@ final class WindowManagerMenu: NSObject {
         permissionItem.target = self
         permissionItem.toolTip = Title.permissionHelp
         controller.onStatusChange = { [weak self] in self?.show($0) }
-        controller.onConfigErrorChange = { [weak self] in self?.showConfigError($0) }
-        controller.onGestureNoticeChange = { [weak self] in self?.showGestureNotice($0) }
+        controller.config.onConfigErrorChange = { [weak self] in self?.showConfigError($0) }
+        controller.gestures.onNoticeChange = { [weak self] in self?.showGestureNotice($0) }
         controller.onWorkspaceIndicatorChange = { [weak self] indicator in
             self?.showWorkspace(indicator)
             onWorkspaceChange()
         }
         show(controller.status)
-        showConfigError(controller.lastConfigError)
-        showGestureNotice(controller.gestureNotice)
+        showConfigError(controller.config.lastConfigError)
+        showGestureNotice(controller.gestures.notice)
         showWorkspace(controller.workspaceIndicator)
     }
 

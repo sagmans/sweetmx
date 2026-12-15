@@ -304,7 +304,7 @@ final class ClipboardModel {
 
     /// Updates the visible list immediately on confirmation while storage persists in the background,
     /// then restores still-stored clips with an error banner if persistence fails.
-    func remove(_ removal: ClipboardManager.HistoryRemoval) {
+    func remove(_ removal: ClipboardHistoryRemoval) {
         guard let manager else {
             removalStatus = .error(DesignTokens.Copy.removalFailed)
             return
@@ -349,7 +349,7 @@ final class ClipboardModel {
     }
 
     /// Drops removed rows synchronously so deletion updates the list and selection in the same turn.
-    private func dropRows(for removal: ClipboardManager.HistoryRemoval) {
+    private func dropRows(for removal: ClipboardHistoryRemoval) {
         let previousCount = rows.count
         switch removal {
         case let .item(id):
