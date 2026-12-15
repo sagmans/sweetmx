@@ -54,11 +54,7 @@ EOF
 }
 
 emit_badge() {
-	command -v jq >/dev/null 2>&1 || {
-		printf 'Error: jq is required for --badge (brew install jq)\n' >&2
-		exit 1
-	}
-
+	# `main` verifies jq before running the coverage test suite so missing jq fails fast.
 	local coverage_path
 	coverage_path="$(swift test --show-codecov-path)"
 	if [ -z "$coverage_path" ] || [ ! -f "$coverage_path" ]; then

@@ -7,13 +7,12 @@ import Foundation
 @MainActor
 final class UninstallSheetFixture {
     enum Path {
-        static let home = "/Users/testuser"
-        static let library = "/Users/testuser/Library"
-        static let appFolder = "/Applications"
+        static let home = UninstallTestFixtures.Path.home
+        static let library = UninstallTestFixtures.Path.library
+        static let appFolder = UninstallTestFixtures.Path.appFolder
         static let app = "/Applications/Sample.app"
         static let bundleID = "com.example.sample"
         static let displayName = "Sample"
-        static let infoPlist = "/Applications/Sample.app/Contents/Info.plist"
         static let bundleLibrary = "/Applications/Sample.app/Contents/Library"
         static let systemExtensions = "/Applications/Sample.app/Contents/Library/SystemExtensions"
         static let systemExtension = "/Applications/Sample.app/Contents/Library/SystemExtensions/com.example.sample.filter.systemextension"
@@ -22,13 +21,10 @@ final class UninstallSheetFixture {
         static let nameMatch = "/Users/testuser/Library/Application Support/Sample"
         static let container = "/Users/testuser/Library/Containers/com.example.sample"
         static let homebrewItem = "/Users/testuser/Library/WebKit/com.example.sample.helper"
-        static let caskroom = "/opt/homebrew/Caskroom"
         static let caskToken = "sample"
-        static let caskVersion = "1.0"
         static let appFileName = "Sample.app"
-        static let metadata = ".metadata"
-        static let receipt = ".metadata/INSTALL_RECEIPT.json"
         static let homebrewZapPath = "~/Library/WebKit/com.example.sample.helper"
+        static let homebrewZapTrashKey = "trash"
         /// Folders besides Preferences and Caches where the scan finds bundle ID items.
         static let extraBundleIDFolders = ["HTTPStorages", "WebKit", "Logs", "Application Support"]
         static let preferences = "Preferences"
@@ -44,8 +40,6 @@ final class UninstallSheetFixture {
         static let cache: Int64 = 82_000_000
         static let homebrewItem: Int64 = 1_200_000
     }
-
-    private static let plistKey = "CFBundleIdentifier"
 
     /// Mutable box captured by the launcher's single `UninstallDependencies` closure so tests can
     /// switch index readiness after init without passing a second seam graph.
@@ -100,10 +94,7 @@ final class UninstallSheetFixture {
         )
         fileSystem.writableDirectories.insert(Path.appFolder)
         fileSystem.addFile(at: Path.app, isDirectory: true)
-        let info = try? PropertyListSerialization.data(
-            fromPropertyList: [Self.plistKey: bundleID], format: .xml, options: 0
-        )
-        fileSystem.addFile(at: Path.infoPlist, contents: info)
+        try? UninstallTestFixtures.installInfoPlist(at: Path.app, bundleID: bundleID, in: fileSystem)
         fileSystem.allocatedSizes[Path.app] = Size.app
         identity.setIdentifier(bundleID, forBundleAt: URL(fileURLWithPath: Path.app))
     }
@@ -173,19 +164,17 @@ final class UninstallSheetFixture {
     /// A cask receipt whose cleanup list names a helper folder, which the scan lists as a locked
     /// Homebrew row because its name only extends the bundle ID.
     func addHomebrew() throws {
-        let receipt: [String: Any] = [
-            "uninstall_artifacts": [["app": [Path.appFileName]], ["zap": [["trash": [Path.homebrewZapPath]]]]],
-        ]
-        let root = URL(fileURLWithPath: Path.caskroom)
-        let token = root.appendingPathComponent(Path.caskToken)
-        let version = token.appendingPathComponent(Path.caskVersion)
-        let link = version.appendingPathComponent(Path.appFileName)
-        fileSystem.directoryContents[root] = [token]
-        fileSystem.directoryContents[token] = [token.appendingPathComponent(Path.metadata), version]
-        fileSystem.directoryContents[version] = [link]
-        fileSystem.fileContents[token.appendingPathComponent(Path.receipt).path] = try JSONSerialization.data(withJSONObject: receipt)
-        fileSystem.symbolicLinks.insert(link.path)
-        fileSystem.resolvedPaths[link.path] = appURL
+        let receipt = try UninstallTestFixtures.homebrewReceiptJSON(
+            app: Path.appFileName,
+            zap: [Path.homebrewZapTrashKey: [Path.homebrewZapPath]]
+        )
+        UninstallTestFixtures.installHomebrewReceipt(
+            token: Path.caskToken,
+            json: receipt,
+            linkTarget: Path.app,
+            app: Path.appFileName,
+            in: fileSystem
+        )
         put(Path.homebrewItem, size: Size.homebrewItem)
     }
 

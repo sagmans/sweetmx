@@ -2,8 +2,8 @@
 # Included by Makefile after shared app and path variables are defined. See RELEASE.md.
 
 .PHONY: sign verify-sign check-adhoc check-cert notarize check-notarize \
-        check-notarize-creds notary-check zip dmg dist tag tag-push release ship \
-        cask cask-render cask-check _gh-release check-release-tools \
+        check-notarize-creds notary-check zip dmg dist preflight tag tag-push \
+        release ship cask cask-render cask-check _gh-release check-release-tools \
         check-release-notes record-release-inputs FORCE
 
 # --- Release Configuration ---
@@ -258,7 +258,7 @@ check-release-tools:
 	done
 
 preflight: check-release-tools check-cert check-notarize-creds
-	@bash "$(RELEASE_PREFLIGHT_SCRIPT)" "$(VERSION)" "$(NOTARIZE_PROFILE)" "$(REMOTE_TAG_TIMEOUT)"
+	@bash "$(RELEASE_PREFLIGHT_SCRIPT)" --prereqs-checked "$(VERSION)" "$(NOTARIZE_PROFILE)" "$(REMOTE_TAG_TIMEOUT)"
 
 tag:
 	@echo "$(BLUE)Creating git tag v$(VERSION)...$(NC)"

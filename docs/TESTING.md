@@ -68,7 +68,7 @@ SweetMX/
 ├── Tests/WMScenarios/       # WM scenario inputs, golden .expected outputs, config/, gestures/, invalid/
 ├── Tests/SweetMXBenchmarks/ # PerformanceGateTests, LauncherBenchmarks, WindowManagerBenchmarks, fixtures
 ├── Tests/SweetMXTests/
-│   ├── Fixtures/            # AppDirectoryFixture, ClipboardTestFixture, SnapshotTestHarness, UninstallTestFixtures
+│   ├── Fixtures/            # AppDirectoryFixture, ClipboardTestFixture, SnapshotTestHarness, UninstallSheetFixture, UninstallTestFixtures
 │   ├── Mocks/               # Thread-safe Mutex<State> MockFileSystem and system doubles
 │   ├── __Snapshots__/       # Golden light/dark PNGs for SnapshotTests & UninstallSheetSnapshotTests
 │   └── *Tests.swift         # Unit, integration, Markdown, FocusTracker, UI, snapshot, a11y, and uninstall suites
@@ -191,7 +191,7 @@ direct Trash and Finder hand-off paths plus pre-Finder symlink/identity checks.
 | `SystemUninstallSeamsTests.swift` | Real system adapters (links, permissions, sizes, signatures) on a temp folder without trashing |
 | `UninstallSheetModelTests.swift` | Two-way choice, `⌘A`, locked rows, button labels, selection filtering |
 | `UninstallSheetExecutionTests.swift` | Confirmation guards, app-index refresh, moving/leaving states, result hand-off |
-| `UninstallSheetFixture.swift` | Shared scripted Mac fixture used by sheet model and snapshot suites |
+| `Fixtures/UninstallSheetFixture.swift` | Shared scripted Mac fixture used by sheet model and snapshot suites |
 | `UninstallSheetSnapshotTests.swift` | Light/dark visual references for 7 sheet/result states via `SnapshotTestHarness` |
 | `LauncherPanelKeyRoutingTests.swift` | `⌘U` key routing in app search only, repeat ignore, clipboard pass-through |
 

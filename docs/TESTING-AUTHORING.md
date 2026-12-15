@@ -92,11 +92,8 @@ builders in `Tests/SweetMXTests/Fixtures/`:
 | `AppDirectoryFixture.swift` | Scripts standard scan roots (`/Applications`, `/System/Applications`, user `Applications`) and `.app` bundles on `MockFileSystem` | `ApplicationIndexerTests`, `SearchFlowIntegrationTests`, `LauncherModelTests` |
 | `ClipboardTestFixture.swift` | Pairs `MockPasteboard`, `MockFileSystem`, and synchronous polling helpers so clipboard tests stay deterministic without `RunLoop` sleeps | `ClipboardManagerTests`, `ClipboardManagerPersistenceAndSearchTests`, `ClipboardFlowIntegrationTests` |
 | `SnapshotTestHarness.swift` | Shared light/dark sRGB hosting, view settling, and `RECORD_SNAPSHOTS` recording helper | `SnapshotTests`, `UninstallSheetSnapshotTests` |
-| `UninstallTestFixtures.swift` | Shared `Info.plist`, Homebrew Caskroom receipt, and harness builders | `RelatedItemScanner*Tests`, `UninstallExecutor*Tests` |
-
-`Tests/SweetMXTests/UninstallSheetFixture.swift` provides the scripted Mac used
-by `UninstallSheetModelTests`, `UninstallSheetExecutionTests`, and
-`UninstallSheetSnapshotTests`.
+| `UninstallTestFixtures.swift` | Shared `Info.plist`, Homebrew Caskroom receipt, and harness builders | `RelatedItemScanner*Tests`, `UninstallExecutor*Tests`, `UninstallSheetFixture` |
+| `UninstallSheetFixture.swift` | Scripted Mac fixture used across uninstall sheet tests and snapshots | `UninstallSheetModelTests`, `UninstallSheetExecutionTests`, `UninstallSheetSnapshotTests` |
 
 ---
 
