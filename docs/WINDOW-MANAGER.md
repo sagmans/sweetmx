@@ -78,16 +78,24 @@ When **Window Manager** is turned on:
   workspace (`send`) preserves its display assignment inside the target
   workspace, and newly discovered windows stay on the display containing their
   frame.
-- **Display connect, disconnect, and resize:** Resolution or work-area changes
-  re-tile visible windows cleanly. Unplugging a monitor evacuates its windows in
-  every workspace onto the remaining primary monitor without losing or stranding
-  them, moves hidden windows to the remaining monitor's hiding corner, and
-  clamps restored frames into connected screen bounds. Reconnecting the monitor
-  returns evacuated windows to their prior display cleanly.
-- **Sleep and wake:** SweetMX pauses Accessibility churn on system and display
-  sleep (`willSleep` / `screensDidSleep`), flushes the crash-rescue snapshot,
-  and re-reconciles displays and frames after wake so macOS wake handshakes do
-  not scramble workspaces.
+- **Display connect, disconnect, Main Display switches, and resize:** Resolution
+  or work-area changes re-tile visible windows cleanly. Unplugging a Main
+  Display preserves every workspace, split tree, resize weight, and zoom state
+  on the remaining Main Display (consolidating dual-display workspaces into
+  side-by-side splits without flattening internal trees), keeps inactive
+  workspaces hidden via post-transition verification and hidden-escape healing,
+  and clamps restored frames into connected screen bounds. Plugging in an
+  external monitor designated as Main Display (same or different monitor) moves
+  the Main layout onto it while restoring secondary-display windows to the
+  built-in display (persisted across restarts in `wm-session.json`); switching
+  the Main Display in **System Settings → Displays** moves/swaps the Main layout
+  onto the new Main Display too.
+- **Sleep, lock screen, and wake:** SweetMX pauses Accessibility churn on system
+  sleep (`willSleep`), display sleep (`screensDidSleep`), screen lock
+  (`com.apple.screenIsLocked` / `CGSSessionScreenIsLocked`), and Fast User
+  Switching (`sessionDidResignActive`), flushes the crash-rescue and session
+  snapshots, stays paused if displays wake onto the lock screen, and reconciles
+  displays, frames, and hidden workspaces cleanly after unlock.
 - **Native macOS full screen:** When a tiled window enters native macOS full
   screen (`AXFullScreen`), it leaves the tiling tree immediately so its siblings
   expand cleanly and SweetMX never fights the full-screen Space. When it exits

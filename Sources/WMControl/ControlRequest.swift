@@ -11,6 +11,12 @@
             case permission
             /// The build crashes.
             case crash
+            /// The build behaves as if macOS locked the screen.
+            case lock
+            /// The build receives a display-wake signal (testing wake while still locked).
+            case wake
+            /// The build behaves as if macOS unlocked the screen.
+            case unlock
         }
 
         case query
@@ -44,7 +50,7 @@
             "\(Word.on) | \(Word.off)               start or stop tiling, for this run of the app only",
             "\(Word.reload)                 reload window-manager.toml and swap bindings atomically",
             "\(Word.launcher)               open and close the launcher; prints the time it took in ms",
-            "\(Word.fault) \(Fault.allCases.map(\.rawValue).joined(separator: "|")) act out a withdrawn permission, or a crash",
+            "\(Word.fault) \(Fault.allCases.map(\.rawValue).joined(separator: "|")) act out a fault or lock/unlock cycle",
         ]
 
         /// Nil for anything that is not a request: input from outside is checked in full here,

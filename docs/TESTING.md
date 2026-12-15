@@ -272,6 +272,7 @@ screen after each line. The run fails when the output is not equal to the
 | `multi-display.scn`                | Synced multi-display workspaces, per-display trees, evacuation, reconnect.   |
 | `display-focus-move.scn`           | `focus display`, `move display`, spatial ties, cross-display drag events.    |
 | `display-fullscreen.scn`           | Native full-screen exit returns to original display or primary + reconnect.  |
+| `display-main-migration.scn`       | Main-Display unplug consolidation, reconnect resurrection, Main switch.      |
 | `native-fullscreen.scn`            | Native full-screen leave expands siblings and exit returns to exact slot.    |
 | `session-replay-same-boot.scn`     | Same-boot replay restores workspaces, zoom, weights, and focus identically.  |
 | `session-replay-reboot.scn`        | Cross-reboot replay falls back to bundle+ordinal and prunes closed windows.  |
@@ -487,6 +488,7 @@ No check moves a window that it did not open.
 | `app_rule_placement`             | `[[rules]]` places TextEdit onto workspace `W` at start, then live reload to `float = true` releases it cleanly from the tree.                           |
 | `display_reconcile_smoke`        | `wmctl query` reports connected displays synced on one active workspace across switches and live gap reloads.                                            |
 | `multi_display_synced`           | Verifies `focus display`, `move display`, synced switches, and cross-display drag settle (full dual-display or single-display safe no-ops).              |
+| `screen_lock_and_overlap_heal`   | Re-hides escaped hidden windows, snaps overlapping tiles back, and preserves all workspaces across lock, wake-while-locked, and unlock.                  |
 
 `tile_three` uses TextEdit, which another window manager would also move. When
 AeroSpace runs, the check stops unless `WM_LIVE_USE_OTHER_MANAGER=1` lets it

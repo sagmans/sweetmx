@@ -8,6 +8,9 @@
 
 # Native macOS full-screen Space animations take ~1-2 seconds to complete.
 readonly FULLSCREEN_SECONDS=8
+# Longer than `TilingRun.Timing.wakeSettleDelay` (500 ms) so a spurious wake while locked
+# definitely reaches `completeWake` and proves tiling stayed paused.
+readonly WAKE_SETTLE_WAIT_SECONDS=0.7
 readonly RESCUE_DIR_MODE=700
 readonly RESCUE_FILE_MODE=600
 
@@ -223,4 +226,64 @@ check_multi_display_synced() {
 		fail 'dragging a tiled window onto display 2 did not reassign it to display 2' || return 1
 	jq -e --argjson d2 "$d2" --argjson focus "$d2_focus" '([.displays[] | select(.id == $d2)][0] | .focused and .focus == $focus)' "$scratch/query.json" >/dev/null ||
 		fail 'passive cross-display drag unexpectedly stole focus from display 2' || return 1
+}
+
+# ASG-1551 Live: hidden-window escape re-hiding, visible tile overlap snap-back,
+# and screen-lock / wake-while-locked / unlock preservation across workspaces.
+check_screen_lock_and_overlap_heal() {
+	local d1 hidden_id hidden_id2 right_id left_x left_y center_x center_y
+	start_windows --count 4 || return 1
+	start_app && tile "$window_pid" || return 1
+	[[ $(tiled_count) -eq 4 ]] || fail "expected 4 tiled windows, saw $(tiled_count)" || return 1
+
+	# Split across two workspaces: 2 windows on workspace 1, 2 windows hidden on workspace 2.
+	ctl 'do' send 2 >/dev/null || return 1
+	ctl 'do' send 2 >"$scratch/query.json" || return 1
+	[[ $(tiled_count) -eq 2 ]] || fail "expected 2 tiled windows on workspace 1, saw $(tiled_count)" || return 1
+	wait_for "$REACTION_SECONDS" frames_match "$window_pid" || fail 'workspace 1 frames did not settle' || return 1
+
+	d1=$(focused_display_id) || return 1
+	hidden_id=$(jq '[.windows[] | select(.frame == null)][0].id' "$scratch/query.json")
+	hidden_id2=$(jq '[.windows[] | select(.frame == null)][1].id' "$scratch/query.json")
+	windows_hidden "$window_pid" "$hidden_id" "$hidden_id2" || fail 'workspace 2 windows were not hidden off screen' || return 1
+
+	right_id=$(jq --argjson d1 "$d1" '[.windows[] | select(.frame and .display == $d1)] | sort_by(.frame.x) | .[1].id' "$scratch/query.json")
+	left_x=$(jq --argjson d1 "$d1" '[.windows[] | select(.frame and .display == $d1)] | sort_by(.frame.x) | .[0].frame.x | floor' "$scratch/query.json")
+	left_y=$(jq --argjson d1 "$d1" '[.windows[] | select(.frame and .display == $d1)] | sort_by(.frame.x) | .[0].frame.y | floor' "$scratch/query.json")
+	center_x=$(jq --argjson d1 "$d1" '([.displays[] | select(.id == $d1)][0].screen) | (.x + (.width / 3) | floor)' "$scratch/query.json")
+	center_y=$(jq --argjson d1 "$d1" '([.displays[] | select(.id == $d1)][0].screen) | (.y + (.height / 3) | floor)' "$scratch/query.json")
+
+	# Pull a hidden workspace-2 window into the middle of the visible display (simulating macOS
+	# WindowServer/AppKit clamping on display unplug or unlock): SweetMX must re-hide it cleanly.
+	probe move "$window_pid" "$hidden_id" "$center_x" "$center_y" || return 1
+	wait_for "$START_SECONDS" eval "windows_hidden $window_pid $hidden_id $hidden_id2 && query && [[ \$(tiled_count) -eq 2 ]] && frames_match $window_pid" ||
+		fail 'escaped hidden window was not re-hidden back off screen' || return 1
+
+	# Shove the right tiled window on top of the left tiled window (overlapping): SweetMX must
+	# snap it back into its non-overlapping split frame.
+	probe move "$window_pid" "$right_id" "$left_x" "$left_y" || return 1
+	wait_for "$START_SECONDS" eval "query && frames_match $window_pid && fills_display $d1" ||
+		fail 'overlapping tiled window did not snap back into its non-overlapping split' || return 1
+
+	# Lock the screen, displace a hidden window on screen, and send a spurious display wake while
+	# still locked: tiling must stay paused without re-hiding or destroying workspace assignments.
+	ctl fault lock >/dev/null || return 1
+	probe move "$window_pid" "$hidden_id" "$center_x" "$center_y" || return 1
+	ctl fault wake >/dev/null || return 1
+	sleep "$WAKE_SETTLE_WAIT_SECONDS"
+	! windows_hidden "$window_pid" "$hidden_id" ||
+		fail 'spurious wake while locked unexpectedly resumed tiling and re-hid the displaced window' || return 1
+	query || return 1
+	jq -e '.workspace.name == "1" and ([.workspaces[] | select(.name == "1") | .windows | length][0] == 2) and ([.workspaces[] | select(.name == "2") | .windows | length][0] == 2)' "$scratch/query.json" >/dev/null ||
+		fail 'screen lock or wake-while-locked disturbed workspace assignments' || return 1
+
+	# Unlock: tiling resumes, re-hides the displaced workspace-2 window, and keeps both workspaces
+	# cleanly split and non-overlapping.
+	ctl fault unlock >/dev/null || return 1
+	wait_for "$START_SECONDS" eval "windows_hidden $window_pid $hidden_id $hidden_id2 && query && [[ \$(tiled_count) -eq 2 ]] && frames_match $window_pid && fills_display $d1" ||
+		fail 'unlock did not re-hide displaced workspace-2 window and keep workspace 1 tiled' || return 1
+
+	ctl 'do' goto 2 >"$scratch/query.json" || return 1
+	wait_for "$REACTION_SECONDS" eval "query && [[ \$(tiled_count) -eq 2 ]] && frames_match $window_pid && fills_display $d1" ||
+		fail 'workspace 2 did not preserve both windows cleanly split after unlock' || return 1
 }

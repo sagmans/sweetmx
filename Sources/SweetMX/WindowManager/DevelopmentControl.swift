@@ -12,6 +12,7 @@
     /// Faults that a development build can act out on request, for the live checks.
     nonisolated enum DevelopmentFault {
         private static let withdrawn = Atomic<Bool>(false)
+        private static let locked = Atomic<Bool>(false)
 
         /// True after `wmctl fault permission`: the build behaves as if the user took the
         /// permission away, and the real permission is not touched.
@@ -19,8 +20,18 @@
             withdrawn.load(ordering: .relaxed)
         }
 
+        /// True between `wmctl fault lock` and `wmctl fault unlock`, allowing live checks to test
+        /// screen-lock pause and wake-while-locked guards without locking the developer's Mac.
+        static var screenLocked: Bool {
+            locked.load(ordering: .relaxed)
+        }
+
         static func withdrawPermission() {
             withdrawn.store(true, ordering: .relaxed)
+        }
+
+        static func setScreenLocked(_ value: Bool) {
+            locked.store(value, ordering: .relaxed)
         }
     }
 
@@ -203,6 +214,7 @@
             self.menuWorkspaceLine = menuWorkspaceLine
             self.exerciseLauncher = exerciseLauncher
             controller.overrides.permissionWithdrawn = { DevelopmentFault.permissionWithdrawn }
+            controller.overrides.screenLocked = { DevelopmentFault.screenLocked }
             controller.onHotkeyDispatched = { [weak self] chord, action in
                 let dispatchedAt = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
                 guard let self else { return }
@@ -311,6 +323,14 @@
                 DevelopmentFault.withdrawPermission()
             case .crash:
                 DispatchQueue.main.asyncAfter(deadline: .now() + Timing.crashDelay) { fatalError("crash requested over the control socket") }
+            case .lock:
+                DevelopmentFault.setScreenLocked(true)
+                controller.engine?.willSleep()
+            case .wake:
+                controller.engine?.didWake(display: Display.current())
+            case .unlock:
+                DevelopmentFault.setScreenLocked(false)
+                controller.engine?.didWake(display: Display.current())
             }
             return .ok()
         }
