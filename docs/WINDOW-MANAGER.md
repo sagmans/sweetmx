@@ -385,10 +385,11 @@ Clipboard History, Quick Scratchpad, and the Window Manager:
   never enter SweetMX.
 - **Isolated private touch loader:** Only `Sources/WMPlatform/Touch.swift` loads
   `MultitouchSupport.framework` dynamically via `dlopen`/`dlsym` (never linked
-  in `Package.swift`). If the framework or any required symbol is unavailable on
-  a future macOS release, gestures turn off cleanly, SweetMX logs one warning,
-  and all keyboard shortcuts keep working unaffected. System trackpad
-  preferences are read-only and never mutated by SweetMX.
+  in `Package.swift`); memory-safe lifecycle and gesture dispatch sit separately
+  in `Sources/WMPlatform/TouchMonitor.swift`. If the framework or any required
+  symbol is unavailable on a future macOS release, gestures turn off cleanly,
+  SweetMX logs one warning, and all keyboard shortcuts keep working unaffected.
+  System trackpad preferences are read-only and never mutated by SweetMX.
 - **Untrusted config handling:** Config files are opened non-blocking, verified
   to be regular files owned by the current user and not world-writable, capped
   at 256 KiB, and parsed strictly.

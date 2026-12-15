@@ -320,10 +320,13 @@ You can restore items until you empty Trash. The sheet says the same:
 
 | Path | Holds |
 | ---- | ----- |
-| `Sources/SweetMX/Uninstall/` | The decisions: target, related files, Homebrew receipt, notices and vendor names, Trash move, policy switch and timeouts |
+| `Sources/SweetMX/Uninstall/UninstallTypes.swift` | Shared domain DTOs, refusal reasons, policy constants, and request/result types |
+| `Sources/SweetMX/Uninstall/UninstallInspection.swift` | Off-main (`@concurrent`) target resolution, Homebrew receipt lookup, related scan, and notices |
+| `Sources/SweetMX/Uninstall/` | Remaining rules: `UninstallTargetResolver`, `RelatedItemScanner`, `HomebrewReceipt`, `UninstallNotice`, `UninstallExecutor`, `UninstallDependencies`, `UninstallSettings`, `UserLibrary` |
 | `Sources/SweetMX/UI/UninstallPrompt.swift` | The sheet host and the key rules of the sheet |
 | `Sources/SweetMX/UI/UninstallSheetModel.swift` | Every decision of the sheet, without views |
-| `Sources/SweetMX/UI/UninstallSheet.swift` | The confirmation view |
+| `Sources/SweetMX/UI/UninstallSheet.swift` | The confirmation sheet container |
+| `Sources/SweetMX/UI/UninstallConfirmationRows.swift` | Selectable and locked related-item confirmation rows |
 | `Sources/SweetMX/UI/UninstallResultSheet.swift` | The result view |
 | `Sources/SweetMX/UI/UninstallSheetComponents.swift` | The notice box and the row layout both views share |
 | `Sources/SweetMX/UI/DesignTokens+Uninstall.swift` | The copy and the sizes |

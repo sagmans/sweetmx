@@ -154,6 +154,9 @@ Run tests with code coverage and view a report.
 
 # Output raw JSON coverage data
 ./scripts/coverage-report.sh --json
+
+# Generate shields.io badge JSON (writes coverage-badge.json)
+./scripts/coverage-report.sh --badge
 ```
 
 You can also run coverage manually with Swift.
@@ -255,17 +258,29 @@ disk use of the running app. See [docs/PERFORMANCE.md](docs/PERFORMANCE.md).
 
 ## Project Structure
 
-- `Sources/SweetMX/` - App entry point (`main.swift`, `AppDelegate.swift`),
-  launcher hotkeys (`HotkeyManager.swift`), Quick Scratchpad (`Scratchpad/`),
-  window manager controller and menu (`WindowManager/`,
-  `WindowManagerMenu.swift`), observable models (`Models/`), panel shell
-  (`Shell/`), uninstaller (`Uninstall/`), SwiftUI views (`UI/`), search and
-  clipboard services, and system seams (`Protocols/`, `System/`)
-- `Sources/WMCore/` - Pure Foundation window manager model, layout math,
+- `Sources/SweetMX/` - Domain-grouped app target:
+  - `App/` - Entry point (`main.swift`), `AppDelegate.swift`,
+    `AppStatusMenuController.swift`, `AppTelemetry.swift`, global hotkeys, and
+    relaunch/login helpers
+  - `Clipboard/` - `@MainActor` `ClipboardManager.swift`, `ClipboardHistoryStore.swift`,
+    clip models, image storage, search index, and replay
+  - `Search/` - `FuzzyMatcher.swift`, `ApplicationIndexer.swift`,
+    `SearchService.swift`, scan roots, and recent apps
+  - `Settings/` - `AppSettingsSnapshot.swift`, `AppSettingsReconciler.swift`,
+    `AppSettingsStore.swift`, and `LegacyDataMigration.swift`
+  - `Scratchpad/` - Markdown engine, `ScratchpadTokens.swift`, editor/pasteboard
+    hardening, styling/drawing, store, and `#if DEBUG` `Dogfood/`
+  - `WindowManager/` - `WindowManagerController.swift`, `WMConfigController.swift`,
+    `WMSystemEventBridge.swift`, `WindowManagerMenu.swift`, gestures, and
+    `#if DEBUG` control socket
+  - `Models/`, `Shell/`, `Uninstall/`, `UI/`, `Protocols/`, `System/` -
+    Observable launcher models, panel shell, uninstaller, SwiftUI views, and
+    system seams
+- `Sources/WMCore/` - Acyclic Foundation-only window manager model, layout math,
   versioned session snapshot and replay, TOML config loader, and per-app rules
-- `Sources/WMPlatform/` - Off-main-actor Accessibility window engine, multi-display
-  topology, Carbon hotkey registry, sleep/wake handling, hardened atomic
-  session/settings storage, and crash rescue
+- `Sources/WMPlatform/` - Off-main-actor Accessibility window engine, owned
+  tiling collaborators, multi-display topology, Carbon hotkey registry,
+  isolated `Touch.swift` / `TouchMonitor.swift`, hardened storage, and rescue
 
 ## Contributing
 

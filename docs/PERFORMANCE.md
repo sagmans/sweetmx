@@ -143,15 +143,19 @@ What to expect while idle:
 `make profile-trace` attaches Instruments' Time Profiler for 30 seconds
 (`TRACE_SECONDS=10` to change). Use the app during the trace. Open the result
 with `open .build/profiles/<name>.trace`. The Points of Interest track shows
-the intervals that `Sources/SweetMX/PerformanceSignposts.swift` defines:
-startup, app scan, app search, clip search, history load and history save.
-Signposts carry names only, never queries or clip text.
+the intervals that `Sources/SweetMX/App/AppTelemetry.swift` defines
+(`PerformanceSignposts`): startup, app scan, app search, clip search, history
+load and history save. Signposts carry names only, never queries or clip text.
 
 ## Adding a benchmark
 
-1. Add a measurement to `Tests/SweetMXBenchmarks/PerformanceGateTests.swift`.
-   Use `BenchmarkFixtures` for inputs and `SandboxFileSystem` for disk access,
-   so the run never touches real user data.
+1. Add a measurement to `Tests/SweetMXBenchmarks/LauncherBenchmarks.swift`
+   (launcher, search, or clipboard metrics) or
+   `Tests/SweetMXBenchmarks/WindowManagerBenchmarks.swift` (window manager and
+   live-window metrics), and wire it into
+   `Tests/SweetMXBenchmarks/PerformanceGateTests.swift`. Use
+   `BenchmarkFixtures` for inputs and `SandboxFileSystem` for disk access, so
+   the run never touches real user data.
 2. Run `make benchmark-baseline METRICS=<new_metric_name>`. It adds only that
    entry and keeps every other committed limit. Review the new entry.
 3. Add the metric to the table in this document.
