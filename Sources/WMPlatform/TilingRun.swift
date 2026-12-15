@@ -152,7 +152,7 @@ final class TilingRun: @unchecked Sendable {
     let onPermissionDoubt: @Sendable () -> Void
     /// Called whenever the active grid cell or zoom depth changes so UI indicators stay live.
     let onWorkspaceChange: @Sendable (WorkspaceSummary) -> Void
-    var configuration: WindowEngine.Configuration
+    var configuration: WindowEngineConfiguration
     var state: WMState
     var tracked: [WindowID: Tracked] = [:]
     var applications: [pid_t: Watched] = [:]
@@ -202,7 +202,7 @@ final class TilingRun: @unchecked Sendable {
     }
 
     init(
-        _ configuration: WindowEngine.Configuration,
+        _ configuration: WindowEngineConfiguration,
         queue: DispatchQueue,
         logger: Logger,
         sessionWriter: SessionWriter? = nil,
@@ -221,14 +221,14 @@ final class TilingRun: @unchecked Sendable {
 
     // MARK: - Start and stop
 
-    func manages(_ application: WindowEngine.Application) -> Bool {
+    func manages(_ application: WindowEngineApplication) -> Bool {
         configuration.manages(application)
     }
 
     /// Takes the windows of the apps that run now, in one step, so each one moves once to its
     /// final frame. When `session` is present and valid, replays the persisted layout directly
     /// without flashing windows onto Workspace 1.
-    func start(with running: [WindowEngine.Application], session: WMSessionSnapshot? = nil) {
+    func start(with running: [WindowEngineApplication], session: WMSessionSnapshot? = nil) {
         // Arm empty-session protection before any Accessibility IPC so a screen lock mid-attach or
         // mid-discovery cannot flush an empty 0-window snapshot over `wm-session.json`.
         preservingEmptyStartupSession = session.map { !$0.windows.isEmpty } ?? false
@@ -595,15 +595,15 @@ final class TilingRun: @unchecked Sendable {
         step(apply(effects, raise: false, outgoingFocus: nil), raise: false)
     }
 
-    func report() -> WindowEngine.Snapshot {
+    func report() -> WindowEngineSnapshot {
         let frames = Presentation(of: state).frameByWindow
         let rows = tracked.sorted { $0.key < $1.key }
             .filter(\.value.placement.isManagedInTree)
             .map { id, known in
-                WindowEngine.ManagedWindow(id: id, processID: known.processID, frame: frames[id],
-                                           actual: attempt(on: id) { window throws(AccessibilityFailure) in try window.frame() })
+                WindowEngineManagedWindow(id: id, processID: known.processID, frame: frames[id],
+                                          actual: attempt(on: id) { window throws(AccessibilityFailure) in try window.frame() })
             }
-        return WindowEngine.Snapshot(state: state, windows: rows)
+        return WindowEngineSnapshot(state: state, windows: rows)
     }
 }
 

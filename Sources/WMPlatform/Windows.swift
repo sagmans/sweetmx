@@ -119,6 +119,7 @@ final class ApplicationObserver {
 }
 
 /// Questions for the window server, which answers at once and needs no permission.
+@usableFromInline
 enum WindowServer {
     /// Normal windows (0) through floating/modal panels (3–8), excluding desktop layers (< 0) and
     /// menu bar / status / tooltip overlays (>= 25), so a floating dialog above a tiled window is
@@ -131,6 +132,7 @@ enum WindowServer {
 
     /// True while the macOS lock screen is active or this console session is inactive (Fast User
     /// Switching), so tiling pauses Accessibility churn instead of misclassifying locked windows.
+    @usableFromInline
     static var isScreenLocked: Bool {
         guard let session = CGSessionCopyCurrentDictionary() as? [String: Any] else {
             return false

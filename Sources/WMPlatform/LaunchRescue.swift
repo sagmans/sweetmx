@@ -36,7 +36,7 @@ enum LaunchRescue {
             self.logger = logger
         }
 
-        init?(configuration: WindowEngine.Configuration, queue: DispatchQueue, logger: Logger) {
+        init?(configuration: WindowEngineConfiguration, queue: DispatchQueue, logger: Logger) {
             guard let rescueFileURL = configuration.rescueFileURL else { return nil }
             self.init(
                 rescueFileURL: rescueFileURL,

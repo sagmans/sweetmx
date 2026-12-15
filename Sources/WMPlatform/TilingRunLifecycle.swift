@@ -10,7 +10,7 @@ extension TilingRun {
     // MARK: - Apps & Observers
 
     /// An app started, was hidden, was shown, or (when `activated` is true) became frontmost.
-    func applicationChanged(_ application: WindowEngine.Application, activated: Bool = false) {
+    func applicationChanged(_ application: WindowEngineApplication, activated: Bool = false) {
         guard !phase.isStopped else { return }
         guard manages(application) else {
             // An unmanaged app taking focus supersedes any in-flight managed activation retry,
@@ -38,7 +38,7 @@ extension TilingRun {
         }
     }
 
-    func attach(_ application: WindowEngine.Application) {
+    func attach(_ application: WindowEngineApplication) {
         let processID = application.processID
         if applications[processID] != nil {
             if let bundleID = application.bundleIdentifier {
