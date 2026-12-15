@@ -26,6 +26,10 @@ final class TilingRun: @unchecked Sendable {
         /// External displays take a moment to handshake after wake; settling once avoids false
         /// disconnect churn while monitors re-enumerate.
         static let wakeSettleDelay: DispatchTimeInterval = .milliseconds(500)
+        /// Follow-up audit after display topology changes or wake/unlock so late WindowServer and
+        /// AppKit screen-clamping passes never leave tiled windows overlapping or hidden workspaces
+        /// visible on screen.
+        static let displaySettleDelay: DispatchTimeInterval = .milliseconds(400)
         /// An app that did not answer is left alone for this long, then twice as long after each
         /// further failure, up to the limit: a stopped app must not cost a timeout on every step.
         static let firstRetrySeconds = 0.5
@@ -45,10 +49,13 @@ final class TilingRun: @unchecked Sendable {
         /// Small margin past `FocusTracker.gracePeriod` so post-grace healing always runs after
         /// the arrival deadline has strictly elapsed.
         static let postGraceMargin: DispatchTimeInterval = .milliseconds(5)
+        /// Maximum consecutive re-hide attempts for an escaped hidden window before yielding to an
+        /// app that persistently constrains its own frame back onto screen, preventing AX spin.
+        static let maxConsecutiveRehides = 3
     }
 
     /// Explicit run lifecycle state so sleep and wake-settling coalesce display updates cleanly
-    /// and a single `phase.isActive` gate protects every Accessibility-emitting path.
+    /// and `ensureActiveUnlocked()` protects every Accessibility-emitting path.
     enum Phase {
         case active
         case sleeping(pendingDisplay: Display?)
@@ -119,6 +126,11 @@ final class TilingRun: @unchecked Sendable {
         /// True after the window kept a larger size than it was given, once. The size counts as
         /// its limit only when it does so again after `Timing.settleDelay`.
         var refusedSize = false
+        /// True after a clamped origin already scheduled one follow-up `replace`, bounding retries.
+        var retriedOrigin = false
+        /// Consecutive re-hide attempts for an escaped `.hidden` window; reset on fresh hides,
+        /// verified hiding-corner frames, wakes, and display topology changes.
+        var rehideAttempts = 0
     }
 
     struct Watched {
@@ -166,8 +178,16 @@ final class TilingRun: @unchecked Sendable {
     /// opened (e.g., right after login), protecting `wm-session.json` from being overwritten with
     /// an empty layout until a window opens or the user issues an explicit command.
     var preservingEmptyStartupSession = false
+    /// Set when `start(with:session:)` runs while the screen is locked so initial session replay
+    /// and window discovery defer cleanly until unlock. Stored as flat fields alongside
+    /// `pendingActivation*` to avoid extra nominal-type metadata in the release binary.
+    var deferredInitialStart = false
+    /// Validated `wm-session.json` snapshot held until a locked-at-launch run unlocks.
+    var pendingInitialSession: WMSessionSnapshot?
     var nextWakeGeneration: UInt64 = 0
     var spaceChangeGeneration: UInt64 = 0
+    /// Monotonic token canceling stale post-transition placement audits on sleep or newer updates.
+    var displaySettleGeneration: UInt64 = 0
 
     var windowCount: Int {
         tracked.count
@@ -209,15 +229,80 @@ final class TilingRun: @unchecked Sendable {
     /// final frame. When `session` is present and valid, replays the persisted layout directly
     /// without flashing windows onto Workspace 1.
     func start(with running: [WindowEngine.Application], session: WMSessionSnapshot? = nil) {
+        // Arm empty-session protection before any Accessibility IPC so a screen lock mid-attach or
+        // mid-discovery cannot flush an empty 0-window snapshot over `wm-session.json`.
+        preservingEmptyStartupSession = session.map { !$0.windows.isEmpty } ?? false
         let managed = running.filter(manages)
-        managed.forEach(attach)
-        if let session, replayInitialSession(session, processes: managed.map(\.processID)) {
-            logger.info("Window tiling started from session: applications=\(managed.count, privacy: .public) windows=\(self.tracked.count, privacy: .public)")
+        if configuration.isScreenLocked() {
+            // Enter `.sleeping` before attaching apps so only process-exit sources register and
+            // zero Accessibility observer IPCs run while the lock screen is active.
+            deferInitialStart(session: session)
+            managed.forEach(attach)
+            logger.info("Window tiling deferred while screen is locked: applications=\(managed.count, privacy: .public)")
             return
         }
-        reconcile(managed.map(\.processID))
-        scheduleSessionSave(immediate: true)
-        logger.info("Window tiling started: applications=\(managed.count, privacy: .public) windows=\(self.tracked.count, privacy: .public)")
+        managed.forEach(attach)
+        beginInitialTiling(
+            processes: managed.map(\.processID).sorted(),
+            session: session,
+            afterUnlock: false
+        )
+    }
+
+    /// Defers initial replay/discovery into `.sleeping` while protecting any non-empty persisted
+    /// session on disk from being overwritten before the user unlocks.
+    private func deferInitialStart(session: WMSessionSnapshot?) {
+        deferredInitialStart = true
+        pendingInitialSession = session
+        preservingEmptyStartupSession = session.map { !$0.windows.isEmpty } ?? false
+        if case .sleeping = phase {
+            return
+        }
+        phase = .sleeping(pendingDisplay: phase.pendingDisplay)
+        clearPendingNotifications()
+    }
+
+    /// Runs the shared initial replay-or-reconcile startup pipeline, then rescues any leftover
+    /// crash-rescue or stranded windows tiling did not adopt so hidden windows are never flashed
+    /// onto screen before replay claims them. Fails closed and re-defers without clobbering
+    /// `wm-session.json` if the screen locks mid-startup.
+    func beginInitialTiling(
+        processes: [pid_t],
+        session: WMSessionSnapshot?,
+        afterUnlock: Bool
+    ) {
+        guard ensureActiveUnlocked() else {
+            deferInitialStart(session: session)
+            return
+        }
+        let replayed: Bool
+        if let session, replayInitialSession(session, processes: processes) {
+            replayed = true
+        } else {
+            guard ensureActiveUnlocked() else {
+                deferInitialStart(session: session)
+                return
+            }
+            reconcile(processes)
+            guard ensureActiveUnlocked() else {
+                if tracked.isEmpty {
+                    deferInitialStart(session: session)
+                }
+                return
+            }
+            preservingEmptyStartupSession = false
+            scheduleSessionSave(immediate: true)
+            replayed = false
+        }
+        guard ensureActiveUnlocked() else { return }
+        retryDeferredRescue()
+        StrandedWindows.retry(clampTo: configuration.display)
+        if afterUnlock {
+            schedulePlacementVerification()
+        }
+        let mode = replayed ? "session" : "fresh"
+        let trigger = afterUnlock ? "unlock" : "launch"
+        logger.info("Window tiling started: mode=\(mode, privacy: .public) trigger=\(trigger, privacy: .public) applications=\(processes.count, privacy: .public) windows=\(self.tracked.count, privacy: .public)")
     }
 
     /// Ends the run and asks every window to take its first frame again. The run ends first:
@@ -390,8 +475,23 @@ final class TilingRun: @unchecked Sendable {
             return nil
         }
         tracked[id]?.knownSize = actual.size
+        // Always record `actual` as the settled frame so permanently clamped windows do not
+        // re-trigger infinite 150 ms `settle()` loops or break `crossDisplayMove` translation checks.
         tracked[id]?.placement = .tiled(settled: actual)
-        return limit(of: id, given: frame, took: actual)
+        var scheduleRetry = false
+        if AccessibleWindow.matchesOrigin(actual, frame.origin) {
+            tracked[id]?.retriedOrigin = false
+        } else if tracked[id]?.retriedOrigin != true {
+            tracked[id]?.retriedOrigin = true
+            scheduleRetry = true
+        }
+        let sizeResult = limit(of: id, given: frame, took: actual)
+        if scheduleRetry || sizeResult.needsRetry {
+            later(.now() + Timing.settleDelay) { run in
+                run.replace([id])
+            }
+        }
+        return sizeResult.limit
     }
 
     /// What a placement says about the smallest size of a window; nil when it says nothing new.
@@ -400,7 +500,7 @@ final class TilingRun: @unchecked Sendable {
     /// answer with the old one; taking that for a limit would keep the window large for good.
     /// So the first time the run only asks again after a pause. A window that takes a frame
     /// below the limit on record proves the record wrong, and the limit comes down.
-    private func limit(of id: WindowID, given frame: Rect, took actual: Rect) -> Size? {
+    private func limit(of id: WindowID, given frame: Rect, took actual: Rect) -> (limit: Size?, needsRetry: Bool) {
         let known = state.minimumSize(of: id)
         let tolerance = AccessibleWindow.frameTolerance
         let wider = actual.width > frame.width + tolerance
@@ -408,18 +508,14 @@ final class TilingRun: @unchecked Sendable {
         guard wider || taller else {
             tracked[id]?.refusedSize = false
             let proven = Size(width: min(known.width, frame.width), height: min(known.height, frame.height))
-            return proven == known ? nil : proven
+            return (proven == known ? nil : proven, false)
         }
         guard tracked[id]?.refusedSize == true else {
             tracked[id]?.refusedSize = true
-            later(.now() + Timing.settleDelay) { run in
-                guard run.phase.isActive else { return }
-                run.replace([id])
-            }
-            return nil
+            return (nil, true)
         }
         let limit = Size(width: wider ? actual.width : known.width, height: taller ? actual.height : known.height)
-        return limit == known ? nil : limit
+        return (limit == known ? nil : limit, false)
     }
 
     func hide(_ id: WindowID) {
@@ -440,7 +536,12 @@ final class TilingRun: @unchecked Sendable {
         let point = corner.origin(forWindowWidth: width)
         // Before the message, because its result may never be known: an app that does not
         // answer in time can still make the move later.
+        let wasHidden = tracked[id]?.placement == .hidden
         tracked[id]?.placement = .hidden
+        tracked[id]?.retriedOrigin = false
+        if !wasHidden {
+            tracked[id]?.rehideAttempts = 0
+        }
         _ = attempt(on: id) { window throws(AccessibilityFailure) in try window.move(to: point) }
     }
 
@@ -481,7 +582,7 @@ final class TilingRun: @unchecked Sendable {
 
     /// Gives windows the place the model has for them now, whatever they have on the screen.
     func replace(_ ids: [WindowID]) {
-        guard !ids.isEmpty else { return }
+        guard !ids.isEmpty, ensureActiveUnlocked() else { return }
         let presentation = Presentation(of: state)
         let frames = presentation.frameByWindow
         let hidden = Set(presentation.hidden)

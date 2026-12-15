@@ -18,24 +18,33 @@ enum LaunchRescue {
     struct Context: Sendable {
         let rescueFileURL: URL
         let isTrusted: @Sendable () -> Bool
+        let isScreenLocked: @Sendable () -> Bool
         let queue: DispatchQueue
         let logger: Logger
 
         init(
             rescueFileURL: URL,
             isTrusted: @escaping @Sendable () -> Bool,
+            isScreenLocked: @escaping @Sendable () -> Bool = { WindowServer.isScreenLocked },
             queue: DispatchQueue,
             logger: Logger
         ) {
             self.rescueFileURL = rescueFileURL
             self.isTrusted = isTrusted
+            self.isScreenLocked = isScreenLocked
             self.queue = queue
             self.logger = logger
         }
 
         init?(configuration: WindowEngine.Configuration, queue: DispatchQueue, logger: Logger) {
             guard let rescueFileURL = configuration.rescueFileURL else { return nil }
-            self.init(rescueFileURL: rescueFileURL, isTrusted: configuration.isTrusted, queue: queue, logger: logger)
+            self.init(
+                rescueFileURL: rescueFileURL,
+                isTrusted: configuration.isTrusted,
+                isScreenLocked: configuration.isScreenLocked,
+                queue: queue,
+                logger: logger
+            )
         }
     }
 
@@ -111,9 +120,9 @@ enum LaunchRescue {
     }
 
     /// Unified rescue pipeline shared by `restoreOnLaunch` and `retryDeferred`. Prunes dead
-    /// windows, defers safely when permission or display is absent, restores live accessible
-    /// windows, commits `stranded` + `deferred` in a single disk sync, and keeps periodic retry
-    /// running whenever deferred records remain.
+    /// windows, defers safely when permission, display, or an unlocked session is absent, restores
+    /// live accessible windows, commits `stranded` + `deferred` in a single disk sync, and keeps
+    /// periodic retry running whenever deferred records remain.
     private static func rescueDeferred(context: Context, display: Display?, isInitial: Bool) {
         let deferred = CrashRescue.deferredRecords()
         guard !deferred.isEmpty else { return }
@@ -122,9 +131,15 @@ enum LaunchRescue {
             CrashRescue.setDeferred([])
             return
         }
-        guard let display, context.isTrusted() else {
+        guard let display, context.isTrusted(), !context.isScreenLocked() else {
             if isInitial {
-                let cause = display == nil ? "no-display" : "permission-missing"
+                let cause = if display == nil {
+                    "no-display"
+                } else if !context.isTrusted() {
+                    "permission-missing"
+                } else {
+                    "screen-locked"
+                }
                 context.logger.notice("Deferred startup window rescue: cause=\(cause, privacy: .public) windows=\(liveRecords.count, privacy: .public)")
             }
             CrashRescue.setDeferred(liveRecords)

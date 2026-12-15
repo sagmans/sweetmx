@@ -26,6 +26,8 @@ public final class WindowEngine: @unchecked Sendable {
         /// Answers whether SweetMX may still control this Mac. A parameter so a development
         /// build can act out a withdrawn permission without touching the real one.
         public var isTrusted: @Sendable () -> Bool
+        /// Answers whether the macOS lock screen or an off-console user switch is currently active.
+        public var isScreenLocked: @Sendable () -> Bool
         public var logSubsystem: String
 
         public init(
@@ -37,6 +39,7 @@ public final class WindowEngine: @unchecked Sendable {
             rescueFileURL: URL? = nil,
             sessionFileURL: URL? = nil,
             isTrusted: @escaping @Sendable () -> Bool = { AXIsProcessTrusted() },
+            isScreenLocked: @escaping @Sendable () -> Bool = { WindowEngine.isScreenLocked },
             logSubsystem: String
         ) {
             self.display = display
@@ -47,6 +50,7 @@ public final class WindowEngine: @unchecked Sendable {
             self.rescueFileURL = rescueFileURL
             self.sessionFileURL = sessionFileURL
             self.isTrusted = isTrusted
+            self.isScreenLocked = isScreenLocked
             self.logSubsystem = logSubsystem
         }
 
@@ -116,6 +120,11 @@ public final class WindowEngine: @unchecked Sendable {
     /// The answer of the run that is on to "may SweetMX still control this Mac".
     private var isTrusted: @Sendable () -> Bool = { false }
 
+    /// True while macOS holds the lock screen active or switched off the active console session.
+    public static var isScreenLocked: Bool {
+        WindowServer.isScreenLocked
+    }
+
     /// `onStop` and `onWorkspaceChange` run on the engine's queue and must not block.
     public init(
         onStop: @escaping @Sendable (StopCause) -> Void,
@@ -154,13 +163,15 @@ public final class WindowEngine: @unchecked Sendable {
         rescueFileURL: URL,
         display: Display?,
         logSubsystem: String,
-        isTrusted: @escaping @Sendable () -> Bool = { AXIsProcessTrusted() }
+        isTrusted: @escaping @Sendable () -> Bool = { AXIsProcessTrusted() },
+        isScreenLocked: @escaping @Sendable () -> Bool = { WindowEngine.isScreenLocked }
     ) {
         sharedQueue.async {
             let logger = Logger(subsystem: logSubsystem, category: Self.logCategory)
             let context = LaunchRescue.Context(
                 rescueFileURL: rescueFileURL,
                 isTrusted: isTrusted,
+                isScreenLocked: isScreenLocked,
                 queue: sharedQueue,
                 logger: logger
             )
@@ -205,12 +216,14 @@ public final class WindowEngine: @unchecked Sendable {
         queue.async { self.run?.moveTo(display) }
     }
 
-    /// Pauses tiling reconciliation while the Mac or displays sleep.
+    /// Pauses tiling reconciliation while the Mac sleeps, its displays sleep, the screen is
+    /// locked, or Fast User Switching resigns the active console session.
     public func willSleep() {
         queue.async { self.run?.willSleep() }
     }
 
-    /// Resumes tiling reconciliation after wake and applies any updated display topology.
+    /// Resumes tiling reconciliation after system wake, screen unlock, or console reactivation and
+    /// applies any updated display topology once the session is unlocked.
     public func didWake(display: Display?) {
         queue.async { self.run?.didWake(display: display) }
     }
@@ -287,12 +300,6 @@ public final class WindowEngine: @unchecked Sendable {
         )
         self.run = run
         run.start(with: running, session: initialSession)
-        // Rescue any leftover hidden windows that tiling did not adopt (for example an app newly
-        // floated by `[[rules]]` or outside scope), then retry any remaining stranded windows.
-        if let rescueContext {
-            LaunchRescue.retryDeferred(context: rescueContext, display: configuration.display)
-        }
-        StrandedWindows.retry(clampTo: configuration.display)
         watchTrust(configuration.isTrusted)
     }
 

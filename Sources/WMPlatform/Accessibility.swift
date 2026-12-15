@@ -256,9 +256,11 @@ struct AccessibleWindow {
     /// When `knownSize` already matches `frame.size` (such as un-hiding a window back to its
     /// previous tiled size), moving first avoids unnecessary resize IPC and backing-store churn;
     /// reading the real frame back catches any app that resized itself while away and falls back to
-    /// resizing. Otherwise size, position, and a second size only when the first did not land (for
-    /// cross-display moves where the previous display clamped the first size). The answer is always
-    /// read back because an app may keep a larger size than it was given.
+    /// resizing (re-positioning once if that resize shifted the origin). Otherwise size, position,
+    /// and a second size only when the first did not land (for cross-display moves where the
+    /// previous display clamped the first size), followed by one position correction if the second
+    /// resize pushed the origin out of its slot. The answer is always read back because an app may
+    /// keep a larger size than it was given.
     func setFrame(_ frame: Rect, knownSize: Size? = nil) throws(AccessibilityFailure) -> Rect {
         let origin = frame.origin
         let size = frame.size
@@ -269,8 +271,7 @@ struct AccessibleWindow {
                 if Self.matchesSize(actual.size, size) {
                     return actual
                 }
-                try resize(to: size)
-                return try self.frame()
+                return try resizeAndKeepOrigin(to: size, origin: origin)
             }
         }
         try resize(to: size)
@@ -279,11 +280,20 @@ struct AccessibleWindow {
         if Self.matchesSize(actual.size, size) {
             return actual
         }
-        try resize(to: size)
-        return try self.frame()
+        return try resizeAndKeepOrigin(to: size, origin: origin)
     }
 
-    private static func matchesOrigin(_ actual: Rect, _ target: Point) -> Bool {
+    private func resizeAndKeepOrigin(to size: Size, origin: Point) throws(AccessibilityFailure) -> Rect {
+        try resize(to: size)
+        var actual = try frame()
+        if !Self.matchesOrigin(actual, origin) {
+            try move(to: origin)
+            actual = try frame()
+        }
+        return actual
+    }
+
+    static func matchesOrigin(_ actual: Rect, _ target: Point) -> Bool {
         abs(actual.x - target.x) <= frameTolerance && abs(actual.y - target.y) <= frameTolerance
     }
 

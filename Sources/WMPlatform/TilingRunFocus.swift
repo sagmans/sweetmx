@@ -10,7 +10,7 @@ extension TilingRun {
     /// Returns `false` when no matching process owns a live, answering, non-floating window or
     /// raising fails, so App Search falls back to launching or activating via NSWorkspace.
     func focusApplication(processIDs: Set<pid_t>) -> Bool {
-        guard phase.isActive else { return false }
+        guard ensureActiveUnlocked() else { return false }
         postGraceFocusDeadline = nil
         clearPendingActivation()
         for processID in processIDs {
@@ -75,7 +75,7 @@ extension TilingRun {
     /// caused by SweetMX's own workspace switches. Non-activation notifications never arm new
     /// activation retries or extend an expired deadline.
     func followSystemFocus(trigger: FocusTracker.Trigger) {
-        guard phase.isActive else { return }
+        guard ensureActiveUnlocked() else { return }
         let currentFocus = state.currentWorkspace.focusedWindow
         let frontmostPID = AccessibleApplication.focusedProcess()
         if let expectedPID = trigger.processID, frontmostPID != expectedPID {
@@ -174,7 +174,7 @@ extension TilingRun {
         canStartNew: Bool,
         allowFallback: Bool
     ) {
-        guard phase.isActive else { return }
+        guard ensureActiveUnlocked() else { return }
         let currentFocus = state.currentWorkspace.focusedWindow
         let frontmostPID = AccessibleApplication.focusedProcess()
         if frontmostPID != processID {
@@ -365,7 +365,7 @@ extension TilingRun {
     /// that lost a visible window. Returns `true` when focus was recovered onto a visible
     /// replacement so callers skip redundant system-focus following.
     func handleVisibleDepartures(_ departedVisible: [pid_t: Set<WindowID>]) -> Bool {
-        guard !departedVisible.isEmpty else { return false }
+        guard !departedVisible.isEmpty, ensureActiveUnlocked() else { return false }
         guard let frontmostPID = AccessibleApplication.focusedProcess() else {
             for processID in departedVisible.keys {
                 focusTracker.noteVisibleWindowDeparted(processID: processID)
@@ -388,7 +388,7 @@ extension TilingRun {
         departedWindows: Set<WindowID>
     ) -> Bool {
         let now = DispatchTime.now()
-        guard phase.isActive,
+        guard ensureActiveUnlocked(),
               !WindowServer.isDragging,
               focusTracker.arrivalDeadline(now: now) == nil,
               !hasPendingActivationForOtherProcess(than: frontmostPID, now: now),
@@ -513,7 +513,7 @@ extension TilingRun {
     }
 
     private func runPendingActivationRetry(generation: UInt64) {
-        guard phase.isActive,
+        guard ensureActiveUnlocked(),
               let processID = pendingActivationPID,
               pendingActivationGeneration == generation
         else { return }
@@ -533,7 +533,6 @@ extension TilingRun {
         later(target) { run in
             guard run.postGraceFocusDeadline == target else { return }
             run.postGraceFocusDeadline = nil
-            guard run.phase.isActive else { return }
             run.followSystemFocus(trigger: .passive)
         }
     }

@@ -1,6 +1,6 @@
 // App watching, sleep/wake settling, display updates, live config updates, and command dispatch
 // for `TilingRun`. Focus following and explicit activation retries live in `TilingRunFocus.swift`,
-// keeping each file cohesive while every AX-emitting entry point shares one `phase.isActive` gate.
+// keeping each file cohesive while every AX-emitting entry point shares `ensureActiveUnlocked()`.
 
 import AppKit
 import OSLog
@@ -15,9 +15,11 @@ extension TilingRun {
         guard manages(application) else {
             // An unmanaged app taking focus supersedes any in-flight managed activation retry,
             // and once live AX focus has actually landed on it, clears stale close-fallback state.
+            // Checking `ensureActiveUnlocked()` before reading AX focus fails closed when macOS
+            // activates `loginwindow` on screen lock ahead of `com.apple.screenIsLocked`.
             if activated {
                 clearPendingActivation()
-                if phase.isActive, AccessibleApplication.focusedProcess() == application.processID {
+                if ensureActiveUnlocked(), AccessibleApplication.focusedProcess() == application.processID {
                     focusTracker.noteUnmanagedFocus(
                         currentFocus: state.currentWorkspace.focusedWindow,
                         activeProcessID: application.processID
@@ -27,7 +29,7 @@ extension TilingRun {
             return
         }
         attach(application)
-        guard phase.isActive else { return }
+        guard ensureActiveUnlocked() else { return }
         observe(application.processID)
         if activated {
             handleApplicationActivated(application.processID)
@@ -52,14 +54,15 @@ extension TilingRun {
             bundleIdentifier: application.bundleIdentifier,
             exit: exit
         )
-        if phase.isActive {
-            observe(processID)
-        }
+        observe(processID)
     }
 
     /// A starting app often does not answer yet; `fail` then schedules the next try.
-    func observe(_ processID: pid_t) {
-        guard phase.isActive, let watched = applications[processID], watched.observer == nil else { return }
+    func observe(_ processID: pid_t, pendingDisplay: Display? = nil) {
+        guard let watched = applications[processID],
+              watched.observer == nil,
+              ensureActiveUnlocked(pendingDisplay: pendingDisplay)
+        else { return }
         let handler: ApplicationObserver.Handler = { [weak self, queue] processID, change in
             queue.async { [weak self] in self?.note(change, from: processID) }
         }
@@ -89,7 +92,7 @@ extension TilingRun {
         clearPendingActivation(for: processID)
         focusTracker.forget(processID: processID)
         let inputs = windows(of: processID).compactMap(drop)
-        if phase.isActive {
+        if ensureActiveUnlocked() {
             step(inputs, raise: false)
             followSystemFocus(trigger: .passive)
         } else {
@@ -102,16 +105,16 @@ extension TilingRun {
     }
 
     func note(_ change: WindowChange, from processID: pid_t) {
-        guard phase.isActive, applications[processID] != nil else { return }
+        guard applications[processID] != nil, ensureActiveUnlocked() else { return }
         switch change {
         case .windows, .focus:
             let alreadyScheduled = pendingReconcile[processID] != nil
             pendingReconcile[processID] = (pendingReconcile[processID] ?? false) || change == .focus
             guard !alreadyScheduled else { return }
             later(.now() + Timing.reconcileDelay) { run in
-                // Always consume the scheduled flag before checking `phase.isActive` so a timer
-                // firing during sleep/wake can never leave `processID` wedged.
-                guard let sawFocus = run.pendingReconcile.removeValue(forKey: processID), run.phase.isActive else { return }
+                // Always consume the scheduled flag before checking `ensureActiveUnlocked()` so a
+                // timer firing during sleep/wake/lock can never leave `processID` wedged.
+                guard let sawFocus = run.pendingReconcile.removeValue(forKey: processID), run.ensureActiveUnlocked() else { return }
                 run.reconcile([processID], trigger: sawFocus ? .explicit(processID) : .passive)
             }
         case .geometry:
@@ -186,7 +189,7 @@ extension TilingRun {
     /// handling an external link or app switch still reveals the target workspace once settled.
     private func retry(_ processID: pid_t) {
         let now = DispatchTime.now()
-        guard phase.isActive, let until = applications[processID]?.silentUntil, until <= now else { return }
+        guard ensureActiveUnlocked(), let until = applications[processID]?.silentUntil, until <= now else { return }
         applications[processID]?.silentUntil = nil
         observe(processID)
         if !probePendingActivation(for: processID, now: now) {
@@ -198,14 +201,31 @@ extension TilingRun {
 
     // MARK: - Sleep, Wake, Displays & Spaces
 
-    /// Pauses layout churn while the Mac or its displays sleep so temporary monitor drops never
-    /// scramble workspaces or trigger Accessibility timeout cascades.
-    func willSleep() {
+    /// Canonical active-and-unlocked gate for every Accessibility-emitting entry point: fails
+    /// closed into `.sleeping` if the macOS lock screen engaged before its distributed notification
+    /// arrived.
+    func ensureActiveUnlocked(pendingDisplay: Display? = nil) -> Bool {
+        guard phase.isActive else { return false }
+        if configuration.isScreenLocked() {
+            willSleep(pendingDisplay: pendingDisplay)
+            return false
+        }
+        return true
+    }
+
+    /// Pauses layout churn while the Mac, its displays, or the lock screen are inactive so
+    /// temporary monitor drops and locked sessions never scramble workspaces or float windows.
+    func willSleep(pendingDisplay: Display? = nil) {
         guard !phase.isStopped else { return }
+        displaySettleGeneration &+= 1
+        let mergedDisplay = pendingDisplay ?? phase.pendingDisplay
         if case .sleeping = phase {
+            if pendingDisplay != nil {
+                phase = .sleeping(pendingDisplay: mergedDisplay)
+            }
             return
         }
-        phase = .sleeping(pendingDisplay: phase.pendingDisplay)
+        phase = .sleeping(pendingDisplay: mergedDisplay)
         clearPendingNotifications()
         CrashRescue.flushToDisk()
         flushSession()
@@ -229,9 +249,19 @@ extension TilingRun {
 
     private func completeWake(generation: UInt64) {
         guard case let .waking(currentGeneration, pendingDisplay) = phase, currentGeneration == generation else { return }
+        if configuration.isScreenLocked() {
+            phase = .sleeping(pendingDisplay: pendingDisplay)
+            return
+        }
         phase = .active
         clearPendingNotifications()
-        reattachObserversAfterWake()
+        resetPlacementRetryBudgets()
+        reattachObserversAfterWake(pendingDisplay: pendingDisplay)
+        guard ensureActiveUnlocked(pendingDisplay: pendingDisplay) else { return }
+        if deferredInitialStart {
+            completeDeferredStart(pendingDisplay: pendingDisplay)
+            return
+        }
         var wakeInputs: [Input] = []
         if let display = pendingDisplay, display != configuration.display {
             configuration.display = display
@@ -244,32 +274,55 @@ extension TilingRun {
         if !wakeInputs.isEmpty {
             step(wakeInputs, raise: false)
         }
+        guard ensureActiveUnlocked() else { return }
         retryDeferredRescue()
         reconcile(applications.keys.sorted())
         replace(managedWindowIDs)
+        guard phase.isActive else { return }
+        schedulePlacementVerification()
         logger.info("Window tiling resumed after wake: operation=wake displays=\(self.configuration.display.monitors.count, privacy: .public) windows=\(self.tracked.count, privacy: .public)")
     }
 
+    /// Runs the deferred initial session replay or fresh reconcile once a locked-at-launch Mac
+    /// actually unlocks, using the latest connected display geometry.
+    private func completeDeferredStart(pendingDisplay: Display?) {
+        deferredInitialStart = false
+        let session = pendingInitialSession
+        pendingInitialSession = nil
+        if let display = pendingDisplay, display != configuration.display {
+            configuration.display = display
+            StrandedWindows.updateDisplay(display)
+        }
+        state = WMState(displays: configuration.display.screens, gaps: configuration.gaps)
+            ?? WMState(screen: configuration.display.tilingArea, gaps: configuration.gaps)
+        beginInitialTiling(
+            processes: applications.keys.sorted(),
+            session: session,
+            afterUnlock: true
+        )
+    }
+
     /// Re-attaches observers for apps whose backoff expired or failed before sleep.
-    private func reattachObserversAfterWake() {
+    private func reattachObserversAfterWake(pendingDisplay: Display?) {
         let now = DispatchTime.now()
         for processID in applications.keys.sorted() {
             if let until = applications[processID]?.silentUntil, until <= now {
                 applications[processID]?.silentUntil = nil
             }
             if applications[processID]?.observer == nil {
-                observe(processID)
+                observe(processID, pendingDisplay: pendingDisplay)
+                guard phase.isActive else { return }
             }
         }
     }
 
     /// Reconciles after a macOS Space switch (entering or exiting a native full-screen Space).
     func activeSpaceChanged() {
-        guard phase.isActive else { return }
+        guard ensureActiveUnlocked() else { return }
         spaceChangeGeneration &+= 1
         let generation = spaceChangeGeneration
         later(.now() + Timing.spaceChangeDelay) { run in
-            guard run.spaceChangeGeneration == generation, run.phase.isActive else { return }
+            guard run.spaceChangeGeneration == generation, run.ensureActiveUnlocked() else { return }
             run.retryDeferredRescue()
             run.reconcile(run.applications.keys.sorted())
         }
@@ -289,22 +342,158 @@ extension TilingRun {
     }
 
     private func applyDisplayUpdate(_ display: Display) {
+        guard ensureActiveUnlocked(pendingDisplay: display) else { return }
+        resetPlacementRetryBudgets()
         let previousIDs = Set(configuration.display.monitors.map(\.id))
+        let previousPrimary = configuration.display.monitors.first?.id
         let previousCorners = configuration.display.hidingCorners
         let nextIDs = Set(display.monitors.map(\.id))
+        let nextPrimary = display.monitors.first?.id
         configuration.display = display
         StrandedWindows.updateDisplay(display)
         retryDeferredRescue()
         step([.event(.displaysChanged(display.screens))], raise: false)
-        if previousIDs != nextIDs {
+        if previousIDs != nextIDs || previousPrimary != nextPrimary {
             replace(managedWindowIDs)
         } else if previousCorners != display.hidingCorners {
             let hiddenIDs = tracked.filter { $0.value.placement == .hidden }.keys.sorted()
             replace(hiddenIDs)
         }
+        schedulePlacementVerification()
     }
 
-    private func retryDeferredRescue() {
+    /// Schedules one coalesced placement audit after a display change or wake/unlock so any late
+    /// WindowServer or AppKit clamping pass that pulled hidden windows onto screen or shifted a
+    /// tiled window into overlap is healed automatically.
+    func schedulePlacementVerification() {
+        displaySettleGeneration &+= 1
+        let generation = displaySettleGeneration
+        later(.now() + Timing.displaySettleDelay) { run in
+            run.verifyManagedPlacement(generation: generation)
+        }
+    }
+
+    /// Outcome of auditing one `.hidden` managed window against the hiding corners.
+    enum HiddenAuditOutcome {
+        case ok
+        case needsReconcile
+        case escaped
+    }
+
+    /// Per-pass lazy focus cache shared across hidden-window audits so normal workspace hides
+    /// avoid system-wide `focusedProcess()` AX IPC and multi-window escapes query focus once.
+    typealias HiddenAuditFocusCache = (focusedProcess: pid_t??, focusedWindowByPID: [pid_t: WindowID?])
+
+    private func verifyManagedPlacement(generation: UInt64) {
+        guard generation == displaySettleGeneration, ensureActiveUnlocked() else { return }
+        if WindowServer.isDragging {
+            later(.now() + Timing.settleDelay) { run in
+                run.verifyManagedPlacement(generation: generation)
+            }
+            return
+        }
+        let presentation = Presentation(of: state)
+        let frames = presentation.frameByWindow
+        let hidden = Set(presentation.hidden)
+        var focusCache: HiddenAuditFocusCache = (nil, [:])
+        var reconcilePIDs: Set<pid_t> = []
+        var needsRepair: [WindowID] = []
+
+        for id in managedWindowIDs {
+            if let target = frames[id] {
+                guard let known = tracked[id],
+                      let actual = attempt(on: id, { window throws(AccessibilityFailure) in try window.frame() }),
+                      !Self.matchesTargetFrame(actual, target: target, minimumSize: state.minimumSize(of: id))
+                else {
+                    continue
+                }
+                if attempt(on: id, { window throws(AccessibilityFailure) in try window.classify() }) == .tileable {
+                    needsRepair.append(id)
+                } else {
+                    reconcilePIDs.insert(known.processID)
+                }
+            } else if hidden.contains(id), let known = tracked[id] {
+                switch auditHiddenWindow(id, focusCache: &focusCache) {
+                case .ok:
+                    break
+                case .needsReconcile:
+                    reconcilePIDs.insert(known.processID)
+                case .escaped:
+                    needsRepair.append(id)
+                }
+            }
+        }
+        if !reconcilePIDs.isEmpty {
+            reconcile(reconcilePIDs.sorted())
+        }
+        let stillManaged = needsRepair.filter { tracked[$0]?.placement.isManagedInTree == true }
+        replace(stillManaged)
+    }
+
+    /// True when `actual` sits at `target.origin` and matches `target.size` (or the window's known
+    /// enforced `minimumSize` when it exceeds `target`), used by post-transition placement audits.
+    private static func matchesTargetFrame(_ actual: Rect, target: Rect, minimumSize: Size) -> Bool {
+        guard AccessibleWindow.matchesOrigin(actual, target.origin) else { return false }
+        let tolerance = AccessibleWindow.frameTolerance
+        let widthOK = abs(actual.width - target.width) <= tolerance
+            || (minimumSize.width > target.width + tolerance && abs(actual.width - minimumSize.width) <= tolerance)
+        let heightOK = abs(actual.height - target.height) <= tolerance
+            || (minimumSize.height > target.height + tolerance && abs(actual.height - minimumSize.height) <= tolerance)
+        return widthOK && heightOK
+    }
+
+    /// Checks whether a `.hidden` window escaped its hiding corner without fighting active user
+    /// focus, native full-screen/minimize transitions, or apps that persistently clamp onto screen.
+    func auditHiddenWindow(
+        _ id: WindowID,
+        focusCache: inout HiddenAuditFocusCache
+    ) -> HiddenAuditOutcome {
+        guard let known = tracked[id],
+              pendingActivationPID != known.processID,
+              let actual = attempt(on: id, { window throws(AccessibilityFailure) in try window.frame() })
+        else { return .ok }
+        if configuration.display.isHidden(actual, tolerance: AccessibleWindow.frameTolerance) {
+            tracked[id]?.rehideAttempts = 0
+            return .ok
+        }
+        guard attempt(on: id, { window throws(AccessibilityFailure) in try window.classify() }) == .tileable else {
+            return .needsReconcile
+        }
+        let focusedProcess = focusCache.focusedProcess ?? {
+            let pid = AccessibleApplication.focusedProcess()
+            focusCache.focusedProcess = .some(pid)
+            return pid
+        }()
+        if focusedProcess == known.processID {
+            let activeWindow: WindowID?
+            if let cached = focusCache.focusedWindowByPID[known.processID] {
+                activeWindow = cached
+            } else {
+                let resolved = applications[known.processID].flatMap { watched in
+                    attempt(known.processID) { () throws(AccessibilityFailure) -> WindowID? in
+                        try watched.application.focusedWindow()
+                    }
+                } ?? nil
+                focusCache.focusedWindowByPID[known.processID] = resolved
+                activeWindow = resolved
+            }
+            if activeWindow == id {
+                return .ok
+            }
+        }
+        guard known.rehideAttempts < Timing.maxConsecutiveRehides else { return .ok }
+        tracked[id]?.rehideAttempts += 1
+        return .escaped
+    }
+
+    private func resetPlacementRetryBudgets() {
+        for id in tracked.keys {
+            tracked[id]?.rehideAttempts = 0
+            tracked[id]?.retriedOrigin = false
+        }
+    }
+
+    func retryDeferredRescue() {
         guard let context = LaunchRescue.Context(configuration: configuration, queue: queue, logger: logger) else { return }
         LaunchRescue.retryDeferred(context: context, display: configuration.display)
     }
@@ -314,19 +503,19 @@ extension TilingRun {
     /// Applies updated gap spacing from a reloaded config (immediately when active, or on wake).
     func setGaps(_ gaps: Gaps) {
         configuration.gaps = gaps
-        guard phase.isActive else { return }
+        guard ensureActiveUnlocked() else { return }
         step([.event(.gapsChanged(gaps))], raise: false)
     }
 
     /// Applies updated per-app rules from a reloaded config (immediately when active, or on wake).
     func setRules(_ rules: AppRuleTable) {
         configuration.rules = rules
-        guard phase.isActive else { return }
+        guard ensureActiveUnlocked() else { return }
         reconcile(applications.keys.sorted())
     }
 
     func perform(_ command: Command) {
-        guard phase.isActive else { return }
+        guard ensureActiveUnlocked() else { return }
         postGraceFocusDeadline = nil
         clearPendingActivation()
         preservingEmptyStartupSession = false

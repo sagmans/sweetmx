@@ -98,8 +98,9 @@ extension TilingRun {
     /// in a single pass so windows move directly to their restored workspaces without flashing onto
     /// Workspace 1. Returns false when replay fails closed so the caller falls back to fresh tiling.
     func replayInitialSession(_ session: WMSessionSnapshot, processes: [pid_t]) -> Bool {
-        guard phase.isActive else { return false }
+        guard ensureActiveUnlocked() else { return false }
         let discovered = discoverInitialWindows(processes)
+        guard ensureActiveUnlocked() else { return false }
         let liveWindows = buildLiveWindowInputs(discovered)
 
         guard let result = WMState.replaying(
@@ -256,7 +257,7 @@ extension TilingRun {
     /// Returns visible active-workspace windows that closed or minimized during this pass, grouped
     /// by owning process, so every caller handles close-fallback protection explicitly.
     func reconcileWindows(_ processes: [pid_t]) -> [pid_t: Set<WindowID>] {
-        guard phase.isActive else { return [:] }
+        guard ensureActiveUnlocked() else { return [:] }
         var batch = ReconcileBatch()
         for processID in processes {
             reconcileProcess(processID, into: &batch)
@@ -509,6 +510,8 @@ extension TilingRun {
         guard let known = tracked[id], known.placement.isManagedInTree else { return [] }
         tracked[id]?.knownSize = nil
         tracked[id]?.placement = .fullScreen
+        tracked[id]?.retriedOrigin = false
+        tracked[id]?.rehideAttempts = 0
         focusTracker.forget(id)
         return [.event(.enteredFullScreen(id))]
     }
@@ -525,6 +528,8 @@ extension TilingRun {
         }
         tracked[id]?.knownSize = nil
         tracked[id]?.placement = .floating
+        tracked[id]?.retriedOrigin = false
+        tracked[id]?.rehideAttempts = 0
         focusTracker.forget(id)
         return [.event(.destroyed(id))]
     }
@@ -542,7 +547,7 @@ extension TilingRun {
     func settleLater(_ processID: pid_t) {
         later(.now() + Timing.settleDelay) { run in
             guard run.pendingSettle.contains(processID) else { return }
-            guard run.phase.isActive else {
+            guard run.ensureActiveUnlocked() else {
                 run.pendingSettle.remove(processID)
                 return
             }
@@ -560,9 +565,11 @@ extension TilingRun {
     /// floating transitions through `reconcile`, and snaps same-display drags and resizes back into
     /// their tiles.
     private func settle(_ processID: pid_t) {
-        guard phase.isActive else { return }
+        guard ensureActiveUnlocked() else { return }
         var moved: [(id: WindowID, previousSettled: Rect?, actual: Rect)] = []
+        var escapedHidden: [WindowID] = []
         var needsReconcile = false
+        var focusCache: HiddenAuditFocusCache = (nil, [:])
         for id in windows(of: processID) {
             guard let placement = tracked[id]?.placement else { continue }
             switch placement {
@@ -579,7 +586,16 @@ extension TilingRun {
                 } else {
                     moved.append((id: id, previousSettled: settled, actual: actual))
                 }
-            case .hidden, .floating:
+            case .hidden:
+                switch auditHiddenWindow(id, focusCache: &focusCache) {
+                case .ok:
+                    break
+                case .needsReconcile:
+                    needsReconcile = true
+                case .escaped:
+                    escapedHidden.append(id)
+                }
+            case .floating:
                 continue
             }
         }
@@ -600,7 +616,8 @@ extension TilingRun {
             guard tracked[entry.id]?.placement == .tiled(settled: entry.previousSettled) else { return nil }
             return entry.id
         }
-        replace(snapBack)
+        let stillHidden = escapedHidden.filter { tracked[$0]?.placement == .hidden }
+        replace(snapBack + stillHidden)
     }
 
     /// Returns `.movedToDisplay` when `actual` reflects a genuine translation onto a different

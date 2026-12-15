@@ -1,8 +1,9 @@
 import ApplicationServices
 import WMCore
 
-// How the engine learns that windows changed, and the two questions it asks outside the
-// Accessibility API: does the window server still hold a window, and is the user dragging.
+// How the engine learns that windows changed, and the three questions it asks outside the
+// Accessibility API: does the window server still hold a window, is the user dragging, and is the
+// screen locked.
 
 /// What an app reported, reduced to what the engine does about it.
 enum WindowChange: Equatable, Sendable {
@@ -125,6 +126,23 @@ enum WindowServer {
     private static let frontmostWindowLayers = 0 ... 20
     /// Minimum width and height in points to ignore 1×1 toolkit tracking/sentinel windows.
     private static let minimumFrontmostExtent = 50.0
+    /// Private CoreGraphics session key set while the macOS lock screen is active.
+    private static let screenLockedKey = "CGSSessionScreenIsLocked"
+
+    /// True while the macOS lock screen is active or this console session is inactive (Fast User
+    /// Switching), so tiling pauses Accessibility churn instead of misclassifying locked windows.
+    static var isScreenLocked: Bool {
+        guard let session = CGSessionCopyCurrentDictionary() as? [String: Any] else {
+            return false
+        }
+        if (session[screenLockedKey] as? NSNumber)?.boolValue == true {
+            return true
+        }
+        if let onConsole = session[kCGSessionOnConsoleKey as String] as? NSNumber, !onConsole.boolValue {
+            return true
+        }
+        return false
+    }
 
     /// Owning process ID of `window` according to the window server, or nil when closed.
     ///

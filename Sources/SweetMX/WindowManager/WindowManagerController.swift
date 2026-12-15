@@ -48,8 +48,9 @@ final class WindowManagerController {
         static let focusSwitchLimit: Duration = .milliseconds(500)
     }
 
-    /// Posted by the system when the user unlocks the screen. While it is locked no app answers
-    /// for its windows, so what changed in that time is found afterward.
+    /// Posted by the system when the user locks or unlocks the screen. While locked, apps stop
+    /// answering reliably for Accessibility queries so tiling pauses immediately and resumes on unlock.
+    private static let screenLocked = Notification.Name("com.apple.screenIsLocked")
     private static let screenUnlocked = Notification.Name("com.apple.screenIsUnlocked")
 
     private(set) var status = Status.off {
@@ -145,6 +146,8 @@ final class WindowManagerController {
         var scope: Set<pid_t>?
         /// True while a check acts out a withdrawn permission. The real one is not touched.
         var permissionWithdrawn: @Sendable () -> Bool = { false }
+        /// True while a check acts out a locked screen. The real session lock state is unchanged.
+        var screenLocked: @Sendable () -> Bool = { false }
     }
 
     var overrides = Overrides()
@@ -245,7 +248,8 @@ final class WindowManagerController {
             rescueFileURL: rescueFileURL(),
             display: Display.current(),
             logSubsystem: LogSubsystem.name,
-            isTrusted: trustCheck()
+            isTrusted: trustCheck(),
+            isScreenLocked: screenLockCheck()
         )
     }
 
@@ -332,8 +336,10 @@ final class WindowManagerController {
         gestureCoordinator.onAction = { [weak self] gesture, action, recognizedAtNs in
             self?.handleGesture(gesture: gesture, action: action, recognizedAtNs: recognizedAtNs)
         }
-        engine.start(engineConfig, applications: NSWorkspace.shared.runningApplications.map(Self.application))
+        // Register sleep/lock/unlock observers before enqueuing `engine.start` so an unlock
+        // arriving right after a locked-at-launch defer is never missed.
         observeSystemEvents(engine)
+        engine.start(engineConfig, applications: NSWorkspace.shared.runningApplications.map(Self.application))
         currentWorkspaceSummary = WorkspaceSummary(coord: .origin, zoomDepth: 0)
         status = .on
         if let bindings = activeConfig?.bindings {
@@ -400,6 +406,11 @@ final class WindowManagerController {
         return { AXIsProcessTrusted() && !withdrawn() }
     }
 
+    private func screenLockCheck() -> @Sendable () -> Bool {
+        let forcedLock = overrides.screenLocked
+        return { forcedLock() || WindowEngine.isScreenLocked }
+    }
+
     private func configuration(display: Display, gaps: Gaps, rules: AppRuleTable) -> WindowEngine.Configuration {
         WindowEngine.Configuration(
             display: display,
@@ -410,6 +421,7 @@ final class WindowManagerController {
             rescueFileURL: rescueFileURL(),
             sessionFileURL: sessionFileURL(),
             isTrusted: trustCheck(),
+            isScreenLocked: screenLockCheck(),
             logSubsystem: LogSubsystem.name
         )
     }
@@ -524,29 +536,36 @@ final class WindowManagerController {
             engine.willSleep()
             MainActor.assumeIsolated { self?.gestureCoordinator.pauseForSleep() }
         }
-        observe(NSWorkspace.screensDidSleepNotification, in: workspace) { [weak self] _ in
-            engine.willSleep()
-            MainActor.assumeIsolated { self?.gestureCoordinator.resetRecognizer() }
-        }
         observe(NSWorkspace.didWakeNotification, in: workspace) { [weak self] _ in
             MainActor.assumeIsolated {
                 engine.didWake(display: Display.current())
                 self?.gestureCoordinator.resumeAfterWake()
             }
         }
-        observe(NSWorkspace.screensDidWakeNotification, in: workspace) { [weak self] _ in
-            MainActor.assumeIsolated {
-                engine.didWake(display: Display.current())
-                self?.gestureCoordinator.resetRecognizer()
-            }
-        }
         observe(NSWorkspace.activeSpaceDidChangeNotification, in: workspace) { _ in
             engine.activeSpaceChanged()
         }
-        observe(Self.screenUnlocked, in: DistributedNotificationCenter.default()) { [weak self] _ in
-            MainActor.assumeIsolated {
-                engine.didWake(display: Display.current())
-                self?.gestureCoordinator.resetRecognizer()
+        let distributed = DistributedNotificationCenter.default()
+        for (center, name) in [
+            (workspace, NSWorkspace.screensDidSleepNotification),
+            (workspace, NSWorkspace.sessionDidResignActiveNotification),
+            (distributed, Self.screenLocked),
+        ] {
+            observe(name, in: center) { [weak self] _ in
+                engine.willSleep()
+                MainActor.assumeIsolated { self?.gestureCoordinator.resetRecognizer() }
+            }
+        }
+        for (center, name) in [
+            (workspace, NSWorkspace.screensDidWakeNotification),
+            (workspace, NSWorkspace.sessionDidBecomeActiveNotification),
+            (distributed, Self.screenUnlocked),
+        ] {
+            observe(name, in: center) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    engine.didWake(display: Display.current())
+                    self?.gestureCoordinator.resetRecognizer()
+                }
             }
         }
         observe(NSApplication.didChangeScreenParametersNotification, in: .default) { _ in
