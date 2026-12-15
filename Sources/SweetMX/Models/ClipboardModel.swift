@@ -68,7 +68,7 @@ nonisolated enum ClipRowBuilder {
     /// that is actually drawn. Kinds come from `kinds`, because classifying every clip again on each
     /// publish dominated the build.
     static func rows(
-        for matches: [ClipboardManager.ClipboardSearchMatch],
+        for matches: [ClipboardSearchMatch],
         query: String,
         kinds: ClipKindCache
     ) -> [ClipRowData] {
@@ -91,12 +91,12 @@ nonisolated enum ClipRowBuilder {
 
 /// What a finished clipboard search hands to the main actor.
 private nonisolated struct ClipboardSnapshot: Sendable {
-    let matches: [ClipboardManager.ClipboardSearchMatch]
+    let matches: [ClipboardSearchMatch]
     let rows: [ClipRowData]
     /// True when a query ordered the rows by match quality instead of recency.
     let isRanked: Bool
 
-    init(matches: [ClipboardManager.ClipboardSearchMatch], query: String, kinds: ClipKindCache) {
+    init(matches: [ClipboardSearchMatch], query: String, kinds: ClipKindCache) {
         self.matches = matches
         isRanked = !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         // An unfiltered search lists the whole history, so its ids are exactly the clips still live. Pruning
@@ -155,7 +155,7 @@ final class ClipboardModel {
     @ObservationIgnored private var isPanelVisible = false
     @ObservationIgnored private let replayer: ClipboardReplay
     /// Full matches back the rows: previews and highlights need the clip text and its unshortened offsets.
-    @ObservationIgnored private var matches: [ClipboardManager.ClipboardSearchMatch] = []
+    @ObservationIgnored private var matches: [ClipboardSearchMatch] = []
     @ObservationIgnored private var sequence = 0
     /// Owned here, not shared globally, so each model prunes against its own history.
     @ObservationIgnored private let kinds = ClipKindCache()
@@ -205,7 +205,7 @@ final class ClipboardModel {
     func search(_ query: String) async {
         sequence &+= 1
         let ticket = sequence
-        let snapshot = await Self.snapshotOffMain(manager: manager, query: query, kinds: kinds)
+        let snapshot = await Self.snapshotOffMain(store: manager?.historyStore, query: query, kinds: kinds)
         // A cancelled task returns early with partial output, which must never reach the list.
         guard ticket == sequence, !Task.isCancelled else { return }
         publish(snapshot)
@@ -214,11 +214,11 @@ final class ClipboardModel {
     /// Runs the same search on the caller's actor, for callers that cannot await and need the rows at once.
     func searchImmediately(_ query: String) {
         invalidatePendingSearch()
-        publish(Self.snapshot(manager: manager, query: query, kinds: kinds))
+        publish(Self.snapshot(store: manager?.historyStore, query: query, kinds: kinds))
     }
 
     /// Replaces the results with matches computed elsewhere, such as snapshot fixtures.
-    func setMatches(_ newMatches: [ClipboardManager.ClipboardSearchMatch], query: String = "") {
+    func setMatches(_ newMatches: [ClipboardSearchMatch], query: String = "") {
         invalidatePendingSearch()
         publish(ClipboardSnapshot(matches: newMatches, query: query, kinds: kinds))
     }
@@ -241,7 +241,7 @@ final class ClipboardModel {
         let previousCount = rows.count
         // Exclude clips whose removal is already reflected on screen while storage writes finish,
         // so a concurrent refresh cannot flash a deleted clip back into the list.
-        let filteredMatches: [ClipboardManager.ClipboardSearchMatch]
+        let filteredMatches: [ClipboardSearchMatch]
         let filteredRows: [ClipRowData]
         if pendingRemovalCounts.isEmpty {
             filteredMatches = snapshot.matches
@@ -261,22 +261,22 @@ final class ClipboardModel {
     }
 
     private nonisolated static func snapshot(
-        manager: ClipboardManager?,
+        store: ClipboardHistoryStore?,
         query: String,
         kinds: ClipKindCache
     ) -> ClipboardSnapshot {
-        let found = manager?.searchHistoryWithMatches(query: query) { Task.isCancelled } ?? []
+        let found = store?.searchHistoryWithMatches(query: query) { Task.isCancelled } ?? []
         return ClipboardSnapshot(matches: found, query: query, kinds: kinds)
     }
 
     /// Fuzzy matching and classification scale with history size, so they run on the global executor.
     @concurrent
     private static func snapshotOffMain(
-        manager: ClipboardManager?,
+        store: ClipboardHistoryStore?,
         query: String,
         kinds: ClipKindCache
     ) async -> ClipboardSnapshot {
-        snapshot(manager: manager, query: query, kinds: kinds)
+        snapshot(store: store, query: query, kinds: kinds)
     }
 
     // MARK: - Replay

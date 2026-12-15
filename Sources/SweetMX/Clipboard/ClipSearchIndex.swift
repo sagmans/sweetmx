@@ -11,7 +11,7 @@ import Foundation
 /// Searches run off the main actor and a superseded one may still be unwinding while its replacement
 /// starts, so the caches are only touched inside `lock`. `@unchecked Sendable` relies on that.
 final nonisolated class ClipSearchIndex: @unchecked Sendable {
-    typealias Match = ClipboardManager.ClipboardSearchMatch
+    typealias Match = ClipboardSearchMatch
 
     /// Upper bound for cached folds. Normal histories fit well inside it (50 non-ASCII clips of 64 KiB
     /// take about 5.5 MB), but any app can write the pasteboard, so clips crafted to defeat the compact

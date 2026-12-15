@@ -594,9 +594,9 @@ final class LauncherModel {
                 MainActor.assumeIsolated { self?.refreshPreservingSelection(in: .applications) }
             },
             center.addObserver(forName: ClipboardManager.readAccessDidChange, object: nil, queue: .main) { [weak self] notification in
-                let sender = notification.object as? ClipboardManager
+                let senderID = (notification.object as AnyObject?).map(ObjectIdentifier.init)
                 MainActor.assumeIsolated {
-                    guard let self, sender === self.clips.manager else { return }
+                    guard let self, let manager = self.clips.manager, senderID == ObjectIdentifier(manager) else { return }
                     self.clips.refreshCaptureState()
                 }
             },

@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 /// What a paste notice tells the user. Drives the icon, its color and how long the notice stays, because
@@ -112,5 +113,83 @@ struct PasteToastView: View {
             state.visible ? DesignTokens.Motion.open : .easeOut(duration: PasteToastMetrics.fadeOut),
             reduceMotion: reduceMotion
         )
+    }
+}
+
+/// Hosts `PasteToastView` in a floating non-activating panel so fallback instructions stay visible
+/// without stealing focus from the destination app.
+final class ClipboardPasteFeedback {
+    private static let bottomInset: CGFloat = 32
+    private let state = PasteToastState()
+    private let host: NSHostingView<PasteToastView>
+    private let panel = NSPanel(
+        contentRect: .zero,
+        styleMask: [.borderless, .nonactivatingPanel],
+        backing: .buffered,
+        defer: false
+    )
+    private var dismissal: Task<Void, Never>?
+
+    init() {
+        host = NSHostingView(rootView: PasteToastView(state: state))
+        panel.level = .floating
+        panel.ignoresMouseEvents = true
+        panel.hidesOnDeactivate = false
+        // The glass capsule is not rectangular, so a window shadow or background would show square corners.
+        panel.isOpaque = false
+        panel.backgroundColor = .clear
+        panel.hasShadow = false
+        panel.contentView = host
+    }
+
+    func show(_ message: String, kind: PasteToastKind) {
+        hide()
+        guard let frame = NSScreen.main?.visibleFrame else { return }
+        state.message = message
+        state.kind = kind
+
+        // The panel must fit the wrapped text. The observed message reaches the view only on its next
+        // update, so layout is forced first; otherwise the previous message's size would be measured.
+        host.layoutSubtreeIfNeeded()
+        let size = host.fittingSize
+        panel.setContentSize(size)
+        panel.setFrameOrigin(NSPoint(x: frame.midX - size.width / 2, y: frame.minY + Self.bottomInset))
+
+        panel.orderFrontRegardless()
+        state.visible = true
+        if kind == .confirmation {
+            state.bounces &+= 1
+        }
+
+        // VoiceOver users get no focus change from a non-activating panel, so the notice is announced.
+        NSAccessibility.post(
+            element: NSApp as Any,
+            notification: .announcementRequested,
+            userInfo: [.announcement: message, .priority: NSAccessibilityPriorityLevel.high.rawValue]
+        )
+
+        dismissal = Task { @MainActor [weak self] in
+            // Cancellation is the normal way out (a newer notice or `hide()`), so the sleep's error carries
+            // nothing to log; the guard below stops the fade.
+            try? await Task.sleep(for: kind.lifetime)
+            guard !Task.isCancelled else { return }
+            await self?.fadeOut()
+        }
+    }
+
+    /// Fades first so the notice never vanishes abruptly, then removes the panel once the fade is done.
+    private func fadeOut() async {
+        state.visible = false
+        // Cancelled only when a new notice takes over, which the guard below handles.
+        try? await Task.sleep(for: .seconds(PasteToastMetrics.fadeOut))
+        guard !Task.isCancelled, !state.visible else { return }
+        panel.orderOut(nil)
+    }
+
+    func hide() {
+        dismissal?.cancel()
+        dismissal = nil
+        state.visible = false
+        panel.orderOut(nil)
     }
 }

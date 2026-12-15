@@ -1,0 +1,32 @@
+// Retention limits and size ceilings for clipboard history storage and caches.
+//
+// Isolated as a leaf file with zero dependencies on `ClipboardItem` or `ClipboardImageStore`
+// so image storage, archiving, caches, and retention logic share one source of truth without
+// introducing intra-target dependency cycles.
+
+import Foundation
+
+/// Retention rules and size budgets of the clipboard history. Internal, not private, so caches
+/// that mirror the history derive their bounds from `itemCount` instead of drifting.
+nonisolated enum ClipboardHistoryLimits {
+    private static let kibibyte = 1024
+    private static let mebibyte = kibibyte * kibibyte
+    private static let secondsPerDay: TimeInterval = 24 * 60 * 60
+    private static let retentionDays: TimeInterval = 30
+
+    static let maximumJSONEscapeBytes = 6
+    static let base64GroupWidth = 4
+    static let base64GroupBytes = 3
+    static let itemCount = 50
+    static let textBytes = 256 * kibibyte
+    static let imageBytes = 8 * mebibyte
+    /// Internal so archive loading can stop reading image files once retention could keep no more.
+    static let payloadBudget = 32 * mebibyte
+    static let archiveReadLimit = 64 * mebibyte
+    static let expirySweepInterval: TimeInterval = 60 * 60
+
+    /// Earliest timestamp still eligible to remain in history at `now`.
+    static func cutoff(at now: Date = Date()) -> Date {
+        now.addingTimeInterval(-retentionDays * secondsPerDay)
+    }
+}
