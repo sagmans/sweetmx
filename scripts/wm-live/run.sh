@@ -18,12 +18,18 @@ here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 readonly here
 # shellcheck source=scripts/wm-live/lib.sh
 . "$here/lib.sh"
+# shellcheck source=scripts/wm-live/lib-assertions.sh
+. "$here/lib-assertions.sh"
+# shellcheck source=scripts/wm-live/lib-apps.sh
+. "$here/lib-apps.sh"
 # shellcheck source=scripts/wm-live/checks-tiling.sh
 . "$here/checks-tiling.sh"
 # shellcheck source=scripts/wm-live/checks-hotkeys.sh
 . "$here/checks-hotkeys.sh"
 # shellcheck source=scripts/wm-live/checks-workspaces.sh
 . "$here/checks-workspaces.sh"
+# shellcheck source=scripts/wm-live/checks-focus.sh
+. "$here/checks-focus.sh"
 # shellcheck source=scripts/wm-live/checks-daily.sh
 . "$here/checks-daily.sh"
 

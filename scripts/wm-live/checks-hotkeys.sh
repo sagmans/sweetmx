@@ -3,6 +3,10 @@
 
 # shellcheck source=scripts/wm-live/lib.sh
 [[ -n "${WM_LIVE_LIB_LOADED:-}" ]] || . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib.sh"
+# shellcheck source=scripts/wm-live/lib-assertions.sh
+[[ -n "${WM_LIVE_ASSERTIONS_LOADED:-}" ]] || . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib-assertions.sh"
+# shellcheck source=scripts/wm-live/lib-apps.sh
+[[ -n "${WM_LIVE_APPS_LOADED:-}" ]] || . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib-apps.sh"
 
 # P3 hotkey live verification constants (ANSI virtual key codes from Events.h).
 readonly DEFAULT_BINDING_COUNT=73
