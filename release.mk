@@ -52,7 +52,8 @@ REQUIRE_APP_TICKET = { codesign --verify --strict --deep "$(APP_BUNDLE)" && \
 	echo "$(RED)ERROR: $(APP_BUNDLE) is not the app Apple notarized; run 'make notarize'$(NC)" >&2; exit 1; }
 # Everything that can change bundle bytes; keep in step with build, bundle, sign.
 RELEASE_INPUTS := Makefile $(RELEASE_MAKEFILE) $(BUNDLE_SCRIPT) Package.swift Package.resolved Sources Resources $(ICON_GENERATOR)
-RELEASE_INPUTS_STAMP := $(BUILD_DIR)/release-inputs.sha256
+# Kept outside $(BUILD_DIR) because SwiftPM replaces .build/release with a symlink on clean release builds.
+RELEASE_INPUTS_STAMP := .build/release-inputs.sha256
 RELEASE_INPUTS_CHECK := bash scripts/release-inputs.sh
 # Exit status from scripts/release-inputs.sh `current` when inputs drifted.
 RELEASE_INPUTS_CHANGED := 3

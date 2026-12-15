@@ -123,7 +123,7 @@ Build definitions are split across two Make files (both pinned by
 `$(APP_TICKET)`. Packaging reuses an existing notarized bundle only when every
 file in `RELEASE_INPUTS` (`Makefile`, `release.mk`, `scripts/bundle-app.sh`,
 `Package.swift`, `Package.resolved`, `Sources`, `Resources`, `scripts/icons`)
-matches `.build/release/release-inputs.sha256`. Running `make bundle`,
+matches `.build/release-inputs.sha256`. Running `make bundle`,
 `make run`, `make install`, `make sign`, or `make notary-check` rebuilds the
 bundle and removes the ticket, so the next package target notarizes again.
 Packages are staged in `.build/release/package-work/` and moved into
