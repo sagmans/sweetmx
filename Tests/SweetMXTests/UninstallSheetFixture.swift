@@ -123,6 +123,14 @@ final class UninstallSheetFixture {
         return model
     }
 
+    /// Populates settings, cache, a name match, and a locked container, then returns the loaded model.
+    func fullModel() async -> UninstallSheetModel {
+        addBundleIDItems()
+        addNameMatch()
+        addContainer()
+        return await loadedModel()
+    }
+
     // MARK: - World
 
     /// Lists an item in its folder too, because the scan finds bundle ID items by listing.

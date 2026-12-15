@@ -2,11 +2,11 @@ import Foundation
 @testable import SweetMX
 import XCTest
 
-/// Proves what the executor moves, in what order and what it refuses, with scripted seams only:
-/// no real app, Trash, Finder or home folder is touched.
+/// Shared scripted seams for `UninstallExecutorTests` and `UninstallExecutorFinderTests` so no
+/// executor test touches a real app, Trash, Finder, or home folder.
 @MainActor
-final class UninstallExecutorTests: XCTestCase {
-    private enum Fixture {
+final class UninstallExecutorHarness {
+    enum Fixture {
         static let appPath = "/Applications/Sample.app"
         static let appFolder = "/Applications"
         static let nestedFolder = "/Applications/Sub"
@@ -15,9 +15,7 @@ final class UninstallExecutorTests: XCTestCase {
         static let bundleID = "com.example.sample"
         static let otherBundleID = "com.example.other"
         static let forgedBundleID = "com.example.forged"
-        static let plistKey = "CFBundleIdentifier"
-        static let infoSuffix = "/Contents/Info.plist"
-        static let home = "/Users/testuser"
+        static let home = UninstallTestFixtures.Path.home
         static let cachePath = "/Users/testuser/Library/Caches/com.example.sample"
         static let prefsPath = "/Users/testuser/Library/Preferences/com.example.sample.plist"
         static let supportPath = "/Users/testuser/Library/Application Support/Sample"
@@ -33,40 +31,32 @@ final class UninstallExecutorTests: XCTestCase {
         static let finderFailureCode = -1728
     }
 
-    private var fileSystem: MockFileSystem!
-    private var workspace: MockWorkspace!
-    private var finder: MockFinderTrash!
-    private var identity: MockCodeIdentity!
+    let fileSystem = MockFileSystem()
+    let workspace = MockWorkspace()
+    let finder = MockFinderTrash()
+    let identity = MockCodeIdentity()
 
-    override func setUp() async throws {
-        try await super.setUp()
-        fileSystem = MockFileSystem()
-        workspace = MockWorkspace()
-        finder = MockFinderTrash()
-        identity = MockCodeIdentity()
+    var appURL: URL {
+        URL(fileURLWithPath: Fixture.appPath)
+    }
+
+    init() throws {
         fileSystem.writableDirectories.insert(Fixture.appFolder)
         fileSystem.addFile(at: Fixture.appPath, isDirectory: true)
-        installPlist(bundleID: Fixture.bundleID)
+        try installPlist(bundleID: Fixture.bundleID)
         identity.setIdentifier(Fixture.bundleID, forBundleAt: appURL)
         for path in [Fixture.cachePath, Fixture.prefsPath, Fixture.supportPath, Fixture.outsidePath] {
             fileSystem.addFile(at: path)
         }
     }
 
-    private var appURL: URL {
-        URL(fileURLWithPath: Fixture.appPath)
+    func installPlist(bundleID: String, at path: String = Fixture.appPath) throws {
+        try UninstallTestFixtures.installInfoPlist(at: path, bundleID: bundleID, in: fileSystem)
     }
 
-    private func installPlist(bundleID: String, at path: String = Fixture.appPath) {
-        let info: [String: Any] = [Fixture.plistKey: bundleID]
-        let data = try? PropertyListSerialization.data(fromPropertyList: info, format: .xml, options: 0)
-        fileSystem.addFile(at: path + Fixture.infoSuffix, contents: data)
-    }
-
-    /// Configures `finder` to remove moved items from `fileSystem`, so the executor's post-Finder
-    /// existence check passes.
-    private func enableFinderClearing() throws {
-        let fs = try XCTUnwrap(fileSystem)
+    /// Configures `finder` to clear moved items from `fileSystem`, so post-Finder existence checks pass.
+    func enableFinderClearing() {
+        let fs = fileSystem
         finder.onMove = { url, outcome in
             if outcome == .moved {
                 fs.existingFiles[url.path] = nil
@@ -74,7 +64,7 @@ final class UninstallExecutorTests: XCTestCase {
         }
     }
 
-    private func target(identityConfirmed: Bool = true, needsFinder: Bool = false) -> UninstallTarget {
+    func target(identityConfirmed: Bool = true, needsFinder: Bool = false) -> UninstallTarget {
         UninstallTarget(
             bundleURL: appURL,
             displayName: "Sample",
@@ -84,11 +74,11 @@ final class UninstallExecutorTests: XCTestCase {
         )
     }
 
-    private func item(_ path: String, lock: RelatedItem.Lock? = nil) -> RelatedItem {
+    func item(_ path: String, lock: RelatedItem.Lock? = nil) -> RelatedItem {
         RelatedItem(url: URL(fileURLWithPath: path), kind: .cache, match: .bundleID, sizeBytes: nil, lock: lock)
     }
 
-    private func executor(
+    func executor(
         finderHandOffEnabled: Bool = UninstallPolicy.finderHandOffEnabled,
         quitTimeout: Duration = Fixture.quitTimeout
     ) -> UninstallExecutor {
@@ -104,7 +94,7 @@ final class UninstallExecutorTests: XCTestCase {
         )
     }
 
-    private func run(
+    func run(
         _ executor: UninstallExecutor,
         target: UninstallTarget? = nil,
         items: [RelatedItem]
@@ -112,11 +102,11 @@ final class UninstallExecutorTests: XCTestCase {
         await executor.run(UninstallRequest(target: target ?? self.target(), items: items))
     }
 
-    private func permissionError() -> NSError {
+    func permissionError() -> NSError {
         NSError(domain: NSCocoaErrorDomain, code: Fixture.permissionCode)
     }
 
-    private func reasons(_ results: [UninstallItemResult]) -> [UninstallItemResult.Reason?] {
+    func reasons(_ results: [UninstallItemResult]) -> [UninstallItemResult.Reason?] {
         results.map { result in
             if case let .notMoved(reason) = result.outcome {
                 return reason
@@ -124,31 +114,50 @@ final class UninstallExecutorTests: XCTestCase {
             return nil
         }
     }
+}
 
-    // MARK: - Happy path and order
+/// Proves what `UninstallExecutor` moves, in what order, how it waits for running apps, and what
+/// changed targets or related items it refuses, using scripted seams only.
+@MainActor
+final class UninstallExecutorTests: XCTestCase {
+    private typealias Fixture = UninstallExecutorHarness.Fixture
+
+    private var harness: UninstallExecutorHarness!
+
+    override func setUp() async throws {
+        try await super.setUp()
+        harness = try UninstallExecutorHarness()
+    }
+
+    override func tearDown() async throws {
+        harness = nil
+        try await super.tearDown()
+    }
+
+    // MARK: - Happy Path and Order
 
     func testMovesAppThenTickedItems() async {
         let running = MockRunningApplication(isTerminated: false)
         running.terminatesAfterReads = Fixture.quitAfterReads
-        workspace.runningApplicationsByBundlePath[Fixture.appPath] = [running]
-        let items = [item(Fixture.prefsPath), item(Fixture.cachePath)]
+        harness.workspace.runningApplicationsByBundlePath[Fixture.appPath] = [running]
+        let items = [harness.item(Fixture.prefsPath), harness.item(Fixture.cachePath)]
 
-        let results = await run(executor(quitTimeout: Fixture.patientTimeout), items: items)
+        let results = await harness.run(harness.executor(quitTimeout: Fixture.patientTimeout), items: items)
 
         XCTAssertEqual(results.map(\.url.path), [Fixture.appPath, Fixture.prefsPath, Fixture.cachePath])
         XCTAssertEqual(results.map(\.isApp), [true, false, false])
         XCTAssertEqual(results.map(\.outcome), Array(repeating: .moved(to: Fixture.trashedURL), count: 3))
-        XCTAssertEqual(fileSystem.trashItemCalls.map(\.path), [Fixture.appPath, Fixture.prefsPath, Fixture.cachePath])
+        XCTAssertEqual(harness.fileSystem.trashItemCalls.map(\.path), [Fixture.appPath, Fixture.prefsPath, Fixture.cachePath])
         XCTAssertEqual(running.terminateCallCount, 1)
-        XCTAssertTrue(finder.moveToTrashCalls.isEmpty)
+        XCTAssertTrue(harness.finder.moveToTrashCalls.isEmpty)
     }
 
     func testWaitsForAppThatQuitsLaterEvenWhenTerminateReturnsFalse() async {
         let running = MockRunningApplication(isTerminated: false, terminateResult: false)
-        workspace.runningApplicationsByBundlePath[Fixture.appPath] = [running]
+        harness.workspace.runningApplicationsByBundlePath[Fixture.appPath] = [running]
         running.terminatesAfterReads = Fixture.quitAfterReads
 
-        let results = await run(executor(quitTimeout: Fixture.patientTimeout), items: [])
+        let results = await harness.run(harness.executor(quitTimeout: Fixture.patientTimeout), items: [])
 
         XCTAssertEqual(results.map(\.outcome), [.moved(to: Fixture.trashedURL)])
     }
@@ -157,409 +166,217 @@ final class UninstallExecutorTests: XCTestCase {
 
     func testStopsWhenAppDoesNotQuit() async {
         let running = MockRunningApplication(isTerminated: false)
-        workspace.runningApplicationsByBundlePath[Fixture.appPath] = [running]
+        harness.workspace.runningApplicationsByBundlePath[Fixture.appPath] = [running]
 
-        let results = await run(executor(), items: [item(Fixture.cachePath)])
+        let results = await harness.run(harness.executor(), items: [harness.item(Fixture.cachePath)])
 
-        XCTAssertEqual(reasons(results), [.appStillRunning, .appStillRunning])
-        XCTAssertTrue(fileSystem.trashItemCalls.isEmpty)
-        XCTAssertTrue(finder.moveToTrashCalls.isEmpty)
+        XCTAssertEqual(harness.reasons(results), [.appStillRunning, .appStillRunning])
+        XCTAssertTrue(harness.fileSystem.trashItemCalls.isEmpty)
+        XCTAssertTrue(harness.finder.moveToTrashCalls.isEmpty)
     }
 
     func testSendsOneQuitRequestAndMovesNothingWhileAppRuns() async {
         let running = MockRunningApplication(isTerminated: false)
-        workspace.runningApplicationsByBundlePath[Fixture.appPath] = [running]
+        harness.workspace.runningApplicationsByBundlePath[Fixture.appPath] = [running]
 
-        _ = await run(executor(), items: [])
+        _ = await harness.run(harness.executor(), items: [])
 
         // The handle type has no force-quit member, so only the request count can be proven here.
         XCTAssertEqual(running.terminateCallCount, 1)
-        XCTAssertTrue(fileSystem.trashItemCalls.isEmpty)
+        XCTAssertTrue(harness.fileSystem.trashItemCalls.isEmpty)
     }
 
     func testCancellationDuringQuitWaitMovesNothing() async {
         let running = MockRunningApplication(isTerminated: false)
-        workspace.runningApplicationsByBundlePath[Fixture.appPath] = [running]
-        let subject = executor(quitTimeout: Fixture.patientTimeout)
-        let request = UninstallRequest(target: target(), items: [item(Fixture.cachePath)])
+        harness.workspace.runningApplicationsByBundlePath[Fixture.appPath] = [running]
+        let subject = harness.executor(quitTimeout: Fixture.patientTimeout)
+        let request = UninstallRequest(target: harness.target(), items: [harness.item(Fixture.cachePath)])
 
         let task = Task { await subject.run(request) }
         task.cancel()
         let results = await task.value
 
         // A wait that ends early is an app that did not quit; there is no separate cancel outcome.
-        XCTAssertEqual(reasons(results), [.appStillRunning, .appStillRunning])
-        XCTAssertTrue(fileSystem.trashItemCalls.isEmpty)
+        XCTAssertEqual(harness.reasons(results), [.appStillRunning, .appStillRunning])
+        XCTAssertTrue(harness.fileSystem.trashItemCalls.isEmpty)
     }
 
     // MARK: - Re-resolve
 
-    func testAbortsWhenBundleIDChangedSinceSheetOpened() async {
-        installPlist(bundleID: Fixture.otherBundleID)
-        identity.setIdentifier(Fixture.otherBundleID, forBundleAt: appURL)
+    func testAbortsWhenBundleIDChangedSinceSheetOpened() async throws {
+        try harness.installPlist(bundleID: Fixture.otherBundleID)
+        harness.identity.setIdentifier(Fixture.otherBundleID, forBundleAt: harness.appURL)
         let running = MockRunningApplication(isTerminated: false)
-        workspace.runningApplicationsByBundlePath[Fixture.appPath] = [running]
+        harness.workspace.runningApplicationsByBundlePath[Fixture.appPath] = [running]
 
-        let results = await run(executor(), items: [item(Fixture.cachePath)])
+        let results = await harness.run(harness.executor(), items: [harness.item(Fixture.cachePath)])
 
         // A changed target is not the app the person confirmed, so it gets no quit request.
         XCTAssertEqual(running.terminateCallCount, 0)
-
-        XCTAssertEqual(reasons(results), [.targetChanged, .targetChanged])
-        XCTAssertTrue(fileSystem.trashItemCalls.isEmpty)
+        XCTAssertEqual(harness.reasons(results), [.targetChanged, .targetChanged])
+        XCTAssertTrue(harness.fileSystem.trashItemCalls.isEmpty)
     }
 
     func testAbortsWhenAppIsNowRefused() async {
-        fileSystem.symbolicLinks.insert(Fixture.appPath)
+        harness.fileSystem.symbolicLinks.insert(Fixture.appPath)
 
-        let results = await run(executor(), items: [item(Fixture.cachePath)])
+        let results = await harness.run(harness.executor(), items: [harness.item(Fixture.cachePath)])
 
-        XCTAssertEqual(reasons(results), [.targetChanged, .targetChanged])
-        XCTAssertTrue(fileSystem.trashItemCalls.isEmpty)
+        XCTAssertEqual(harness.reasons(results), [.targetChanged, .targetChanged])
+        XCTAssertTrue(harness.fileSystem.trashItemCalls.isEmpty)
     }
 
     func testAbortsWhenIdentityNoLongerConfirmed() async {
-        identity.setIdentifier(Fixture.forgedBundleID, forBundleAt: appURL)
+        harness.identity.setIdentifier(Fixture.forgedBundleID, forBundleAt: harness.appURL)
 
-        let results = await run(executor(), items: [item(Fixture.cachePath)])
+        let results = await harness.run(harness.executor(), items: [harness.item(Fixture.cachePath)])
 
-        XCTAssertEqual(reasons(results), [.targetChanged, .targetChanged])
-        XCTAssertTrue(fileSystem.trashItemCalls.isEmpty)
+        XCTAssertEqual(harness.reasons(results), [.targetChanged, .targetChanged])
+        XCTAssertTrue(harness.fileSystem.trashItemCalls.isEmpty)
     }
 
     func testUnconfirmedIdentityStaysUnconfirmedAndStillMovesApp() async {
-        identity.setIdentifier(Fixture.forgedBundleID, forBundleAt: appURL)
+        harness.identity.setIdentifier(Fixture.forgedBundleID, forBundleAt: harness.appURL)
 
-        let results = await run(executor(), target: target(identityConfirmed: false), items: [])
+        let results = await harness.run(harness.executor(), target: harness.target(identityConfirmed: false), items: [])
 
         XCTAssertEqual(results.map(\.outcome), [.moved(to: Fixture.trashedURL)])
     }
 
-    // MARK: - Related item re-check
+    // MARK: - Related Item Re-check
 
     func testSkipsItemThatBecameSymlink() async {
-        fileSystem.symbolicLinks.insert(Fixture.cachePath)
+        harness.fileSystem.symbolicLinks.insert(Fixture.cachePath)
 
-        let results = await run(executor(), items: [item(Fixture.cachePath), item(Fixture.prefsPath)])
+        let results = await harness.run(harness.executor(), items: [harness.item(Fixture.cachePath), harness.item(Fixture.prefsPath)])
 
-        XCTAssertEqual(reasons(results), [nil, .becameSymlink, nil])
-        XCTAssertFalse(fileSystem.trashItemCalls.map(\.path).contains(Fixture.cachePath))
+        XCTAssertEqual(harness.reasons(results), [nil, .becameSymlink, nil])
+        XCTAssertFalse(harness.fileSystem.trashItemCalls.map(\.path).contains(Fixture.cachePath))
     }
 
     func testSkipsItemWhoseParentFolderBecameALink() async {
         // The folder that held the item now leads somewhere else.
-        fileSystem.resolvedPaths["/Users/testuser/Library/Caches"] = URL(fileURLWithPath: "/Volumes/Elsewhere/Caches")
+        harness.fileSystem.resolvedPaths["/Users/testuser/Library/Caches"] = URL(fileURLWithPath: "/Volumes/Elsewhere/Caches")
 
-        let results = await run(executor(), items: [item(Fixture.cachePath)])
+        let results = await harness.run(harness.executor(), items: [harness.item(Fixture.cachePath)])
 
-        XCTAssertEqual(reasons(results), [nil, .becameSymlink])
-        XCTAssertEqual(fileSystem.trashItemCalls.map(\.path), [Fixture.appPath])
+        XCTAssertEqual(harness.reasons(results), [nil, .becameSymlink])
+        XCTAssertEqual(harness.fileSystem.trashItemCalls.map(\.path), [Fixture.appPath])
     }
 
     func testSkipsItemWhenAnyFolderAboveItIsALink() async {
-        fileSystem.symbolicLinks.insert("/Users/testuser/Library/Caches")
+        harness.fileSystem.symbolicLinks.insert("/Users/testuser/Library/Caches")
 
-        let results = await run(executor(), items: [item(Fixture.cachePath)])
+        let results = await harness.run(harness.executor(), items: [harness.item(Fixture.cachePath)])
 
-        XCTAssertEqual(reasons(results), [nil, .becameSymlink])
-        XCTAssertEqual(fileSystem.trashItemCalls.map(\.path), [Fixture.appPath])
+        XCTAssertEqual(harness.reasons(results), [nil, .becameSymlink])
+        XCTAssertEqual(harness.fileSystem.trashItemCalls.map(\.path), [Fixture.appPath])
     }
 
     func testSkipsItemWhenLibraryItselfIsALink() async {
-        fileSystem.symbolicLinks.insert("/Users/testuser/Library")
+        harness.fileSystem.symbolicLinks.insert("/Users/testuser/Library")
 
-        let results = await run(executor(), items: [item(Fixture.cachePath)])
+        let results = await harness.run(harness.executor(), items: [harness.item(Fixture.cachePath)])
 
-        XCTAssertEqual(reasons(results), [nil, .becameSymlink])
+        XCTAssertEqual(harness.reasons(results), [nil, .becameSymlink])
     }
 
     func testParentLinkToAnotherPlaceIsCaughtEvenWhenNoFolderReportsALink() async {
         // Only the resolved path shows that the item now lives outside the Library.
-        fileSystem.resolvedPaths["/Users/testuser/Library/Application Support"] = URL(fileURLWithPath: "/Volumes/Elsewhere/Support")
+        harness.fileSystem.resolvedPaths["/Users/testuser/Library/Application Support"] = URL(fileURLWithPath: "/Volumes/Elsewhere/Support")
 
-        let results = await run(executor(), items: [item(Fixture.supportPath)])
+        let results = await harness.run(harness.executor(), items: [harness.item(Fixture.supportPath)])
 
-        XCTAssertEqual(reasons(results), [nil, .becameSymlink])
+        XCTAssertEqual(harness.reasons(results), [nil, .becameSymlink])
     }
 
     func testSkipsItemThatIsGone() async {
-        fileSystem.existingFiles[Fixture.cachePath] = nil
+        harness.fileSystem.existingFiles[Fixture.cachePath] = nil
 
-        let results = await run(executor(), items: [item(Fixture.cachePath)])
+        let results = await harness.run(harness.executor(), items: [harness.item(Fixture.cachePath)])
 
-        XCTAssertEqual(reasons(results), [nil, .missing])
+        XCTAssertEqual(harness.reasons(results), [nil, .missing])
     }
 
     func testLockedItemInRequestIsNeverMoved() async {
         let items = [
-            item(Fixture.cachePath, lock: .protectedByMacOS),
-            item(Fixture.prefsPath, lock: .nameNotCertain),
+            harness.item(Fixture.cachePath, lock: .protectedByMacOS),
+            harness.item(Fixture.prefsPath, lock: .nameNotCertain),
         ]
 
-        let results = await run(executor(), items: items)
+        let results = await harness.run(harness.executor(), items: items)
 
-        XCTAssertEqual(reasons(results), [nil, .protectedByMacOS, .targetChanged])
-        XCTAssertEqual(fileSystem.trashItemCalls.map(\.path), [Fixture.appPath])
+        XCTAssertEqual(harness.reasons(results), [nil, .protectedByMacOS, .targetChanged])
+        XCTAssertEqual(harness.fileSystem.trashItemCalls.map(\.path), [Fixture.appPath])
     }
 
     func testItemOutsideLibraryIsNeverMoved() async {
         let escape = Fixture.home + "/Library/../Documents/Sample"
         let throughLink = Fixture.home + "/Library/Caches/lnk/../../Sample"
-        let items = [Fixture.outsidePath, Fixture.home + "/Library", escape, throughLink].map { item($0) }
+        let items = [Fixture.outsidePath, Fixture.home + "/Library", escape, throughLink].map { harness.item($0) }
 
-        let results = await run(executor(), items: items)
+        let results = await harness.run(harness.executor(), items: items)
 
-        XCTAssertEqual(reasons(results), [nil] + Array(repeating: .targetChanged, count: 4))
-        XCTAssertEqual(fileSystem.trashItemCalls.map(\.path), [Fixture.appPath])
+        XCTAssertEqual(harness.reasons(results), [nil] + Array(repeating: .targetChanged, count: 4))
+        XCTAssertEqual(harness.fileSystem.trashItemCalls.map(\.path), [Fixture.appPath])
     }
 
     func testTopLevelLibraryFoldersAreNeverMoved() async {
-        let folders = ["Caches", "Preferences", "Application Support"].map { item(Fixture.home + "/Library/" + $0) }
+        let folders = ["Caches", "Preferences", "Application Support"].map { harness.item(Fixture.home + "/Library/" + $0) }
 
-        let results = await run(executor(), items: folders)
+        let results = await harness.run(harness.executor(), items: folders)
 
-        XCTAssertEqual(reasons(results), [nil] + Array(repeating: .targetChanged, count: 3))
-        XCTAssertEqual(fileSystem.trashItemCalls.map(\.path), [Fixture.appPath])
+        XCTAssertEqual(harness.reasons(results), [nil] + Array(repeating: .targetChanged, count: 3))
+        XCTAssertEqual(harness.fileSystem.trashItemCalls.map(\.path), [Fixture.appPath])
     }
 
     func testOneItemFailureDoesNotStopOthers() async {
-        fileSystem.trashItemResults[Fixture.cachePath] = .failure(NSError(domain: NSCocoaErrorDomain, code: Fixture.failureCode))
+        harness.fileSystem.trashItemResults[Fixture.cachePath] = .failure(NSError(domain: NSCocoaErrorDomain, code: Fixture.failureCode))
 
-        let results = await run(executor(), items: [item(Fixture.cachePath), item(Fixture.prefsPath), item(Fixture.supportPath)])
+        let results = await harness.run(
+            harness.executor(),
+            items: [harness.item(Fixture.cachePath), harness.item(Fixture.prefsPath), harness.item(Fixture.supportPath)]
+        )
 
-        XCTAssertEqual(reasons(results), [nil, .other(domain: NSCocoaErrorDomain, code: Fixture.failureCode), nil, nil])
-        XCTAssertEqual(fileSystem.trashItemCalls.count, 4)
+        XCTAssertEqual(harness.reasons(results), [nil, .other(domain: NSCocoaErrorDomain, code: Fixture.failureCode), nil, nil])
+        XCTAssertEqual(harness.fileSystem.trashItemCalls.count, 4)
     }
 
     func testPermissionFailureOnAnItemIsReportedAndNeverGoesToFinder() async {
-        fileSystem.trashItemResults[Fixture.cachePath] = .failure(permissionError())
+        harness.fileSystem.trashItemResults[Fixture.cachePath] = .failure(harness.permissionError())
 
-        let results = await run(executor(finderHandOffEnabled: true), items: [item(Fixture.cachePath)])
+        let results = await harness.run(harness.executor(finderHandOffEnabled: true), items: [harness.item(Fixture.cachePath)])
 
-        XCTAssertEqual(reasons(results), [nil, .permissionDenied])
-        XCTAssertTrue(finder.moveToTrashCalls.isEmpty)
+        XCTAssertEqual(harness.reasons(results), [nil, .permissionDenied])
+        XCTAssertTrue(harness.finder.moveToTrashCalls.isEmpty)
     }
 
-    // MARK: - Finder hand-off
-
-    func testUsesFinderOnPermissionFailure() async throws {
-        fileSystem.trashItemResults[Fixture.appPath] = .failure(permissionError())
-        try enableFinderClearing()
-
-        let results = await run(executor(finderHandOffEnabled: true), items: [item(Fixture.cachePath)])
-
-        XCTAssertEqual(results.map(\.outcome), [.moved(to: nil), .moved(to: Fixture.trashedURL)])
-        XCTAssertEqual(finder.moveToTrashCalls.map(\.url.path), [Fixture.appPath])
-        XCTAssertEqual(finder.moveToTrashCalls.first?.timeout, Fixture.finderTimeoutValue)
-        XCTAssertEqual(fileSystem.trashItemCalls.first?.path, Fixture.appPath)
-    }
-
-    func testUsesFinderWhenWrappedErrorIsAPermissionFailure() async throws {
-        let wrapped = NSError(domain: NSCocoaErrorDomain, code: Fixture.failureCode, userInfo: [NSUnderlyingErrorKey: permissionError()])
-        fileSystem.trashItemResults[Fixture.appPath] = .failure(wrapped)
-        try enableFinderClearing()
-
-        let results = await run(executor(finderHandOffEnabled: true), items: [])
-
-        XCTAssertEqual(results.map(\.outcome), [.moved(to: nil)])
-    }
-
-    func testFlagOffReportsPermissionDeniedAndNeverCallsFinder() async {
-        fileSystem.trashItemResults[Fixture.appPath] = .failure(permissionError())
-
-        let results = await run(executor(finderHandOffEnabled: false), target: target(needsFinder: true), items: [item(Fixture.cachePath)])
-
-        XCTAssertEqual(reasons(results), [.permissionDenied, .appDidNotMove])
-        XCTAssertTrue(finder.moveToTrashCalls.isEmpty)
-        XCTAssertEqual(fileSystem.trashItemCalls.map(\.path), [Fixture.appPath])
-    }
-
-    func testFinderRefusalLeavesEverythingInPlace() async {
-        fileSystem.trashItemResults[Fixture.appPath] = .failure(permissionError())
-        finder.defaultOutcome = .consentRefused
-
-        let results = await run(executor(finderHandOffEnabled: true), items: [item(Fixture.cachePath)])
-
-        XCTAssertEqual(reasons(results), [.finderConsentRefused, .appDidNotMove])
-        XCTAssertEqual(fileSystem.trashItemCalls.map(\.path), [Fixture.appPath])
-    }
-
-    func testFinderCancelLeavesEverythingInPlace() async {
-        fileSystem.trashItemResults[Fixture.appPath] = .failure(permissionError())
-        finder.defaultOutcome = .cancelled
-
-        let results = await run(executor(finderHandOffEnabled: true), items: [item(Fixture.cachePath)])
-
-        XCTAssertEqual(reasons(results), [.finderCancelled, .appDidNotMove])
-        XCTAssertEqual(fileSystem.trashItemCalls.map(\.path), [Fixture.appPath])
-    }
-
-    func testFinderTimeoutAndFailureAreReported() async {
-        fileSystem.trashItemResults[Fixture.appPath] = .failure(permissionError())
-        finder.defaultOutcome = .timedOut
-        let timedOut = await run(executor(finderHandOffEnabled: true), items: [])
-        finder.defaultOutcome = .failed(code: Fixture.finderFailureCode)
-        let failed = await run(executor(finderHandOffEnabled: true), items: [])
-
-        XCTAssertEqual(reasons(timedOut), [.finderTimedOut])
-        guard case let .notMoved(.other(domain, code)) = failed.first?.outcome else {
-            return XCTFail("Expected an other failure")
-        }
-        XCTAssertFalse(domain.isEmpty)
-        XCTAssertEqual(code, Fixture.finderFailureCode)
-    }
-
-    func testFinderMovedButAppStillThereIsReportedAsFailure() async {
-        fileSystem.trashItemResults[Fixture.appPath] = .failure(permissionError())
-        // The plain mock Finder says "moved" and leaves the app in place.
-
-        let results = await run(executor(finderHandOffEnabled: true), items: [item(Fixture.cachePath)])
-
-        guard case let .notMoved(.other(domain, code)) = results.first?.outcome else {
-            return XCTFail("Expected an other failure")
-        }
-        XCTAssertFalse(domain.isEmpty)
-        XCTAssertEqual(code, 0)
-        XCTAssertEqual(reasons(results).last, .appDidNotMove)
-        XCTAssertEqual(fileSystem.trashItemCalls.map(\.path), [Fixture.appPath])
-    }
-
-    func testFinderMovedButDanglingSymlinkLeftBehindIsReportedAsFailure() async throws {
-        fileSystem.trashItemResults[Fixture.appPath] = .failure(permissionError())
-        let fs = try XCTUnwrap(fileSystem)
-        finder.onMove = { url, outcome in
-            if outcome == .moved {
-                fs.existingFiles[url.path] = nil
-                fs.symbolicLinks.insert(url.path)
-            }
-        }
-
-        let results = await run(executor(finderHandOffEnabled: true), items: [item(Fixture.cachePath)])
-
-        guard case let .notMoved(.other(domain, code)) = results.first?.outcome else {
-            return XCTFail("Expected an other failure")
-        }
-        XCTAssertFalse(domain.isEmpty)
-        XCTAssertEqual(code, 0)
-        XCTAssertEqual(reasons(results).last, .appDidNotMove)
-    }
-
-    func testDefaultPolicyEnablesFinderHandOff() async throws {
-        XCTAssertTrue(UninstallPolicy.finderHandOffEnabled)
-        fileSystem.trashItemResults[Fixture.appPath] = .failure(permissionError())
-        try enableFinderClearing()
-        let defaultExecutor = UninstallExecutor(
-            fileSystem: fileSystem,
-            workspace: workspace,
-            finder: finder,
-            resolver: UninstallTargetResolver(fileSystem: fileSystem, codeIdentity: identity, ownBundleID: nil),
-            library: UserLibrary(home: fileSystem.homeDirectoryForCurrentUser),
-            quitTimeout: Fixture.quitTimeout,
-            quitPollInterval: Fixture.pollInterval
-        )
-
-        let results = await run(defaultExecutor, items: [item(Fixture.cachePath)])
-
-        XCTAssertEqual(results.map(\.outcome), [.moved(to: nil), .moved(to: Fixture.trashedURL)])
-        XCTAssertEqual(finder.moveToTrashCalls.map(\.url.path), [Fixture.appPath])
-    }
-
-    func testPreFinderRefusesWhenAppBecomesSymlink() async throws {
-        fileSystem.trashItemResults[Fixture.appPath] = .failure(permissionError())
-        let fs = try XCTUnwrap(fileSystem)
-        fileSystem.onTrashItem = { _ in fs.symbolicLinks.insert(Fixture.appPath) }
-
-        let results = await run(executor(finderHandOffEnabled: true), items: [item(Fixture.cachePath)])
-
-        XCTAssertEqual(reasons(results), [.becameSymlink, .appDidNotMove])
-        XCTAssertTrue(finder.moveToTrashCalls.isEmpty)
-    }
-
-    func testPreFinderRefusesWhenAncestorFolderBecomesSymlink() async throws {
-        fileSystem.addFile(at: Fixture.nestedAppPath, isDirectory: true)
-        installPlist(bundleID: Fixture.bundleID, at: Fixture.nestedAppPath)
-        identity.setIdentifier(Fixture.bundleID, forBundleAt: URL(fileURLWithPath: Fixture.nestedAppPath))
-        fileSystem.trashItemResults[Fixture.nestedAppPath] = .failure(permissionError())
-        let fs = try XCTUnwrap(fileSystem)
-        fileSystem.onTrashItem = { _ in fs.symbolicLinks.insert(Fixture.nestedFolder) }
-        let nestedTarget = UninstallTarget(
-            bundleURL: URL(fileURLWithPath: Fixture.nestedAppPath),
-            displayName: "Sample",
-            bundleID: Fixture.bundleID,
-            identityConfirmed: true,
-            needsFinder: true
-        )
-
-        let results = await run(executor(finderHandOffEnabled: true), target: nestedTarget, items: [item(Fixture.cachePath)])
-
-        XCTAssertEqual(reasons(results), [.becameSymlink, .appDidNotMove])
-        XCTAssertTrue(finder.moveToTrashCalls.isEmpty)
-    }
-
-    func testPreFinderRefusesWhenPathRedirectsElsewhere() async throws {
-        fileSystem.trashItemResults[Fixture.appPath] = .failure(permissionError())
-        let fs = try XCTUnwrap(fileSystem)
-        fileSystem.onTrashItem = { _ in
-            fs.resolvedPaths[Fixture.appFolder] = URL(fileURLWithPath: Fixture.elsewhereFolder)
-        }
-
-        let results = await run(executor(finderHandOffEnabled: true), items: [item(Fixture.cachePath)])
-
-        XCTAssertEqual(reasons(results), [.becameSymlink, .appDidNotMove])
-        XCTAssertTrue(finder.moveToTrashCalls.isEmpty)
-    }
-
-    func testPreFinderRefusesWhenBundleOrSignatureChanges() async throws {
-        fileSystem.trashItemResults[Fixture.appPath] = .failure(permissionError())
-        let id = try XCTUnwrap(identity)
-        let url = appURL
-        fileSystem.onTrashItem = { _ in id.setIdentifier(Fixture.forgedBundleID, forBundleAt: url) }
-
-        let results = await run(executor(finderHandOffEnabled: true), items: [item(Fixture.cachePath)])
-
-        XCTAssertEqual(reasons(results), [.targetChanged, .appDidNotMove])
-        XCTAssertTrue(finder.moveToTrashCalls.isEmpty)
-    }
-
-    func testPreFinderRefusesWhenAppVanishes() async throws {
-        fileSystem.trashItemResults[Fixture.appPath] = .failure(permissionError())
-        let fs = try XCTUnwrap(fileSystem)
-        fileSystem.onTrashItem = { _ in fs.existingFiles[Fixture.appPath] = nil }
-
-        let results = await run(executor(finderHandOffEnabled: true), items: [item(Fixture.cachePath)])
-
-        XCTAssertEqual(reasons(results), [.missing, .appDidNotMove])
-        XCTAssertTrue(finder.moveToTrashCalls.isEmpty)
-    }
-
-    // MARK: - App failures
+    // MARK: - App Failures and Removal Invariants
 
     func testAppThatVanishesBeforeTheMoveIsReportedMissing() async {
-        fileSystem.trashItemResults[Fixture.appPath] = .failure(CocoaError(.fileNoSuchFile))
+        harness.fileSystem.trashItemResults[Fixture.appPath] = .failure(CocoaError(.fileNoSuchFile))
 
-        let results = await run(executor(), items: [item(Fixture.cachePath)])
+        let results = await harness.run(harness.executor(), items: [harness.item(Fixture.cachePath)])
 
-        XCTAssertEqual(reasons(results), [.missing, .appDidNotMove])
-        XCTAssertEqual(fileSystem.trashItemCalls.map(\.path), [Fixture.appPath])
+        XCTAssertEqual(harness.reasons(results), [.missing, .appDidNotMove])
+        XCTAssertEqual(harness.fileSystem.trashItemCalls.map(\.path), [Fixture.appPath])
     }
 
     func testOtherAppErrorIsReported() async {
-        fileSystem.trashItemResults[Fixture.appPath] = .failure(NSError(domain: NSPOSIXErrorDomain, code: Fixture.failureCode))
+        harness.fileSystem.trashItemResults[Fixture.appPath] = .failure(NSError(domain: NSPOSIXErrorDomain, code: Fixture.failureCode))
 
-        let results = await run(executor(), items: [item(Fixture.cachePath)])
+        let results = await harness.run(harness.executor(), items: [harness.item(Fixture.cachePath)])
 
-        XCTAssertEqual(reasons(results), [.other(domain: NSPOSIXErrorDomain, code: Fixture.failureCode), .appDidNotMove])
+        XCTAssertEqual(harness.reasons(results), [.other(domain: NSPOSIXErrorDomain, code: Fixture.failureCode), .appDidNotMove])
     }
 
-    // MARK: - Removal calls
-
     func testNeverCallsRemoveItem() async {
-        fileSystem.trashItemResults[Fixture.cachePath] = .failure(permissionError())
+        harness.fileSystem.trashItemResults[Fixture.cachePath] = .failure(harness.permissionError())
 
-        _ = await run(executor(), items: [item(Fixture.cachePath), item(Fixture.prefsPath)])
+        _ = await harness.run(harness.executor(), items: [harness.item(Fixture.cachePath), harness.item(Fixture.prefsPath)])
 
-        XCTAssertTrue(fileSystem.removeItemCalls.isEmpty)
-        XCTAssertTrue(fileSystem.moveItemCalls.isEmpty)
-        XCTAssertTrue(fileSystem.copyItemCalls.isEmpty)
+        XCTAssertTrue(harness.fileSystem.removeItemCalls.isEmpty)
+        XCTAssertTrue(harness.fileSystem.moveItemCalls.isEmpty)
+        XCTAssertTrue(harness.fileSystem.copyItemCalls.isEmpty)
     }
 }

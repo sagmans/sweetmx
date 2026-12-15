@@ -1,5 +1,4 @@
 import AppKit
-import SnapshotTesting
 @testable import SweetMX
 import SwiftUI
 import XCTest
@@ -12,35 +11,14 @@ import XCTest
 final class UninstallSheetSnapshotTests: XCTestCase {
     private typealias Path = UninstallSheetFixture.Path
 
-    private enum Look: String, CaseIterable {
-        case dark
-        case light
-
-        var appearanceName: NSAppearance.Name {
-            self == .dark ? .darkAqua : .aqua
-        }
-    }
-
     private enum Fixture {
         static let localeIdentifier = "en_US"
-        static let permissionCode = 513
         /// Height used for the first layout pass, before the sheet reports its own.
         static let initialHeight: CGFloat = 600
+        static let settleSubject = "sheet"
     }
-
-    /// Same tolerance as the launcher references.
-    private static let precision: Float = 0.99
-    private static let perceptualPrecision: Float = 0.98
-    private static let settleTimeout: TimeInterval = 5
-    private static let settlePollInterval: TimeInterval = 0.05
-    private static let settleStableLooks = 3
 
     private var world: UninstallSheetFixture!
-
-    private var recordMode: SnapshotTestingConfiguration.Record? {
-        let value = ProcessInfo.processInfo.environment["RECORD_SNAPSHOTS"]
-        return value == "1" || value == "true" ? .all : nil
-    }
 
     override static func setUp() {
         super.setUp()
@@ -49,10 +27,7 @@ final class UninstallSheetSnapshotTests: XCTestCase {
 
     override func setUp() async throws {
         try await super.setUp()
-        try XCTSkipIf(
-            ProcessInfo.processInfo.environment["CI"] == "true",
-            "Snapshot tests are skipped in CI due to environment-specific rendering differences."
-        )
+        try SnapshotTestHarness.skipIfCI()
         world = UninstallSheetFixture()
     }
 
@@ -65,52 +40,27 @@ final class UninstallSheetSnapshotTests: XCTestCase {
     // MARK: - Rendering
 
     /// Hosts the sheet content at its own height, in a window the caller keeps alive for the render.
-    private func host(_ model: UninstallSheetModel, look: Look) -> NSWindow {
+    private func host(_ model: UninstallSheetModel, look: SnapshotTestHarness.Look) -> NSWindow {
         let root = UninstallSheetView(model: model)
             .background(DesignTokens.Palette.snapshotSurface)
             .environment(\.launcherSnapshotMode, true)
             .environment(\.locale, Locale(identifier: Fixture.localeIdentifier))
             // The test window is never key; this draws buttons as in the focused sheet.
             .environment(\.controlActiveState, .key)
-        let hostView = NSHostingView(rootView: root)
-        hostView.sizingOptions = []
-        hostView.frame = CGRect(x: 0, y: 0, width: DesignTokens.Metrics.uninstallSheetWidth, height: Fixture.initialHeight)
-        hostView.appearance = NSAppearance(named: look.appearanceName)
-        let window = NSWindow(contentRect: hostView.frame, styleMask: [.borderless], backing: .buffered, defer: false)
-        window.colorSpace = .sRGB
-        window.contentView = hostView
-        return window
+        let size = CGSize(width: DesignTokens.Metrics.uninstallSheetWidth, height: Fixture.initialHeight)
+        return SnapshotTestHarness.hostWindow(rootView: root, size: size, look: look)
     }
 
     /// Waits until the image stops changing, then fits the view to the height the sheet asked for, as
     /// the prompt fits the sheet window, and waits again.
-    private func settle(_ view: NSView, model: UninstallSheetModel) {
+    private func settle(_ view: NSView, model: UninstallSheetModel, file: StaticString, line: UInt) {
         var reported: CGSize?
         model.onSizeChange = { reported = $0 }
-        waitForStableImage(view)
+        SnapshotTestHarness.waitForStableImage(view, subject: Fixture.settleSubject, file: file, line: line)
         if let reported {
             view.setFrameSize(reported)
         }
-        waitForStableImage(view)
-    }
-
-    private func waitForStableImage(_ view: NSView, file: StaticString = #filePath, line: UInt = #line) {
-        let deadline = Date(timeIntervalSinceNow: Self.settleTimeout)
-        var previous: Data?
-        var stableLooks = 0
-        while Date() < deadline {
-            RunLoop.current.run(until: Date(timeIntervalSinceNow: Self.settlePollInterval))
-            view.layoutSubtreeIfNeeded()
-            guard let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { continue }
-            view.cacheDisplay(in: view.bounds, to: rep)
-            let current = rep.representation(using: .tiff, properties: [:])
-            stableLooks = current == previous ? stableLooks + 1 : 0
-            previous = current
-            if stableLooks >= Self.settleStableLooks {
-                return
-            }
-        }
-        XCTFail("The sheet did not reach a stable image within \(Self.settleTimeout) s", file: file, line: line)
+        SnapshotTestHarness.waitForStableImage(view, subject: Fixture.settleSubject, file: file, line: line)
     }
 
     /// Snapshots one scenario in dark and light. `makeModel` runs per look so each render starts fresh.
@@ -121,17 +71,15 @@ final class UninstallSheetSnapshotTests: XCTestCase {
         line: UInt = #line,
         makeModel: () async throws -> UninstallSheetModel
     ) async throws {
-        for look in Look.allCases {
+        for look in SnapshotTestHarness.Look.allCases {
             let model = try await makeModel()
             let window = host(model, look: look)
             let view = try XCTUnwrap(window.contentView)
-            settle(view, model: model)
+            settle(view, model: model, file: file, line: line)
             XCTAssertLessThanOrEqual(view.frame.height, DesignTokens.Metrics.uninstallSheetMaxHeight, file: file, line: line)
-            assertSnapshot(
+            SnapshotTestHarness.assertImage(
                 of: view,
-                as: .image(precision: Self.precision, perceptualPrecision: Self.perceptualPrecision),
-                named: look.rawValue,
-                record: recordMode,
+                look: look,
                 file: file,
                 testName: testName,
                 line: line

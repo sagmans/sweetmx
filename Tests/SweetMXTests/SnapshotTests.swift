@@ -1,5 +1,4 @@
 import AppKit
-import SnapshotTesting
 @testable import SweetMX
 import SwiftUI
 import XCTest
@@ -44,6 +43,7 @@ final class SnapshotTests: XCTestCase {
         static let iconBlue: CGFloat = 0.95
         static let iconAlpha: CGFloat = 1
         static let highlightQuery = "total"
+        static let settleSubject = "launcher"
         static let codeClip = """
         func calculateTotal(items: [Item]) -> Double {
             var total = 0.0
@@ -63,38 +63,6 @@ final class SnapshotTests: XCTestCase {
             "#C8502A",
         ]
         static let applicationNames = ["Safari", "Mail", "Notes", "Calendar", "Reminders"]
-    }
-
-    private enum Look: String, CaseIterable {
-        case dark
-        case light
-
-        var appearanceName: NSAppearance.Name {
-            self == .dark ? .darkAqua : .aqua
-        }
-    }
-
-    /// Matching tolerance of the references: loose enough for anti-aliasing noise, tight enough that a
-    /// moved row or a lost highlight fails.
-    private static let precision: Float = 0.99
-    private static let perceptualPrecision: Float = 0.98
-    /// Longest a render may take to reach a stable image before the test fails instead of recording a
-    /// half-laid-out one.
-    private static let settleTimeout: TimeInterval = 5
-    /// Gap between two looks at the rendered image while waiting for it to stop changing.
-    private static let settlePollInterval: TimeInterval = 0.05
-    /// Consecutive identical looks that count as settled, so one pause between two animation frames
-    /// does not end the wait early.
-    private static let settleStableLooks = 3
-
-    private var shouldRecordSnapshots: Bool {
-        let value = ProcessInfo.processInfo.environment["RECORD_SNAPSHOTS"]
-        return value == "1" || value == "true"
-    }
-
-    /// Records when asked to; otherwise nil keeps the library default of comparing against references.
-    private var recordMode: SnapshotTestingConfiguration.Record? {
-        shouldRecordSnapshots ? .all : nil
     }
 
     private struct SnapshotIconProvider: AppIconProviding {
@@ -129,11 +97,7 @@ final class SnapshotTests: XCTestCase {
 
     override func setUpWithError() throws {
         try super.setUpWithError()
-        // Skip in CI - snapshot rendering differs between environments (fonts, antialiasing, etc.)
-        try XCTSkipIf(
-            ProcessInfo.processInfo.environment["CI"] == "true",
-            "Snapshot tests are skipped in CI due to environment-specific rendering differences."
-        )
+        try SnapshotTestHarness.skipIfCI()
     }
 
     // MARK: - Fixtures
@@ -194,7 +158,7 @@ final class SnapshotTests: XCTestCase {
     /// Hosts the launcher at its mode size with an explicit frame, because an unsized hosting view
     /// renders as zero-size and the references would be empty. Returns the window, which the caller must
     /// keep alive: a view does not retain the window that holds it.
-    private func hostLauncher(model: LauncherModel, look: Look) throws -> NSWindow {
+    private func hostLauncher(model: LauncherModel, look: SnapshotTestHarness.Look) throws -> NSWindow {
         let size = model.mode == .clipboard ? DesignTokens.Layout.clipPanelSize : DesignTokens.Layout.appPanelSize
         let root = try LauncherView(model: model)
             .environment(\.launcherSnapshotMode, true)
@@ -202,39 +166,7 @@ final class SnapshotTests: XCTestCase {
             .environment(\.referenceDate, ISO8601DateFormatter().date(from: Fixture.referenceTime))
             .environment(\.locale, Locale(identifier: Fixture.localeIdentifier))
             .environment(\.timeZone, XCTUnwrap(TimeZone(identifier: Fixture.timeZoneIdentifier)))
-        let host = NSHostingView(rootView: root)
-        host.sizingOptions = []
-        host.frame = CGRect(origin: .zero, size: size)
-        host.appearance = NSAppearance(named: look.appearanceName)
-
-        // A display profile is a property of the host machine, so the window pins standard RGB. The window
-        // is never shown; the caller keeps it alive for the length of the render.
-        let window = NSWindow(contentRect: host.frame, styleMask: [.borderless], backing: .buffered, defer: false)
-        window.colorSpace = .sRGB
-        window.contentView = host
-        return window
-    }
-
-    /// Waits until the rendered image stops changing, which is when lazy rows, the AppKit-backed field
-    /// and the selection motion have finished; a fixed delay would be too short on a loaded machine and
-    /// wasted time on a fast one.
-    private func settle(_ view: NSView, file: StaticString = #filePath, line: UInt = #line) {
-        let deadline = Date(timeIntervalSinceNow: Self.settleTimeout)
-        var previous: Data?
-        var stableLooks = 0
-        while Date() < deadline {
-            RunLoop.current.run(until: Date(timeIntervalSinceNow: Self.settlePollInterval))
-            view.layoutSubtreeIfNeeded()
-            guard let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { continue }
-            view.cacheDisplay(in: view.bounds, to: rep)
-            let current = rep.representation(using: .tiff, properties: [:])
-            stableLooks = current == previous ? stableLooks + 1 : 0
-            previous = current
-            if stableLooks >= Self.settleStableLooks {
-                return
-            }
-        }
-        XCTFail("The launcher did not reach a stable image within \(Self.settleTimeout) s", file: file, line: line)
+        return SnapshotTestHarness.hostWindow(rootView: root, size: size, look: look)
     }
 
     /// Renders one scenario for `look` and returns the window whose content view is the settled launcher.
@@ -244,16 +176,18 @@ final class SnapshotTests: XCTestCase {
     /// renders first and `arrange` runs after that has settled, so the fixture is the last write.
     private func renderScenario(
         mode: SearchMode,
-        look: Look,
+        look: SnapshotTestHarness.Look,
+        file: StaticString,
+        line: UInt,
         arrange: (LauncherModel) throws -> Void
     ) throws -> NSWindow {
         let model = makeModel()
         model.switchMode(to: mode)
         let window = try hostLauncher(model: model, look: look)
         let view = try XCTUnwrap(window.contentView)
-        settle(view)
+        SnapshotTestHarness.waitForStableImage(view, subject: Fixture.settleSubject, file: file, line: line)
         try arrange(model)
-        settle(view)
+        SnapshotTestHarness.waitForStableImage(view, subject: Fixture.settleSubject, file: file, line: line)
         return window
     }
 
@@ -265,13 +199,11 @@ final class SnapshotTests: XCTestCase {
         line: UInt = #line,
         arrange: (LauncherModel) throws -> Void = { _ in }
     ) throws {
-        for look in Look.allCases {
-            let window = try renderScenario(mode: mode, look: look, arrange: arrange)
-            try assertSnapshot(
+        for look in SnapshotTestHarness.Look.allCases {
+            let window = try renderScenario(mode: mode, look: look, file: file, line: line, arrange: arrange)
+            try SnapshotTestHarness.assertImage(
                 of: XCTUnwrap(window.contentView),
-                as: .image(precision: Self.precision, perceptualPrecision: Self.perceptualPrecision),
-                named: look.rawValue,
-                record: recordMode,
+                look: look,
                 file: file,
                 testName: testName,
                 line: line
