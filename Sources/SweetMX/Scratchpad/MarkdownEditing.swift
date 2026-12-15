@@ -1,23 +1,32 @@
-// Pure UTF-16 Markdown editing transforms and task-summary helpers for Quick Scratchpad.
+// Pure UTF-16 Markdown interactive editing transforms for Quick Scratchpad.
 //
 // Extends `MarkdownSyntax` with minimal-range `TextEdit` patches (checkbox toggling, smart list
-// continuation, surrogate-safe multi-line indentation, inline wrapper toggling) and
-// indentation-safe completed-task clearing. Block-only transforms skip inline/URL parsing so
-// typing and shortcuts stay fast even near the 512 KiB limit.
+// continuation, surrogate-safe multi-line indentation, and inline wrapper toggling). Block-only
+// transforms skip inline/URL parsing so typing and shortcuts stay fast near the 512 KiB limit.
 
 import Foundation
 
-extension NSRange {
-    /// Clamps a UTF-16 range cleanly into `0 ... length` so `NSTextStorage` and buffer slices never trap.
-    nonisolated func clamped(toUTF16Length length: Int) -> NSRange {
-        let safeLength = max(0, length)
-        let start = min(max(0, location), safeLength)
-        let clampedLen = min(max(0, self.length), safeLength - start)
-        return NSRange(location: start, length: clampedLen)
-    }
-}
+nonisolated extension MarkdownSyntax {
+    /// Minimal contiguous UTF-16 range patch produced by a pure editing transform.
+    ///
+    /// Replacing only the modified range (rather than the entire buffer) keeps `NSUndoManager`
+    /// snapshots small and avoids unnecessary TextKit layout invalidation on large notes.
+    struct TextEdit: Sendable {
+        let range: NSRange
+        let replacement: String
+        /// Resulting selection in post-edit UTF-16 coordinates, or `nil` to preserve the caller's selection.
+        let selection: NSRange?
+        /// Whether applying this edit should scroll the resulting selection into view.
+        let scrollsToSelection: Bool
 
-extension MarkdownSyntax {
+        init(range: NSRange, replacement: String, selection: NSRange?, scrollsToSelection: Bool = true) {
+            self.range = range
+            self.replacement = replacement
+            self.selection = selection
+            self.scrollsToSelection = scrollsToSelection
+        }
+    }
+
     // MARK: - Public Editing Transforms
 
     /// Produces a minimal 1-code-unit patch toggling a task checkbox at `lineIndex`.
@@ -254,42 +263,7 @@ extension MarkdownSyntax {
         )
     }
 
-    /// Counts completed, total, and safely clearable completed tasks across pre-parsed lines in one O(L) pass.
-    static func taskSummary(units: [UInt16], lines: [LineInfo]) -> TaskSummary {
-        var clearable = 0
-        let counts = scanTaskSubtrees(units: units, lines: lines) { _ in
-            clearable += 1
-        }
-        return TaskSummary(completed: counts.completed, total: counts.total, clearable: clearable)
-    }
-
-    /// Counts completed, total, and safely clearable completed tasks across `text`.
-    static func taskSummary(in text: String) -> TaskSummary {
-        let units = Array(text.utf16)
-        let lines = parse(units: units, includeInline: false)
-        return taskSummary(units: units, lines: lines)
-    }
-
-    /// Deletes clearable completed `- [x]` tasks (and their cleared indented subtrees) while
-    /// preserving any checked parent that still owns an unchecked indented `- [ ]` subtask.
-    static func clearCompletedTasks(in text: String) -> (text: String, removedCount: Int) {
-        let units = Array(text.utf16)
-        let lines = parse(units: units, includeInline: false)
-        var removalDelta = [Int](repeating: 0, count: lines.count + 1)
-        var removedTasks = 0
-        scanTaskSubtrees(units: units, lines: lines) { range in
-            removalDelta[range.lowerBound] += 1
-            removalDelta[range.upperBound] -= 1
-            removedTasks += 1
-        }
-        guard removedTasks > 0 else { return (text, 0) }
-
-        let keptIndices = keptLineIndicesAfterRemoval(units: units, lines: lines, removalDelta: removalDelta)
-        let rebuilt = rebuildText(units: units, lines: lines, keptIndices: keptIndices)
-        return (rebuilt, removedTasks)
-    }
-
-    // MARK: - Task Clearing & List Helpers
+    // MARK: - List & Indentation Helpers
 
     private struct ListContinuation {
         let markerEnd: Int
@@ -329,152 +303,6 @@ extension MarkdownSyntax {
         }
     }
 
-    private struct TaskSubtreeFrame {
-        let startIndex: Int
-        let indent: Int
-        var lastNonBlank: Int
-        var hasUnchecked: Bool
-    }
-
-    private static func taskCheckedState(_ kind: LineKind) -> Bool? {
-        if case let .task(task) = kind {
-            return task.checked
-        }
-        return nil
-    }
-
-    private static func popTaskFrame(
-        _ stack: inout [TaskSubtreeFrame],
-        onClearableRange: (Range<Int>) -> Void
-    ) {
-        let frame = stack.removeLast()
-        if !stack.isEmpty {
-            let parentIndex = stack.count - 1
-            stack[parentIndex].lastNonBlank = max(stack[parentIndex].lastNonBlank, frame.lastNonBlank)
-            if frame.hasUnchecked {
-                stack[parentIndex].hasUnchecked = true
-            }
-        }
-        if !frame.hasUnchecked {
-            onClearableRange(frame.startIndex ..< (frame.lastNonBlank + 1))
-        }
-    }
-
-    private static func advanceTaskStack(
-        at index: Int,
-        indent: Int,
-        taskState: Bool?,
-        stack: inout [TaskSubtreeFrame],
-        onClearableRange: (Range<Int>) -> Void
-    ) {
-        while let top = stack.last, top.indent >= indent {
-            popTaskFrame(&stack, onClearableRange: onClearableRange)
-        }
-        if !stack.isEmpty {
-            let topIndex = stack.count - 1
-            stack[topIndex].lastNonBlank = index
-            if taskState == false {
-                stack[topIndex].hasUnchecked = true
-            }
-        }
-        if taskState == true {
-            stack.append(TaskSubtreeFrame(startIndex: index, indent: indent, lastNonBlank: index, hasUnchecked: false))
-        }
-    }
-
-    /// Visits every clearable checked task's subtree range in a single O(L) monotonic-stack pass
-    /// without per-line heap allocations, returning total and completed task counts.
-    @discardableResult
-    private static func scanTaskSubtrees(
-        units: [UInt16],
-        lines: [LineInfo],
-        onClearableRange: (Range<Int>) -> Void
-    ) -> (total: Int, completed: Int) {
-        var total = 0
-        var completed = 0
-        var stack: [TaskSubtreeFrame] = []
-
-        for (index, line) in lines.enumerated() {
-            let taskState = taskCheckedState(line.kind)
-            if let checked = taskState {
-                total += 1
-                if checked {
-                    completed += 1
-                }
-            }
-            if stack.isEmpty {
-                if taskState == true {
-                    let indent = visualIndent(units, range: line.range)
-                    stack.append(TaskSubtreeFrame(startIndex: index, indent: indent, lastNonBlank: index, hasUnchecked: false))
-                }
-                continue
-            }
-            if taskState == nil, isBlank(units, range: line.range) {
-                continue
-            }
-            let indent = visualIndent(units, range: line.range)
-            advanceTaskStack(at: index, indent: indent, taskState: taskState, stack: &stack, onClearableRange: onClearableRange)
-        }
-
-        while !stack.isEmpty {
-            popTaskFrame(&stack, onClearableRange: onClearableRange)
-        }
-        return (total, completed)
-    }
-
-    private static func keptLineIndicesAfterRemoval(
-        units: [UInt16],
-        lines: [LineInfo],
-        removalDelta: [Int]
-    ) -> [Int] {
-        var kept: [Int] = []
-        kept.reserveCapacity(lines.count)
-        var droppedSinceLastKept = false
-        var removalDepth = 0
-
-        for index in lines.indices {
-            removalDepth += removalDelta[index]
-            if removalDepth > 0 {
-                droppedSinceLastKept = true
-                continue
-            }
-            let currentBlank = isBlank(units, range: lines[index].range)
-            if droppedSinceLastKept, currentBlank {
-                if kept.isEmpty {
-                    continue
-                }
-                if let previous = kept.last, isBlank(units, range: lines[previous].range) {
-                    continue
-                }
-            }
-            kept.append(index)
-            droppedSinceLastKept = false
-        }
-
-        // Drop a trailing empty placeholder left solely because every trailing line was cleared.
-        if droppedSinceLastKept, let last = kept.last, isBlank(units, range: lines[last].range) {
-            kept.removeLast()
-        }
-        return kept
-    }
-
-    private static func rebuildText(units: [UInt16], lines: [LineInfo], keptIndices: [Int]) -> String {
-        guard !keptIndices.isEmpty else { return "" }
-        var output: [UInt16] = []
-        output.reserveCapacity(units.count)
-        let newlineUnit = CodeUnit.newline
-        for (position, lineIndex) in keptIndices.enumerated() {
-            let range = lines[lineIndex].range
-            output.append(contentsOf: units[range.location ..< NSMaxRange(range)])
-            if position + 1 < keptIndices.count {
-                output.append(newlineUnit)
-            }
-        }
-        return String(decoding: output, as: UTF16.self)
-    }
-
-    // MARK: - Editing UTF-16 Utilities
-
     private static func rawLineRange(in lines: [RawLine], forUTF16Selection selection: NSRange) -> ClosedRange<Int> {
         let start = firstLineIndex(count: lines.count, location: selection.location) { NSMaxRange(lines[$0].range) }
         guard selection.length > 0 else { return start ... start }
@@ -493,52 +321,5 @@ extension MarkdownSyntax {
             spaces += 1
         }
         return spaces
-    }
-
-    /// Counts visual leading indentation columns in `text`, snapping each tab to the next
-    /// `Token.tabIndentWidth` column so hanging indents match TextKit's `defaultTabInterval`.
-    static func visualIndentWidth(in text: NSString, range: NSRange) -> Int {
-        let clamped = range.clamped(toUTF16Length: text.length)
-        return visualIndentWidth(start: clamped.location, end: NSMaxRange(clamped)) { text.character(at: $0) }
-    }
-
-    private static func visualIndent(_ units: [UInt16], range: NSRange) -> Int {
-        visualIndentWidth(start: range.location, end: NSMaxRange(range)) { units[$0] }
-    }
-
-    private static func visualIndentWidth(start: Int, end: Int, unitAt: (Int) -> UInt16) -> Int {
-        var cursor = start
-        var width = 0
-        while cursor < end {
-            switch unitAt(cursor) {
-            case CodeUnit.space:
-                width += 1
-            case CodeUnit.tab:
-                width += Token.tabIndentWidth - (width % Token.tabIndentWidth)
-            default:
-                return width
-            }
-            cursor += 1
-        }
-        return width
-    }
-
-    private static func isBlank(_ units: [UInt16], range: NSRange) -> Bool {
-        skipIndentation(units, from: range.location, limit: NSMaxRange(range)) == NSMaxRange(range)
-    }
-
-    private static func sliceString(_ units: [UInt16], range: NSRange) -> String {
-        let start = range.location
-        let end = NSMaxRange(range)
-        guard start < end else { return "" }
-        return String(decoding: units[start ..< end], as: UTF16.self)
-    }
-
-    private static func matches(_ units: [UInt16], at offset: Int, pattern: [UInt16]) -> Bool {
-        guard offset >= 0, offset + pattern.count <= units.count else { return false }
-        for index in pattern.indices where units[offset + index] != pattern[index] {
-            return false
-        }
-        return true
     }
 }
