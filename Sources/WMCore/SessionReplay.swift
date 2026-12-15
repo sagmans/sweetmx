@@ -1,18 +1,17 @@
-// Pure deterministic session replay and reconciliation for `WMCore`.
+// Pure session replay: reconstructs a valid `WMState` from a validated `WMSessionSnapshot` and
+// the currently live macOS windows without touching Accessibility or performing disk I/O.
 //
-// Rebuilds a sound `WMState` from a validated `WMSessionSnapshot`, live connected displays, active
-// gap configuration, current boot session identifier, and discovered live windows. Same-boot replay
-// matches windows by verified `(windowID, processID)` first and falls back to non-PII
-// `(bundleIdentifier, ordinal)` only for unambiguously restarted processes; cross-reboot replay
-// never trusts stale window/process IDs and matches deterministically via `(bundleIdentifier,
-// ordinal)`. Every returned state is verified against `WMState.violations()` before returning.
-
-import Foundation
+// Replay restores trees onto the saved display topology and delegates all live display transitions
+// (unplug consolidation, Main Display migration/swaps, and evacuated display restoration) to
+// `WMState.updateDisplays(_:)` so offline restart replay and live monitor events share one model.
 
 public extension WMState {
-    /// Replays `snapshot` against live connected `displays` and `liveWindows`, returning nil
-    /// (failing closed) if `snapshot` is invalid, no usable display is connected, or the resulting
-    /// state would violate any model invariant.
+    /// Reconstructs a valid `WMState` by matching `snapshot` against `liveWindows`, pruning missing
+    /// leaves, reconciling display topology and native full-screen transitions, and placing any
+    /// unmatched live windows with the same rules as runtime discovery.
+    ///
+    /// Returns `nil` (fail closed) if `snapshot` is invalid, `displays` is empty/invalid, or the
+    /// reconstructed state fails `WMState.violations()`.
     static func replaying(
         _ snapshot: WMSessionSnapshot,
         displays: [DisplayScreen],
@@ -20,16 +19,16 @@ public extension WMState {
         currentBootSessionID: String?,
         liveWindows: [SessionLiveWindow]
     ) -> SessionReplayResult? {
-        guard snapshot.isValid, var state = WMState(displays: displays, gaps: gaps) else {
-            return nil
-        }
+        guard snapshot.isValid,
+              var state = WMState(displays: displays, gaps: gaps)
+        else { return nil }
 
-        let cleanLive = deduplicatedLiveWindows(liveWindows)
-        let liveByID = Dictionary(uniqueKeysWithValues: cleanLive.map { ($0.id, $0) })
+        let dedupedLive = deduplicatedLiveWindows(liveWindows)
+        let liveByID = Dictionary(uniqueKeysWithValues: dedupedLive.map { ($0.id, $0) })
         let isSameBoot = isSameBootSession(snapshotBootID: snapshot.bootSessionID, currentBootID: currentBootSessionID)
         let matching = matchWindows(
             snapshot: snapshot,
-            liveWindows: cleanLive,
+            liveWindows: dedupedLive,
             liveByID: liveByID,
             isSameBoot: isSameBoot
         )
@@ -37,42 +36,40 @@ public extension WMState {
         var rebuilder = SessionRebuilder(
             snapshot: snapshot,
             matching: matching,
-            liveWindows: cleanLive,
-            liveByID: liveByID
+            liveWindows: dedupedLive,
+            liveByID: liveByID,
+            liveDisplays: state.primaryFirstDisplays
         )
         rebuilder.rebuild(into: &state)
 
-        guard state.violations().isEmpty else {
-            return nil
-        }
+        guard state.violations().isEmpty else { return nil }
+
         return SessionReplayResult(
             state: state,
             matchedWindows: matching.recordByLiveID,
             isSameBoot: isSameBoot
         )
     }
+}
 
-    private static func isSameBootSession(snapshotBootID: String?, currentBootID: String?) -> Bool {
-        guard let snapshotBootID,
-              let currentBootID,
-              SessionValidation.isValidBootSessionID(snapshotBootID),
-              SessionValidation.isValidBootSessionID(currentBootID)
-        else { return false }
-        return snapshotBootID == currentBootID
-    }
+private func isSameBootSession(snapshotBootID: String?, currentBootID: String?) -> Bool {
+    guard let snapshotBootID, let currentBootID,
+          SessionValidation.isValidBootSessionID(snapshotBootID),
+          SessionValidation.isValidBootSessionID(currentBootID)
+    else { return false }
+    return snapshotBootID == currentBootID
+}
 
-    /// Filters out invalid IDs and deduplicates live windows while preserving deterministic order.
-    private static func deduplicatedLiveWindows(_ liveWindows: [SessionLiveWindow]) -> [SessionLiveWindow] {
-        var seen: Set<WindowID> = []
-        var result: [SessionLiveWindow] = []
-        result.reserveCapacity(liveWindows.count)
-        for window in liveWindows where window.id.rawValue > 0 && window.processID > 0 {
-            if seen.insert(window.id).inserted {
-                result.append(window)
-            }
-        }
-        return result
+/// Drops invalid or duplicate `WindowID`s while preserving caller discovery order.
+private func deduplicatedLiveWindows(_ liveWindows: [SessionLiveWindow]) -> [SessionLiveWindow] {
+    var seen: Set<WindowID> = []
+    var result: [SessionLiveWindow] = []
+    result.reserveCapacity(liveWindows.count)
+    for window in liveWindows {
+        guard window.id.rawValue > 0, window.processID > 0, seen.insert(window.id).inserted else { continue }
+        result.append(window)
     }
+    return result
 }
 
 /// Bijection established between saved snapshot windows and currently live windows.
@@ -171,13 +168,15 @@ private extension SessionLiveWindow {
     }
 }
 
-/// Reconstructs `WMState` trees, topology evacuations, full-screen transitions, minimum sizes, and
-/// unmatched window placements while re-indexing `NodeID`s densely from 0 to prevent collisions.
+/// Reconstructs `WMState` trees on the saved topology, reconciles full-screen transitions, and
+/// transitions onto `liveDisplays` through `WMState.updateDisplays(_:)`, re-indexing `NodeID`s
+/// densely from 0 to prevent collisions.
 private struct SessionRebuilder {
     private let snapshot: WMSessionSnapshot
     private let matching: WindowMatching
     private let liveWindows: [SessionLiveWindow]
     private let liveByID: [WindowID: SessionLiveWindow]
+    private let liveDisplays: [DisplayScreen]
 
     /// Maps surviving saved node IDs to their newly minted `NodeID`s.
     private var oldToNewNodeID: [UInt64: NodeID] = [:]
@@ -188,115 +187,124 @@ private struct SessionRebuilder {
         snapshot: WMSessionSnapshot,
         matching: WindowMatching,
         liveWindows: [SessionLiveWindow],
-        liveByID: [WindowID: SessionLiveWindow]
+        liveByID: [WindowID: SessionLiveWindow],
+        liveDisplays: [DisplayScreen]
     ) {
         self.snapshot = snapshot
         self.matching = matching
         self.liveWindows = liveWindows
         self.liveByID = liveByID
+        self.liveDisplays = liveDisplays
     }
 
     mutating func rebuild(into state: inout WMState) {
-        let targetCoord = snapshot.currentCoord
-        state.currentCoord = targetCoord
-        state.grid = Grid(cells: [targetCoord: WorkspaceCell()])
+        let savedScreens = buildSavedTopologyScreens()
+        let savedPrimary = savedScreens[0].id
+        let savedFocusedDisplay = DisplayID(snapshot.focusedDisplay)
+        let savedFocusedHadWindows = snapshot.workspaces
+            .first(where: { $0.coord == snapshot.currentCoord })?
+            .displays.contains(where: { $0.displayID == snapshot.focusedDisplay }) ?? false
+
+        if let savedTopology = DisplayTopology(screens: savedScreens) {
+            state.topology = savedTopology
+        }
+        state.currentCoord = snapshot.currentCoord
+        state.grid = Grid(cells: [snapshot.currentCoord: WorkspaceCell()])
         state.evacuatedDisplays = [:]
+        state.promotedSecondary = []
         state.fullScreenSlots = [:]
         state.minimumSizes = [:]
         state.nodeIDs = NodeIDSource(next: 0)
 
-        let savedFocusedDisplay = DisplayID(snapshot.focusedDisplay)
-        let savedFocusedWasConnected = state.topology.contains(savedFocusedDisplay)
-        let savedFocusedHadWindows = snapshot.workspaces
-            .first(where: { $0.coord == snapshot.currentCoord })?
-            .displays.contains(where: { $0.displayID == snapshot.focusedDisplay }) ?? false
-        if savedFocusedWasConnected {
+        if state.topology.contains(savedFocusedDisplay) {
             state.topology.focus(savedFocusedDisplay)
         }
 
         rebuildWorkspaces(into: &state)
-        applyEvacuatedDisplays(into: &state)
+        restoreSavedTopologyMetadata(into: &state)
         reconcileFullScreenTransitions(into: &state)
+
+        let liveDisplayIDs = Set(liveDisplays.map(\.id))
+        let savedFocusedWasLive = liveDisplayIDs.contains(savedFocusedDisplay)
+        state.updateDisplays(liveDisplays)
+        // Defensive sweep for snapshots whose `evacuatedDisplays` named a display that was already
+        // present in `savedScreens` (or unchanged across `updateDisplays`), keeping every live
+        // evacuation record strictly pointed at disconnected displays.
+        state.restoreEvacuatedDisplays(liveDisplayIDs)
+
         restoreMinimumSizes(into: &state)
         placeUnmatchedLiveWindows(into: &state)
-        if !savedFocusedWasConnected || savedFocusedHadWindows {
+        if !savedFocusedWasLive || savedFocusedHadWindows || savedPrimary != state.primaryDisplay {
             state.focusOccupiedDisplayIfNeeded()
         }
     }
 
+    /// Synthesizes the display topology that was connected when `snapshot` was captured so
+    /// `WMState.updateDisplays(liveDisplays)` performs every disconnect, connect, and primary-role
+    /// transition through the single live state machine.
+    private func buildSavedTopologyScreens() -> [DisplayScreen] {
+        let liveFrameByID = Dictionary(uniqueKeysWithValues: liveDisplays.map { ($0.id, $0.frame) })
+        let liveDisplayIDs = Set(liveFrameByID.keys)
+        let fallbackFrame = liveDisplays[0].frame
+        let livePrimary = liveDisplays[0].id
+        let savedPrimary = snapshot.primaryDisplay.map(DisplayID.init) ?? livePrimary
+        let evacuatedDisplayIDs = Set(snapshot.evacuatedDisplays.map { DisplayID($0.displayID) })
+
+        var orderedIDs: [DisplayID] = [savedPrimary]
+        var seen: Set<DisplayID> = [savedPrimary]
+        func appendIfNew(_ id: DisplayID) {
+            if seen.insert(id).inserted {
+                orderedIDs.append(id)
+            }
+        }
+
+        let workspaceDisplayIDs = Set(snapshot.workspaces.flatMap { $0.displays.map { DisplayID($0.displayID) } })
+        for id in workspaceDisplayIDs.sorted() {
+            appendIfNew(id)
+        }
+        let savedFocused = DisplayID(snapshot.focusedDisplay)
+        if !evacuatedDisplayIDs.contains(savedFocused) {
+            appendIfNew(savedFocused)
+        }
+        for slot in snapshot.fullScreenSlots.sorted(by: { $0.displayID < $1.displayID }) {
+            let displayID = DisplayID(slot.displayID)
+            if liveDisplayIDs.contains(displayID), !evacuatedDisplayIDs.contains(displayID) {
+                appendIfNew(displayID)
+            }
+        }
+        // Keep empty non-primary live displays (not remembered as evacuated) in the saved topology
+        // so same-boot replay never treats an idle connected monitor as a fresh plug-in event.
+        for screen in liveDisplays where screen.id != livePrimary && !evacuatedDisplayIDs.contains(screen.id) {
+            appendIfNew(screen.id)
+        }
+        return orderedIDs.map { DisplayScreen(id: $0, frame: liveFrameByID[$0] ?? fallbackFrame) }
+    }
+
     private mutating func rebuildWorkspaces(into state: inout WMState) {
         for cellRecord in snapshot.workspaces.sorted(by: { $0.coord < $1.coord }) {
-            let coord = cellRecord.coord
-            var connectedTrees: [(display: DisplayID, workspace: Workspace)] = []
-            var disconnectedTrees: [(display: DisplayID, workspace: Workspace)] = []
-
             for displayRecord in cellRecord.displays.sorted(by: { $0.displayID < $1.displayID }) {
                 guard let pruned = pruneWorkspace(displayRecord, ids: &state.nodeIDs) else { continue }
-                let displayID = DisplayID(displayRecord.displayID)
-                if state.topology.contains(displayID) {
-                    connectedTrees.append((displayID, pruned))
-                } else {
-                    disconnectedTrees.append((displayID, pruned))
-                }
-            }
-
-            for entry in connectedTrees {
-                state.grid.edit(coord, on: entry.display, keepEmptyCell: coord == state.currentCoord) { workspace in
-                    workspace = entry.workspace
-                }
-            }
-
-            // Evacuate surviving windows from disconnected displays onto primary, preserving tree
-            // structure when primary is unoccupied at `coord` and remembering the prior display.
-            let primary = state.primaryDisplay
-            for entry in disconnectedTrees {
-                let evacuatedLeaves = entry.workspace.leafNodes
-                if state.grid.workspace(at: coord, on: primary).root == nil {
-                    state.grid.edit(coord, on: primary, keepEmptyCell: coord == state.currentCoord) { workspace in
-                        workspace = entry.workspace
-                    }
-                } else {
-                    state.grid.edit(coord, on: primary, keepEmptyCell: coord == state.currentCoord) { workspace in
-                        let previousFocus = workspace.focusedWindow
-                        for leaf in evacuatedLeaves {
-                            workspace.insert(leaf, ids: &state.nodeIDs)
-                        }
-                        if let previousFocus {
-                            workspace.followFocus(to: previousFocus)
-                        }
-                    }
-                }
-                for leaf in evacuatedLeaves {
-                    if let window = leaf.window {
-                        state.evacuatedDisplays[window] = entry.display
-                    }
-                }
+                state.storeWorkspace(pruned, at: cellRecord.coord, on: DisplayID(displayRecord.displayID))
             }
         }
     }
 
-    /// Reconciles `snapshot.evacuatedDisplays` against live topology: restores windows whose
-    /// remembered display reconnected and preserves evacuation records for still-absent displays.
-    private func applyEvacuatedDisplays(into state: inout WMState) {
+    private func restoreSavedTopologyMetadata(into state: inout WMState) {
+        for rawID in snapshot.promotedSecondaryWindows {
+            if let live = matching.liveBySavedID[WindowID(rawID)] {
+                state.promotedSecondary.insert(live.id)
+            }
+        }
         for entry in snapshot.evacuatedDisplays.sorted(by: { $0.windowID < $1.windowID }) {
-            let savedID = WindowID(entry.windowID)
-            let rememberedDisplay = DisplayID(entry.displayID)
-            guard let live = matching.liveBySavedID[savedID],
-                  let (coord, currentDisplay) = state.location(of: live.id)
+            guard let live = matching.liveBySavedID[WindowID(entry.windowID)],
+                  state.location(of: live.id) != nil
             else { continue }
-
-            if state.topology.contains(rememberedDisplay) {
-                state.evacuatedDisplays[live.id] = nil
-                if currentDisplay != rememberedDisplay {
-                    state.relocateWindow(live.id, from: (coord, currentDisplay), to: (coord, rememberedDisplay))
-                }
-            } else {
-                state.evacuatedDisplays[live.id] = rememberedDisplay
-            }
+            state.evacuatedDisplays[live.id] = DisplayID(entry.displayID)
         }
     }
 
-    /// Handles all three full-screen transition cases:
+    /// Handles all three full-screen transition cases on the saved topology before migrating to
+    /// `liveDisplays`:
     /// 1. Saved in tree, now in native full screen -> leave tree into `fullScreenSlots`.
     /// 2. Saved in `fullScreenSlots`, still full screen -> preserve remapped slot.
     /// 3. Saved in `fullScreenSlots`, exited full screen -> return to saved slot without changing `currentCoord`.
@@ -315,22 +323,22 @@ private struct SessionRebuilder {
             guard let live = matching.liveBySavedID[savedID] else { continue }
             let remappedLocation = remapFullScreenLocation(slotRecord.location, ids: &state.nodeIDs)
             let targetWorkspace = slotRecord.workspace
-            let savedDisplay = DisplayID(slotRecord.displayID)
+            let slotDisplay = DisplayID(slotRecord.displayID)
 
             if live.isFullScreen {
                 state.fullScreenSlots[live.id] = FullScreenSlot(
                     workspace: targetWorkspace,
-                    display: savedDisplay,
+                    display: slotDisplay,
                     location: remappedLocation
                 )
             } else {
-                let targetDisplay = state.topology.contains(savedDisplay) ? savedDisplay : state.primaryDisplay
+                let targetDisplay = state.topology.contains(slotDisplay) ? slotDisplay : state.primaryDisplay
                 let leaf = Node.window(live.id, id: state.nodeIDs.make())
                 state.grid.edit(targetWorkspace, on: targetDisplay, keepEmptyCell: targetWorkspace == state.currentCoord) { workspace in
                     workspace.insert(leaf, at: remappedLocation, ids: &state.nodeIDs)
                 }
-                if targetDisplay != savedDisplay {
-                    state.evacuatedDisplays[live.id] = savedDisplay
+                if targetDisplay != slotDisplay {
+                    state.evacuatedDisplays[live.id] = slotDisplay
                 }
             }
         }
@@ -373,26 +381,18 @@ private struct SessionRebuilder {
         _ record: WMSessionSnapshot.DisplayWorkspaceRecord,
         ids: inout NodeIDSource
     ) -> Workspace? {
-        var ancestorsByNodeID: [UInt64: [UInt64]] = [:]
-        var pathStack: [UInt64] = []
-        collectAncestors(record.root, stack: &pathStack, into: &ancestorsByNodeID)
+        var ancestors: [UInt64: [UInt64]] = [:]
+        var stack: [UInt64] = []
+        collectAncestors(record.root, stack: &stack, into: &ancestors)
 
-        guard let prunedRoot = pruneNode(record.root, ids: &ids) else {
-            return nil
-        }
-
-        let resolvedViewRoot = resolveViewRoot(
+        guard let prunedRoot = pruneNode(record.root, ids: &ids) else { return nil }
+        return Workspace.reconstructing(
+            root: prunedRoot,
             savedViewRoot: record.viewRoot,
-            ancestors: ancestorsByNodeID[record.viewRoot] ?? [],
-            prunedRoot: prunedRoot
-        )
-        let resolvedFocus = resolveFocus(
             savedFocus: record.focus,
-            ancestors: ancestorsByNodeID[record.focus] ?? [],
-            viewRoot: resolvedViewRoot,
-            prunedRoot: prunedRoot
+            ancestors: ancestors,
+            resolveID: { oldToNewNodeID[$0] ?? hoistedNodeID[$0] }
         )
-        return Workspace(root: prunedRoot, viewRoot: resolvedViewRoot, focus: resolvedFocus)
     }
 
     private func collectAncestors(
@@ -410,85 +410,34 @@ private struct SessionRebuilder {
     }
 
     private mutating func pruneNode(
-        _ record: WMSessionSnapshot.NodeRecord,
+        _ node: WMSessionSnapshot.NodeRecord,
         ids: inout NodeIDSource
     ) -> Node? {
-        switch record.content {
+        switch node.content {
         case let .window(savedWindowID):
-            guard let live = matching.liveBySavedID[WindowID(savedWindowID)] else {
-                return nil
-            }
+            guard let live = matching.liveBySavedID[WindowID(savedWindowID)] else { return nil }
             let newID = ids.make()
-            oldToNewNodeID[record.id] = newID
+            oldToNewNodeID[node.id] = newID
             return Node.window(live.id, id: newID)
 
-        case let .split(axis, childRecords):
+        case let .split(axis, children):
             var surviving: [Split.Child] = []
-            surviving.reserveCapacity(childRecords.count)
-            for child in childRecords {
+            surviving.reserveCapacity(children.count)
+            for child in children {
                 if let prunedChild = pruneNode(child.node, ids: &ids) {
                     surviving.append(Split.Child(node: prunedChild, weight: child.weight))
                 }
             }
             guard !surviving.isEmpty else { return nil }
-
-            // A multi-child split reduced to a single survivor collapses just like `Workspace.detach`.
-            // An explicit single-child split (`split horizontal`/`vertical`) stays intact when its child survives.
-            if childRecords.count > 1, surviving.count == 1 {
-                hoistedNodeID[record.id] = surviving[0].node.id
+            if children.count > 1, surviving.count == 1 {
+                hoistedNodeID[node.id] = surviving[0].node.id
                 return surviving[0].node
             }
-
-            var split = Split(axis: axis, nodes: [])
-            split.children = surviving
-            split.settleWeights()
             let newID = ids.make()
-            oldToNewNodeID[record.id] = newID
-            return Node(id: newID, content: .split(split))
+            oldToNewNodeID[node.id] = newID
+            let rebuilt = Split(axis: axis, settledChildren: surviving)
+            return Node(id: newID, content: .split(rebuilt))
         }
-    }
-
-    private func resolveViewRoot(
-        savedViewRoot: UInt64,
-        ancestors: [UInt64],
-        prunedRoot: Node
-    ) -> NodeID {
-        for candidateOldID in [savedViewRoot] + ancestors.reversed() {
-            if let mapped = oldToNewNodeID[candidateOldID] ?? hoistedNodeID[candidateOldID],
-               prunedRoot.path(to: mapped) != nil
-            {
-                return mapped
-            }
-        }
-        return prunedRoot.id
-    }
-
-    private func resolveFocus(
-        savedFocus: UInt64,
-        ancestors: [UInt64],
-        viewRoot: NodeID,
-        prunedRoot: Node
-    ) -> NodeID {
-        let viewPath = prunedRoot.path(to: viewRoot) ?? []
-        if let mapped = oldToNewNodeID[savedFocus],
-           let focusPath = prunedRoot.path(to: mapped),
-           focusPath.starts(with: viewPath),
-           prunedRoot.node(at: focusPath)?.window != nil
-        {
-            return mapped
-        }
-        // Walk upward from the closed focus node to pick the closest surviving leaf inside `viewRoot`.
-        for ancestorOldID in ancestors.reversed() {
-            if let mapped = oldToNewNodeID[ancestorOldID] ?? hoistedNodeID[ancestorOldID],
-               let ancestorPath = prunedRoot.path(to: mapped),
-               ancestorPath.starts(with: viewPath),
-               let subtree = prunedRoot.node(at: ancestorPath),
-               let leaf = subtree.leafNodes.first
-            {
-                return leaf.id
-            }
-        }
-        return prunedRoot.find(viewRoot)?.leafNodes.first?.id ?? prunedRoot.leafNodes.first?.id ?? prunedRoot.id
     }
 
     private func remapFullScreenLocation(

@@ -109,7 +109,7 @@ enum SessionCheck {
         }
         guard let sameBoot = WMState.replaying(
             decoded,
-            displays: state.orderedDisplays,
+            displays: state.primaryFirstDisplays,
             gaps: state.gaps,
             currentBootSessionID: RuleFuzz.sameBootID,
             liveWindows: liveSameBoot
@@ -129,12 +129,9 @@ enum SessionCheck {
             return ("same-boot replay lost full-screen windows", 1)
         }
 
-        // Cross-reboot replay with scrambled IDs/PIDs and optionally dropped display must still stay sound.
-        let rebootDisplays: [DisplayScreen] = if state.orderedDisplays.count > 1, generator.index(below: 3) == 0 {
-            [state.orderedDisplays[0]]
-        } else {
-            state.orderedDisplays
-        }
+        // Cross-reboot replay with scrambled IDs/PIDs and dropped, primary-swapped, newly
+        // connected Main Display, or mixed usable/unusable display inputs must still stay sound.
+        let rebootDisplays = rebootDisplayTopology(from: state.primaryFirstDisplays, generator: &generator)
         guard let rebooted = WMState.replaying(
             decoded,
             displays: rebootDisplays,
@@ -154,6 +151,37 @@ enum SessionCheck {
             generator: &generator
         )
         return (unmatched.problem, 2 + unmatched.replays)
+    }
+
+    /// Synthesizes a cross-reboot display topology variation covering single-display fallback,
+    /// primary swaps, newly connected Main Displays, and mixed usable/unusable screen inputs.
+    private static func rebootDisplayTopology(
+        from primaryFirst: [DisplayScreen],
+        generator: inout SeededGenerator
+    ) -> [DisplayScreen] {
+        let highestID = primaryFirst.map(\.id.rawValue).max() ?? 1
+        let freshPrimary = DisplayScreen(
+            id: DisplayID(highestID + 10),
+            frame: Rect(x: 0, y: 0, width: 2560, height: 1440)
+        )
+        let unusableScreen = DisplayScreen(
+            id: DisplayID(highestID + 20),
+            frame: Rect(x: 0, y: 0, width: 0, height: 0)
+        )
+        if primaryFirst.count > 1 {
+            return switch generator.index(below: 5) {
+            case 0: [primaryFirst[generator.index(below: primaryFirst.count)]]
+            case 1: Array(primaryFirst.reversed())
+            case 2: [freshPrimary, primaryFirst[0]]
+            case 3: [unusableScreen] + primaryFirst
+            default: primaryFirst
+            }
+        }
+        return switch generator.index(below: 3) {
+        case 0: [freshPrimary, primaryFirst[0]]
+        case 1: [unusableScreen, primaryFirst[0]]
+        default: primaryFirst
+        }
     }
 
     /// One-time preflight proving `AppIdentity` ASCII case-folding, bundleless PID isolation, and
@@ -241,7 +269,7 @@ enum SessionCheck {
     ) -> String? {
         guard let replayed = WMState.replaying(
             decoded,
-            displays: state.orderedDisplays,
+            displays: state.primaryFirstDisplays,
             gaps: state.gaps,
             currentBootSessionID: RuleFuzz.sameBootID,
             liveWindows: liveWindows
@@ -413,11 +441,14 @@ enum SessionCheck {
     private static func snapshotFixture(
         version: Int = WMSessionSnapshot.currentVersion,
         bootSessionID: String? = "boot-1",
+        primaryDisplay: UInt32? = 1,
         focusedDisplay: UInt32 = 1,
         root: WMSessionSnapshot.NodeRecord? = nil,
         viewRoot: UInt64 = 1,
         focus: UInt64 = 1,
         windows: [WMSessionSnapshot.WindowRecord] = [],
+        evacuatedDisplays: [WMSessionSnapshot.EvacuatedDisplayRecord] = [],
+        promotedSecondaryWindows: [UInt32] = [],
         fullScreenSlots: [WMSessionSnapshot.FullScreenSlotRecord] = [],
         minimumSizes: [WMSessionSnapshot.MinimumSizeRecord] = []
     ) -> WMSessionSnapshot {
@@ -428,10 +459,12 @@ enum SessionCheck {
             version: version,
             bootSessionID: bootSessionID,
             currentCoord: .origin,
+            primaryDisplay: primaryDisplay,
             focusedDisplay: focusedDisplay,
             workspaces: workspaces,
             windows: windows,
-            evacuatedDisplays: [],
+            evacuatedDisplays: evacuatedDisplays,
+            promotedSecondaryWindows: promotedSecondaryWindows,
             fullScreenSlots: fullScreenSlots,
             minimumSizes: minimumSizes
         )
@@ -452,7 +485,7 @@ enum SessionCheck {
     /// Generates structurally broken or out-of-bounds `WMSessionSnapshot` values covering every
     /// validation guard (version, IDs, weights, depth, references, metadata, non-finite values).
     private static func makeBrokenSnapshot(_ generator: inout SeededGenerator) -> WMSessionSnapshot {
-        let kind = generator.index(below: 16)
+        let kind = generator.index(below: 22)
         if kind < 8 {
             return makeBrokenTreeSnapshot(kind: kind, generator: &generator)
         }
@@ -523,6 +556,23 @@ enum SessionCheck {
         case 6:
             let badMin = WMSessionSnapshot.MinimumSizeRecord(windowID: 1, size: Size(width: 10, height: 10))
             return snapshotFixture(root: BrokenFixture.leaf1, windows: [BrokenFixture.meta1], minimumSizes: [badMin])
+        case 7:
+            return snapshotFixture(primaryDisplay: 0, root: BrokenFixture.leaf1, windows: [BrokenFixture.meta1])
+        case 8:
+            return snapshotFixture(root: BrokenFixture.leaf1, windows: [BrokenFixture.meta1], promotedSecondaryWindows: [99])
+        case 9:
+            return snapshotFixture(primaryDisplay: nil, root: BrokenFixture.leaf1, windows: [BrokenFixture.meta1], promotedSecondaryWindows: [1])
+        case 10:
+            return snapshotFixture(root: BrokenFixture.leaf1, windows: [BrokenFixture.meta1], promotedSecondaryWindows: [1, 1])
+        case 11:
+            return snapshotFixture(
+                root: BrokenFixture.leaf1,
+                windows: [BrokenFixture.meta1],
+                evacuatedDisplays: [.init(windowID: 1, displayID: 2)],
+                promotedSecondaryWindows: [1]
+            )
+        case 12:
+            return snapshotFixture(primaryDisplay: 2, root: BrokenFixture.leaf1, windows: [BrokenFixture.meta1], promotedSecondaryWindows: [1])
         default:
             let dupOrd = WMSessionSnapshot.WindowRecord(windowID: 2, processID: 100, bundleIdentifier: "COM.EXAMPLE.A", ordinal: 0, originalFrame: nil)
             return snapshotFixture(root: BrokenFixture.validSplit, viewRoot: 0, focus: 1, windows: [BrokenFixture.meta1, dupOrd])

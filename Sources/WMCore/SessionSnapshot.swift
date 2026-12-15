@@ -1,11 +1,12 @@
 // Versioned, Foundation-only, non-PII session snapshot representation for `WMState`.
 //
-// Captures the complete tiling state (active synced workspace, focused display, per-display
-// workspace trees with split axes, child order, and weights, zoom `viewRoot`, per-workspace
-// `focus`, `evacuatedDisplays`, `fullScreenSlots`, and `minimumSizes`) alongside minimal window
-// matching metadata (`windowID`, `processID`, `bundleIdentifier`, per-app `ordinal`, and optional
-// pre-tiling `originalFrame` for unclean crash recovery). Window titles, document names, and user
-// paths are deliberately excluded so persisted layout state carries no personal data.
+// Captures the complete tiling state (active synced workspace, primary and focused display,
+// per-display workspace trees with split axes, child order, and weights, zoom `viewRoot`,
+// per-workspace `focus`, `evacuatedDisplays`, `promotedSecondaryWindows`, `fullScreenSlots`, and
+// `minimumSizes`) alongside minimal window matching metadata (`windowID`, `processID`,
+// `bundleIdentifier`, per-app `ordinal`, and optional pre-tiling `originalFrame` for unclean crash
+// recovery). Window titles, document names, and user paths are deliberately excluded so persisted
+// layout state carries no personal data.
 
 import Foundation
 
@@ -303,10 +304,16 @@ public struct WMSessionSnapshot: Codable, Equatable, Sendable {
     public let version: Int
     public let bootSessionID: String?
     public let currentCoord: Coord
+    /// Connected macOS primary (Main) display at capture time; optional when decoding older v1
+    /// snapshots that predated Main-Display layout migration.
+    public let primaryDisplay: UInt32?
     public let focusedDisplay: UInt32
     public let workspaces: [WorkspaceCellRecord]
     public let windows: [WindowRecord]
     public let evacuatedDisplays: [EvacuatedDisplayRecord]
+    /// Windows that belonged to `primaryDisplay` while it was secondary before the former Main
+    /// Display disconnected; defaults to empty when decoding older v1 snapshots.
+    public let promotedSecondaryWindows: [UInt32]
     public let fullScreenSlots: [FullScreenSlotRecord]
     public let minimumSizes: [MinimumSizeRecord]
 
@@ -314,22 +321,43 @@ public struct WMSessionSnapshot: Codable, Equatable, Sendable {
         version: Int = currentVersion,
         bootSessionID: String?,
         currentCoord: Coord,
+        primaryDisplay: UInt32? = nil,
         focusedDisplay: UInt32,
         workspaces: [WorkspaceCellRecord],
         windows: [WindowRecord],
         evacuatedDisplays: [EvacuatedDisplayRecord],
+        promotedSecondaryWindows: [UInt32] = [],
         fullScreenSlots: [FullScreenSlotRecord],
         minimumSizes: [MinimumSizeRecord]
     ) {
         self.version = version
         self.bootSessionID = bootSessionID
         self.currentCoord = currentCoord
+        self.primaryDisplay = primaryDisplay
         self.focusedDisplay = focusedDisplay
         self.workspaces = workspaces
         self.windows = windows
         self.evacuatedDisplays = evacuatedDisplays
+        self.promotedSecondaryWindows = promotedSecondaryWindows
         self.fullScreenSlots = fullScreenSlots
         self.minimumSizes = minimumSizes
+    }
+
+    /// Decodes both current snapshots and pre-migration v1 snapshots that omitted `primaryDisplay`
+    /// and `promotedSecondaryWindows`, defaulting missing secondary affinity to an empty list.
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        version = try container.decode(Int.self, forKey: .version)
+        bootSessionID = try container.decodeIfPresent(String.self, forKey: .bootSessionID)
+        currentCoord = try container.decode(Coord.self, forKey: .currentCoord)
+        primaryDisplay = try container.decodeIfPresent(UInt32.self, forKey: .primaryDisplay)
+        focusedDisplay = try container.decode(UInt32.self, forKey: .focusedDisplay)
+        workspaces = try container.decode([WorkspaceCellRecord].self, forKey: .workspaces)
+        windows = try container.decode([WindowRecord].self, forKey: .windows)
+        evacuatedDisplays = try container.decode([EvacuatedDisplayRecord].self, forKey: .evacuatedDisplays)
+        promotedSecondaryWindows = try container.decodeIfPresent([UInt32].self, forKey: .promotedSecondaryWindows) ?? []
+        fullScreenSlots = try container.decode([FullScreenSlotRecord].self, forKey: .fullScreenSlots)
+        minimumSizes = try container.decode([MinimumSizeRecord].self, forKey: .minimumSizes)
     }
 
     /// Captures a deterministic snapshot of `state` and its managed windows' non-PII metadata.
@@ -394,10 +422,12 @@ public struct WMSessionSnapshot: Codable, Equatable, Sendable {
             version: currentVersion,
             bootSessionID: validBootID,
             currentCoord: state.currentCoord,
+            primaryDisplay: state.primaryDisplay.rawValue,
             focusedDisplay: state.focusedDisplay.rawValue,
             workspaces: workspaceRecords,
             windows: windowRecords,
             evacuatedDisplays: evacuatedRecords,
+            promotedSecondaryWindows: state.promotedSecondary.map(\.rawValue).sorted(),
             fullScreenSlots: fullScreenRecords,
             minimumSizes: minimumSizeRecords
         )
@@ -425,11 +455,13 @@ public struct WMSessionSnapshot: Codable, Equatable, Sendable {
     /// referential invariant required for safe replay.
     public var isValid: Bool {
         guard version == Self.currentVersion,
+              primaryDisplay.map({ $0 > 0 }) ?? true,
               focusedDisplay > 0,
               bootSessionID.map(SessionValidation.isValidBootSessionID) ?? true,
               workspaces.count <= Limit.maxWorkspaces,
               windows.count <= Limit.maxWindows,
               evacuatedDisplays.count <= Limit.maxWindows,
+              promotedSecondaryWindows.count <= Limit.maxWindows,
               fullScreenSlots.count <= Limit.maxWindows,
               minimumSizes.count <= Limit.maxWindows
         else { return false }
@@ -446,7 +478,11 @@ public struct WMSessionSnapshot: Codable, Equatable, Sendable {
             for displayWorkspace in cell.displays {
                 guard displayWorkspace.displayID > 0,
                       seenDisplays.insert(displayWorkspace.displayID).inserted,
-                      validateDisplayWorkspace(displayWorkspace, accumulator: &accumulator)
+                      validateDisplayWorkspace(
+                          displayWorkspace,
+                          isPrimary: displayWorkspace.displayID == primaryDisplay,
+                          accumulator: &accumulator
+                      )
                 else { return false }
             }
         }
@@ -460,12 +496,20 @@ public struct WMSessionSnapshot: Codable, Equatable, Sendable {
                   fullScreenWindows.insert(slot.windowID).inserted,
                   validateFullScreenLocation(slot.location)
             else { return false }
+            if slot.displayID == primaryDisplay {
+                accumulator.primaryWindows.insert(slot.windowID)
+            }
         }
 
         let managedWindows = treeWindows.union(fullScreenWindows)
         guard managedWindows.count <= Limit.maxWindows,
               validateWindows(managedWindows: managedWindows),
-              validateEvacuatedDisplays(treeWindows: treeWindows),
+              let evacuatedWindows = validateEvacuatedDisplays(treeWindows: treeWindows),
+              validatePromotedSecondary(
+                  managedWindows: managedWindows,
+                  evacuatedWindows: evacuatedWindows,
+                  primaryWindows: accumulator.primaryWindows
+              ),
               validateMinimumSizes(managedWindows: managedWindows)
         else { return false }
         return true
@@ -474,6 +518,7 @@ public struct WMSessionSnapshot: Codable, Equatable, Sendable {
     private struct ValidationAccumulator {
         var seenNodes: Set<UInt64> = []
         var treeWindows: Set<UInt32> = []
+        var primaryWindows: Set<UInt32> = []
         var totalNodes = 0
     }
 
@@ -505,13 +550,34 @@ public struct WMSessionSnapshot: Codable, Equatable, Sendable {
         return seenMetadataWindows == managedWindows
     }
 
-    private func validateEvacuatedDisplays(treeWindows: Set<UInt32>) -> Bool {
+    private func validateEvacuatedDisplays(treeWindows: Set<UInt32>) -> Set<UInt32>? {
         var seenEvacuated: Set<UInt32> = []
         for entry in evacuatedDisplays {
             guard entry.windowID > 0,
                   entry.displayID > 0,
                   treeWindows.contains(entry.windowID),
                   seenEvacuated.insert(entry.windowID).inserted
+            else { return nil }
+        }
+        return seenEvacuated
+    }
+
+    /// Rejects non-empty secondary-affinity records unless `primaryDisplay` is declared and every
+    /// listed window is unique, owned by `primaryDisplay`, and disjoint from `evacuatedDisplays`.
+    private func validatePromotedSecondary(
+        managedWindows: Set<UInt32>,
+        evacuatedWindows: Set<UInt32>,
+        primaryWindows: Set<UInt32>
+    ) -> Bool {
+        guard !promotedSecondaryWindows.isEmpty else { return true }
+        guard primaryDisplay != nil else { return false }
+        var seen: Set<UInt32> = []
+        for windowID in promotedSecondaryWindows {
+            guard windowID > 0,
+                  managedWindows.contains(windowID),
+                  primaryWindows.contains(windowID),
+                  !evacuatedWindows.contains(windowID),
+                  seen.insert(windowID).inserted
             else { return false }
         }
         return true
@@ -531,12 +597,14 @@ public struct WMSessionSnapshot: Codable, Equatable, Sendable {
 
     private func validateDisplayWorkspace(
         _ displayWorkspace: DisplayWorkspaceRecord,
+        isPrimary: Bool,
         accumulator: inout ValidationAccumulator
     ) -> Bool {
         var workspace = WorkspaceValidation()
         guard validateNode(
                   displayWorkspace.root,
                   depth: 0,
+                  isPrimary: isPrimary,
                   accumulator: &accumulator,
                   workspace: &workspace
               ),
@@ -551,6 +619,7 @@ public struct WMSessionSnapshot: Codable, Equatable, Sendable {
     private func validateNode(
         _ node: NodeRecord,
         depth: Int,
+        isPrimary: Bool,
         accumulator: inout ValidationAccumulator,
         workspace: inout WorkspaceValidation
     ) -> Bool {
@@ -566,6 +635,9 @@ public struct WMSessionSnapshot: Codable, Equatable, Sendable {
                   accumulator.treeWindows.count < Limit.maxWindows,
                   accumulator.treeWindows.insert(windowID).inserted
             else { return false }
+            if isPrimary {
+                accumulator.primaryWindows.insert(windowID)
+            }
             workspace.nodes[node.id] = (isWindow: true, path: workspace.path)
             return true
 
@@ -590,6 +662,7 @@ public struct WMSessionSnapshot: Codable, Equatable, Sendable {
                 let valid = validateNode(
                     child.node,
                     depth: depth + 1,
+                    isPrimary: isPrimary,
                     accumulator: &accumulator,
                     workspace: &workspace
                 )

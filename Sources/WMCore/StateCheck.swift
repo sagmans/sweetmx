@@ -96,6 +96,16 @@ public extension WMState {
                 found.append(Violation(rule: .displays, detail: "window \(window.rawValue) still awaits already-connected display \(rememberedDisplay.rawValue)"))
             }
         }
+        for window in promotedSecondary.sorted() {
+            if evacuatedDisplays[window] != nil {
+                found.append(Violation(rule: .displays, detail: "promoted secondary window \(window.rawValue) also has an evacuated display record"))
+            }
+            let onPrimaryTree = location(of: window)?.display == primaryDisplay
+            let onPrimaryFullScreen = fullScreenSlots[window]?.display == primaryDisplay
+            if !onPrimaryTree, !onPrimaryFullScreen {
+                found.append(Violation(rule: .displays, detail: "promoted secondary window \(window.rawValue) is not owned by primaryDisplay \(primaryDisplay.rawValue)"))
+            }
+        }
         return found
     }
 
@@ -352,10 +362,12 @@ private enum BrokenExample {
         (.splitShape, state(Workspace(root: Node(id: NodeID(0), content: .split(Split(axis: .horizontal, nodes: []))), viewRoot: NodeID(0), focus: nil)).violations()),
         (.gridCells, state(Workspace(), extra: [Coord(x: 1, y: 0): WorkspaceCell()]).violations()),
         (.gridCells, emptyDisplayTreeInCell.violations()),
-        // Disconnected display holding a tree, stale evacuation record, and evacuated to connected display.
+        // Disconnected display holding a tree, stale evacuation record, evacuated to connected
+        // display, and stale promoted-secondary record.
         (.displays, windowOnDisconnectedDisplay.violations()),
         (.displays, staleEvacuatedDisplayRecord.violations()),
         (.displays, evacuatedToConnectedDisplay.violations()),
+        (.displays, stalePromotedSecondaryRecord.violations()),
         (.fullScreenSlots, duplicateFullScreenWindow.violations()),
         (.overlap, WMState.frameViolations([WindowFrame(window: WindowID(1), frame: screen), WindowFrame(window: WindowID(2), frame: half)], screen: screen, gaps: .none)),
         (.coverage, WMState.frameViolations([WindowFrame(window: WindowID(1), frame: half)], screen: screen, gaps: .none)),
@@ -404,6 +416,10 @@ private enum BrokenExample {
 
     private static let evacuatedToConnectedDisplay = singleWindowBroken {
         $0.evacuatedDisplays[WindowID(1)] = .main
+    }
+
+    private static let stalePromotedSecondaryRecord = singleWindowBroken {
+        $0.promotedSecondary.insert(WindowID(99))
     }
 
     private static let duplicateFullScreenWindow = singleWindowBroken {

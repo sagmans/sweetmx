@@ -76,6 +76,7 @@ extension WMState {
               let window = currentWorkspace.focusedWindow,
               relocateWindow(window, from: (currentCoord, focusedDisplay), to: (currentCoord, targetDisplay)) else { return }
         evacuatedDisplays[window] = nil
+        promotedSecondary.remove(window)
         topology.focus(targetDisplay)
     }
 
@@ -98,6 +99,7 @@ extension WMState {
             preserveTargetFocus: !wasFocused
         ) else { return }
         evacuatedDisplays[window] = nil
+        promotedSecondary.remove(window)
         if wasFocused {
             topology.focus(targetDisplay)
         }
@@ -127,6 +129,7 @@ extension WMState {
 
     private mutating func destroyWindow(_ window: WindowID) {
         evacuatedDisplays[window] = nil
+        promotedSecondary.remove(window)
         if fullScreenSlots.removeValue(forKey: window) != nil {
             minimumSizes[window] = nil
             return
@@ -166,6 +169,9 @@ extension WMState {
         edit(slot.workspace, on: targetDisplay) { workspace, ids in workspace.insert(leaf, at: slot.location, ids: &ids) }
         if targetDisplay != slot.display {
             evacuatedDisplays[window] = slot.display
+            promotedSecondary.remove(window)
+        } else if targetDisplay != topology.primary {
+            promotedSecondary.remove(window)
         }
     }
 
@@ -236,78 +242,6 @@ extension WMState {
         }
         if let candidate = topology.spatiallyOrdered.first(where: { cell.displays[$0.id] != nil }) {
             topology.focus(candidate.id)
-        }
-    }
-
-    /// Reconciles connected displays via `DisplayTopology`, evacuating vanished displays onto the
-    /// primary display in each workspace, restoring evacuated windows onto reconnected displays,
-    /// and keeping focus on `previousFocusedWindow` so reconnect never desyncs model focus from macOS.
-    private mutating func updateDisplays(_ incomingScreens: [DisplayScreen]) {
-        let previousFocusedWindow = currentWorkspace.focusedWindow
-        guard let delta = topology.reconcile(incomingScreens) else { return }
-
-        if !delta.disconnected.isEmpty {
-            evacuateDisconnectedDisplays(delta.disconnected)
-        }
-        if !delta.connected.isEmpty {
-            restoreEvacuatedDisplays(Set(delta.connected))
-        }
-        if let wanted = previousFocusedWindow,
-           let (coord, display) = location(of: wanted),
-           coord == currentCoord
-        {
-            topology.focus(display)
-            edit(coord, on: display) { workspace, _ in workspace.followFocus(to: wanted) }
-        } else if !delta.disconnected.isEmpty || !delta.connected.isEmpty {
-            focusOccupiedDisplayIfNeeded()
-        }
-    }
-
-    private mutating func evacuateDisconnectedDisplays(_ disconnected: [DisplayID]) {
-        let fallback = topology.primary
-        for coord in grid.cells.keys.sorted() {
-            var detached: [(display: DisplayID, leaves: [Node])] = []
-            for lostDisplay in disconnected {
-                if let lostTree = grid.takeDisplay(lostDisplay, at: coord, keepEmptyCell: true) {
-                    detached.append((lostDisplay, lostTree.leafNodes))
-                }
-            }
-            guard !detached.isEmpty else { continue }
-            edit(coord, on: fallback) { targetTree, ids in
-                let previousFocus = targetTree.focusedWindow
-                for entry in detached {
-                    for leaf in entry.leaves {
-                        targetTree.insert(leaf, ids: &ids)
-                    }
-                }
-                if let previousFocus {
-                    targetTree.followFocus(to: previousFocus)
-                }
-            }
-            for entry in detached {
-                for leaf in entry.leaves {
-                    guard let window = leaf.window else { continue }
-                    if evacuatedDisplays[window] == fallback {
-                        evacuatedDisplays[window] = nil
-                    } else if evacuatedDisplays[window] == nil {
-                        evacuatedDisplays[window] = entry.display
-                    }
-                }
-            }
-        }
-    }
-
-    private mutating func restoreEvacuatedDisplays(_ connected: Set<DisplayID>) {
-        guard !evacuatedDisplays.isEmpty else { return }
-        for coord in grid.cells.keys.sorted() {
-            guard let cell = grid.cells[coord] else { continue }
-            for sourceDisplay in cell.displays.keys.sorted() {
-                for window in cell.tree(for: sourceDisplay).windows {
-                    guard let remembered = evacuatedDisplays[window], connected.contains(remembered) else { continue }
-                    evacuatedDisplays[window] = nil
-                    relocateWindow(window, from: (coord, sourceDisplay), to: (coord, remembered))
-                }
-            }
         }
     }
 

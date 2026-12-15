@@ -354,9 +354,13 @@ public struct WMState: Equatable, Sendable {
     public internal(set) var currentCoord: Coord
     /// Single source of truth for connected displays, primary monitor, and focused monitor.
     var topology: DisplayTopology
-    /// Remembered original display for windows evacuated onto the primary monitor after a display
-    /// disconnect, so reconnecting that monitor restores them to their prior display.
+    /// Remembered original display for windows evacuated from a disconnected secondary display onto
+    /// the primary monitor, so reconnecting that display restores them cleanly.
     var evacuatedDisplays: [WindowID: DisplayID]
+    /// Windows that lived on `primaryDisplay` while it was a secondary display before the former
+    /// Main Display disconnected. Kept on `primaryDisplay` when a Main Display connects or takes
+    /// back the primary role, while all other windows migrate with the Main Display layout.
+    var promotedSecondary: Set<WindowID>
     /// Saved workspace and display slots for windows temporarily in macOS native full screen.
     var fullScreenSlots: [WindowID: FullScreenSlot]
     public internal(set) var gaps: Gaps
@@ -385,6 +389,7 @@ public struct WMState: Equatable, Sendable {
         currentCoord = .origin
         self.topology = topology
         evacuatedDisplays = [:]
+        promotedSecondary = []
         fullScreenSlots = [:]
         self.gaps = gaps
         nodeIDs = NodeIDSource()
@@ -419,6 +424,11 @@ public struct WMState: Equatable, Sendable {
     /// Connected displays sorted by identifier for deterministic layout, reporting, and checking.
     public var orderedDisplays: [DisplayScreen] {
         topology.ordered
+    }
+
+    /// Connected displays in primary-first order matching macOS `NSScreen.screens`.
+    public var primaryFirstDisplays: [DisplayScreen] {
+        topology.primaryFirst
     }
 
     /// Managed windows currently in macOS native full screen, sorted by window ID.

@@ -1,0 +1,76 @@
+# Main-Display layout preservation, dual-display consolidation and resurrection,
+# System Settings Main Display switch, and session persistence across unplugs:
+# - Unplugging External Main (2) consolidates dual-display workspaces into clean
+#   splits on Built-in (1) while preserving nested splits, weights, and zoom on
+#   workspaces where Built-in had no secondary windows.
+# - Saving and replaying a session while unplugged preserves secondary-display
+#   affinity; plugging External Main (2) or a different External Main (3) back
+#   restores the two-display layout while moving new single-display windows to
+#   the Main Display.
+# - Plugging a secondary display keeps the Main layout on Built-in; switching
+#   Main Display in System Settings moves/swaps the Main layout cleanly.
+displays 2 0 0 2560 1440 1 2560 0 1512 982
+# Workspace 1: window 1 on External Main (2), window 2 on Built-in Secondary (1).
+create-on 2
+create-on 1
+# Workspace 2: nested resized zoomed tree h(3 v(4 5)) on External Main (2), Built-in empty.
+goto 2
+create-on 2
+create-on 2
+split vertical
+create-on 2
+resize left 0.2
+zoom in
+# Workspace W: vertical split v(6 7) on External Main (2), window 8 on Built-in Secondary (1).
+goto W
+create-on 2
+split vertical
+create-on 2
+create-on 1
+goto 1
+# Unplug External Main (2): Built-in (1) becomes sole Main Display.
+displays 1 0 0 1512 982
+goto 2
+goto W
+goto 1
+# Open new window 9 while single-display, then save and replay session while unplugged.
+create
+app 1 100 com.example.main
+app 2 200 com.example.sec
+app 3 100 com.example.main
+app 4 100 com.example.main
+app 5 100 com.example.main
+app 6 100 com.example.main
+app 7 100 com.example.main
+app 8 200 com.example.sec
+app 9 300 com.example.new
+session-save boot-main
+session-replay boot-main 1:100:com.example.main,d=1 2:200:com.example.sec,d=1 3:100:com.example.main,d=1 4:100:com.example.main,d=1 5:100:com.example.main,d=1 6:100:com.example.main,d=1 7:100:com.example.main,d=1 8:200:com.example.sec,d=1 9:300:com.example.new,d=1
+# Plug External (2) back in as Main Display: two-display setup resurrects cleanly.
+displays 2 0 0 2560 1440 1 2560 0 1512 982
+goto 2
+goto W
+goto 1
+# Unplug External (2) again, then plug a DIFFERENT monitor (3) as Main Display.
+displays 1 0 0 1512 982
+displays 3 0 0 3840 2160 1 3840 0 1512 982
+goto 2
+goto W
+goto 1
+# Switch Main Display in macOS System Settings (3 <-> 1) while both remain connected.
+displays 1 0 0 1512 982 3 1512 0 3840 2160
+goto 2
+goto W
+goto 1
+# Save while dual-display [1 (Main), 3 (Sec)], unplug 1 via quit+relaunch on [3], then reconnect [1 (Main), 3 (Sec)].
+session-save boot-main
+displays 3 0 0 3840 2160
+session-replay boot-main 1:100:com.example.main,d=3 2:200:com.example.sec,d=3 3:100:com.example.main,d=3 4:100:com.example.main,d=3 5:100:com.example.main,d=3 6:100:com.example.main,d=3 7:100:com.example.main,d=3 8:200:com.example.sec,d=3 9:300:com.example.new,d=3
+displays 1 0 0 1512 982 3 1512 0 3840 2160
+goto 2
+# Starting single-display on [1]: plugging monitor 4 as Secondary keeps layout on 1; switching 4 to Main moves it.
+displays 1 0 0 1512 982
+displays 1 0 0 1512 982 4 1512 0 1920 1080
+displays 4 0 0 1920 1080 1 1920 0 1512 982
+# Unzoom to verify the 30/70 resize weight from the beginning survived every unplug, replay, and Main switch.
+zoom out

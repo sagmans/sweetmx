@@ -96,6 +96,22 @@ struct DisplayTopology: Equatable, Sendable {
         }
     }
 
+    /// Connected displays with `primary` first followed by remaining displays in sorted ID order,
+    /// matching AppKit's primary-first screen list for session replay and topology round-trips.
+    var primaryFirst: [DisplayScreen] {
+        var result: [DisplayScreen] = []
+        result.reserveCapacity(screens.count)
+        if let primaryFrame = screens[primary] {
+            result.append(DisplayScreen(id: primary, frame: primaryFrame))
+        }
+        for id in screens.keys.sorted() where id != primary {
+            if let frame = screens[id] {
+                result.append(DisplayScreen(id: id, frame: frame))
+            }
+        }
+        return result
+    }
+
     /// Connected displays in spatial left-to-right, top-to-bottom order (`x`, `y`, then `id`) for
     /// deterministic `next`/`prev` cycling and focus fallback.
     var spatiallyOrdered: [DisplayScreen] {

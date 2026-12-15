@@ -9,6 +9,14 @@ extension Split {
     /// Upper bound on a restored slot weight so returning from full screen never overwhelms siblings.
     static let maximumRestoredWeight = 10.0
 
+    /// Rebuilds a split from surviving weighted children and renormalizes their weights onto one
+    /// scale so pruned or partitioned trees keep valid proportions.
+    init(axis: Axis, settledChildren: [Child]) {
+        self.init(axis: axis, nodes: [])
+        children = settledChildren
+        settleWeights()
+    }
+
     /// A new child takes the mean weight (`unitWeight`), or a clamped saved weight when returning
     /// from native full screen, then settles weights back onto one scale.
     mutating func insert(_ child: Node, at index: Int, weight: Double = Split.unitWeight) {
@@ -329,5 +337,74 @@ extension Workspace {
             neighbor = split.children[before ? detachment.gap - 1 : 0].node
         }
         return neighbor.descend { (before ? $0.children.last : $0.children.first)?.node }.id
+    }
+
+    /// Rebuilds `viewRoot` and `focus` for a pruned or partitioned workspace tree by walking saved
+    /// ancestor chains through `resolveID`, preserving surviving zoom and keeping focus inside the
+    /// resolved view.
+    static func reconstructing<ID: Hashable>(
+        root: Node,
+        savedViewRoot: ID?,
+        savedFocus: ID?,
+        ancestors: [ID: [ID]],
+        resolveID: (ID) -> NodeID?
+    ) -> Workspace {
+        let resolvedView = resolveReconstructedNode(
+            preferred: savedViewRoot,
+            ancestors: savedViewRoot.flatMap { ancestors[$0] } ?? [],
+            root: root,
+            resolveID: resolveID
+        ) ?? root.id
+        let viewPath = root.path(to: resolvedView) ?? []
+        let resolvedFocus = resolveReconstructedLeaf(
+            preferred: savedFocus,
+            ancestors: savedFocus.flatMap { ancestors[$0] } ?? [],
+            viewPath: viewPath,
+            root: root,
+            resolveID: resolveID
+        ) ?? root.find(resolvedView)?.leafNodes.first?.id ?? root.leafNodes.first?.id ?? root.id
+        return Workspace(root: root, viewRoot: resolvedView, focus: resolvedFocus)
+    }
+
+    private static func resolveReconstructedNode<ID: Hashable>(
+        preferred: ID?,
+        ancestors: [ID],
+        root: Node,
+        resolveID: (ID) -> NodeID?
+    ) -> NodeID? {
+        let candidates = (preferred.map { [$0] } ?? []) + ancestors.reversed()
+        for id in candidates {
+            if let mapped = resolveID(id), root.path(to: mapped) != nil {
+                return mapped
+            }
+        }
+        return nil
+    }
+
+    private static func resolveReconstructedLeaf<ID: Hashable>(
+        preferred: ID?,
+        ancestors: [ID],
+        viewPath: NodePath,
+        root: Node,
+        resolveID: (ID) -> NodeID?
+    ) -> NodeID? {
+        if let preferred,
+           let mapped = resolveID(preferred),
+           let path = root.path(to: mapped),
+           path.starts(with: viewPath),
+           root.node(at: path)?.window != nil
+        {
+            return mapped
+        }
+        for ancestor in ancestors.reversed() {
+            if let mapped = resolveID(ancestor),
+               let path = root.path(to: mapped),
+               path.starts(with: viewPath),
+               let leaf = root.node(at: path)?.leafNodes.first
+            {
+                return leaf.id
+            }
+        }
+        return nil
     }
 }

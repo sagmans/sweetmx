@@ -123,7 +123,7 @@ struct Simulation {
             }
             guard let result = WMState.replaying(
                 savedSession,
-                displays: state.orderedDisplays,
+                displays: state.primaryFirstDisplays,
                 gaps: state.gaps,
                 currentBootSessionID: bootSessionID,
                 liveWindows: liveWindows
@@ -136,7 +136,7 @@ struct Simulation {
                     status: EX_SOFTWARE
                 )
             }
-            let empty = WMState(displays: state.orderedDisplays, gaps: state.gaps) ?? WMState(screen: state.screen, gaps: state.gaps)
+            let empty = WMState(displays: state.primaryFirstDisplays, gaps: state.gaps) ?? WMState(screen: state.screen, gaps: state.gaps)
             let effects = Presentation(of: empty).effects(to: Presentation(of: result.state))
             state = result.state
             windowsOpened = max(windowsOpened, liveWindows.map(\.id.rawValue).max() ?? 0)
