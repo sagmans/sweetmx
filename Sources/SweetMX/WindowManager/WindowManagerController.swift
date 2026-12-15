@@ -1,3 +1,9 @@
+// Main-actor window manager lifecycle controller composing config, system event, and gesture collaborators.
+//
+// Delegates `window-manager.toml` / Carbon hotkey ownership to `WMConfigController`, macOS system
+// observers to `WMSystemEventBridge`, and trackpad recognition to `GestureCoordinator` while all
+// Accessibility window operations execute off-main inside `WMPlatform.WindowEngine`.
+
 import AppKit
 import OSLog
 import WMCore
@@ -17,10 +23,7 @@ final class WindowManagerController {
     }
 
     /// Outcome of a config load or reload attempt.
-    enum ConfigReloadOutcome: Equatable {
-        case applied(WMConfig)
-        case failed(String)
-    }
+    typealias ConfigReloadOutcome = WMConfigController.ReloadOutcome
 
     /// Formatted workspace status rendered in the macOS menu bar and SweetMX dropdown menu.
     struct WorkspaceIndicator: Equatable {
@@ -31,14 +34,9 @@ final class WindowManagerController {
     /// A new key, not the one the first switch wrote: that switch did nothing, so a choice made
     /// with it was never a choice to have windows moved.
     static let preferenceKey = "WindowManager.tiling"
-    static let configFileName = "window-manager.toml"
-    static let rescueFileName = "wm-rescue.json"
-    static let sessionFileName = "wm-session.json"
-
-    private enum ConfigOperation: String {
-        case start
-        case reload
-    }
+    static let configFileName = WMConfigController.configFileName
+    static let rescueFileName = WMConfigController.rescueFileName
+    static let sessionFileName = WMConfigController.sessionFileName
 
     private enum Timing {
         /// How long quitting waits for windows to go back. A hung app must not keep SweetMX alive.
@@ -48,11 +46,6 @@ final class WindowManagerController {
         static let focusSwitchLimit: Duration = .milliseconds(500)
     }
 
-    /// Posted by the system when the user locks or unlocks the screen. While locked, apps stop
-    /// answering reliably for Accessibility queries so tiling pauses immediately and resumes on unlock.
-    private static let screenLocked = Notification.Name("com.apple.screenIsLocked")
-    private static let screenUnlocked = Notification.Name("com.apple.screenIsUnlocked")
-
     private(set) var status = Status.off {
         didSet {
             guard status != oldValue else { return }
@@ -61,11 +54,8 @@ final class WindowManagerController {
     }
 
     /// The last config load or reload failure while tiling is on; nil when the active config is clean.
-    private(set) var lastConfigError: String? {
-        didSet {
-            guard lastConfigError != oldValue else { return }
-            onConfigErrorChange?(lastConfigError)
-        }
+    var lastConfigError: String? {
+        configController.lastConfigError
     }
 
     /// Active workspace indicator while tiling is on; nil while tiling is off.
@@ -90,32 +80,38 @@ final class WindowManagerController {
     /// Called whenever trackpad gesture conflict or unavailability state changes.
     var onGestureNoticeChange: ((GestureNotice) -> Void)?
     /// Supplies SweetMX's active launcher shortcuts so colliding bindings are rejected with the owner name.
-    var reservedShortcuts: () -> [ReservedShortcut] = { ReservedShortcut.defaults }
+    var reservedShortcuts: () -> [ReservedShortcut] {
+        get { configController.reservedShortcuts }
+        set { configController.reservedShortcuts = newValue }
+    }
+
     /// Called immediately when a bound window manager hotkey fires, before any window movement begins.
     var onHotkeyDispatched: ((KeyChord, BindingAction) -> Void)?
     /// Called immediately when a bound trackpad gesture dispatches, carrying recognition uptime ns.
     var onGestureDispatched: ((TrackpadGesture, BindingAction, UInt64) -> Void)?
 
     private let preferences: UserDefaults
-    private let fileManager: FileManager
     private let logger = Logger(subsystem: LogSubsystem.name, category: "window-manager")
-    private let keyRegistry = KeyRegistry(logSubsystem: LogSubsystem.name)
+    private let configController: WMConfigController
+    private let eventBridge = WMSystemEventBridge()
     private let gestureCoordinator: GestureCoordinator
     /// Read by the development control, which asks the engine for its state.
     private(set) var engine: WindowEngine?
     /// Active engine configuration while tiling is on; shares the exact app-management predicate.
     private var activeEngineConfiguration: WindowEngine.Configuration?
-    /// Active validated config while tiling is on; nil while off or after a failed initial load.
-    private(set) var activeConfig: WMConfig?
     /// Latest grid cell and zoom depth reported by the running engine.
     private var currentWorkspaceSummary: WorkspaceSummary?
     /// Counts the engines made, so a late message from an old one is not taken for the new one.
     private var engineCount = 0
-    private var observers: [(center: NotificationCenter, token: NSObjectProtocol)] = []
+
+    /// Active validated config while tiling is on; nil while off or after a failed initial load.
+    var activeConfig: WMConfig? {
+        configController.activeConfig
+    }
 
     /// Number of window manager hotkeys currently registered with Carbon.
     var activeBindingsCount: Int {
-        keyRegistry.activeTable.keyEntries.count
+        configController.activeBindingsCount
     }
 
     /// Number of trackpad gestures currently bound from `window-manager.toml`.
@@ -130,22 +126,12 @@ final class WindowManagerController {
 
     /// Number of validated per-app rules currently active from `window-manager.toml`.
     var activeRulesCount: Int {
-        activeRules.count
+        configController.activeRulesCount
     }
 
     /// Active workspace name/coordinate mapping, falling back to built-in defaults before load.
     var activeWorkspaces: WorkspaceMap {
-        activeConfig?.workspaces ?? .defaults
-    }
-
-    /// Active window gaps, falling back to built-in defaults when startup config load fails.
-    private var activeGaps: Gaps {
-        activeConfig?.gaps ?? .defaults
-    }
-
-    /// Active per-app placement/floating rules, falling back to empty when startup config load fails.
-    private var activeRules: AppRuleTable {
-        activeConfig?.rules ?? .empty
+        configController.activeWorkspaces
     }
 
     /// What a check may change about the next start. A value with release defaults, so this
@@ -164,8 +150,11 @@ final class WindowManagerController {
 
     init(preferences: UserDefaults = .standard, fileManager: FileManager = .default) {
         self.preferences = preferences
-        self.fileManager = fileManager
+        configController = WMConfigController(fileManager: fileManager)
         gestureCoordinator = GestureCoordinator(preferences: preferences, logSubsystem: LogSubsystem.name)
+        configController.onConfigErrorChange = { [weak self] error in
+            self?.onConfigErrorChange?(error)
+        }
         gestureCoordinator.onNoticeChange = { [weak self] notice in
             self?.onGestureNoticeChange?(notice)
         }
@@ -180,8 +169,7 @@ final class WindowManagerController {
 
     /// Description of an active window manager binding for `chord`, or nil if unbound.
     func activeBindingDescription(for chord: KeyChord) -> String? {
-        guard let action = keyRegistry.activeTable.action(for: chord) else { return nil }
-        return "Window Manager (\(action.canonicalText))"
+        configController.activeBindingDescription(for: chord)
     }
 
     /// Reloads `window-manager.toml` and atomically swaps active bindings, gaps, and per-app rules.
@@ -193,9 +181,9 @@ final class WindowManagerController {
         guard let engine else {
             return .failed("the window manager is off")
         }
-        let previousGaps = activeGaps
-        let previousRules = activeRules
-        let outcome = applyConfigFromDisk(operation: .reload)
+        let previousGaps = configController.activeGaps
+        let previousRules = configController.activeRules
+        let outcome = configController.applyFromDisk(operation: .reload)
         if case let .applied(loaded) = outcome {
             if loaded.gaps != previousGaps {
                 engine.setGaps(loaded.gaps)
@@ -214,48 +202,16 @@ final class WindowManagerController {
     /// does not answer within `Timing.focusSwitchLimit`, so App Search falls back cleanly.
     func focusRunningApplication(atBundlePath bundlePath: String) async -> Bool {
         guard status == .on, let engine, let engineConfig = activeEngineConfiguration else { return false }
-        // Compare normalized resolved paths (not URLs): symlinked bundles like Safari differ in
-        // `hasDirectoryPath` between `URL(fileURLWithPath:)` and `NSRunningApplication.bundleURL`.
-        let wantedPath = Self.normalizedPath(URL(fileURLWithPath: bundlePath, isDirectory: true))
-        let processIDs = Set(NSWorkspace.shared.runningApplications.compactMap { app -> pid_t? in
-            guard !app.isTerminated,
-                  engineConfig.manages(Self.application(app)),
-                  let bundleURL = app.bundleURL,
-                  Self.normalizedPath(bundleURL) == wantedPath
-            else { return nil }
-            return app.processIdentifier
-        })
+        let processIDs = WMSystemEventBridge.matchingProcessIDs(bundlePath: bundlePath) { engineConfig.manages($0) }
         guard !processIDs.isEmpty else { return false }
         return await focusWithTimeout(engine: engine, processIDs: processIDs)
-    }
-
-    private static func normalizedPath(_ url: URL) -> String {
-        url.resolvingSymlinksInPath().standardizedFileURL.path
-    }
-
-    private func focusWithTimeout(engine: WindowEngine, processIDs: Set<pid_t>) async -> Bool {
-        let cancelToken = TimeoutCancelToken()
-        return await withCallbackTimeout(
-            for: Timing.focusSwitchLimit,
-            onTimeout: false,
-            onCancel: { cancelToken.cancel() },
-            start: { resolve in
-                engine.focusApplication(
-                    processIDs: processIDs,
-                    isCancelled: { cancelToken.isCancelled },
-                    completion: { handled in
-                        DispatchQueue.main.async { MainActor.assumeIsolated { resolve(handled) } }
-                    }
-                )
-            }
-        )
     }
 
     /// Restores any windows left hidden on disk by an earlier crash or `SIGKILL` before tiling
     /// starts, regardless of whether the window manager preference is currently on or off.
     func rescueCrashedWindowsOnLaunch() {
         WindowEngine.rescueOnLaunch(
-            rescueFileURL: rescueFileURL(),
+            rescueFileURL: configController.rescueFileURL(),
             display: Display.current(),
             logSubsystem: LogSubsystem.name,
             isTrusted: trustCheck(),
@@ -308,6 +264,8 @@ final class WindowManagerController {
         status = .off
     }
 
+    // MARK: - Engine Lifecycle
+
     private func start(interactive: Bool) {
         guard engine == nil else { return }
         guard isTrusted(prompt: interactive) else {
@@ -322,7 +280,7 @@ final class WindowManagerController {
         }
         engineCount += 1
         let number = engineCount
-        _ = applyConfigFromDisk(operation: .start)
+        _ = configController.applyFromDisk(operation: .start)
         // Dispatch onto DispatchQueue.main directly so rapid workspace switches always deliver in
         // strict FIFO order without reordering stale indicators.
         let engine = WindowEngine(
@@ -333,10 +291,15 @@ final class WindowManagerController {
                 DispatchQueue.main.async { MainActor.assumeIsolated { self?.workspaceSummaryChanged(summary, number: number) } }
             }
         )
-        let engineConfig = configuration(display: display)
+        let engineConfig = configController.makeEngineConfiguration(
+            display: display,
+            scope: overrides.scope,
+            isTrusted: trustCheck(),
+            isScreenLocked: screenLockCheck()
+        )
         self.engine = engine
         activeEngineConfiguration = engineConfig
-        keyRegistry.onAction = { [weak self] chord, action in
+        configController.onAction = { [weak self] chord, action in
             self?.handleHotkey(chord: chord, action: action)
         }
         gestureCoordinator.onAction = { [weak self] gesture, action, recognizedAtNs in
@@ -344,11 +307,11 @@ final class WindowManagerController {
         }
         // Register sleep/lock/unlock observers before enqueuing `engine.start` so an unlock
         // arriving right after a locked-at-launch defer is never missed.
-        observeSystemEvents(engine)
-        engine.start(engineConfig, applications: NSWorkspace.shared.runningApplications.map(Self.application))
+        eventBridge.start(engine: engine, gestureCoordinator: gestureCoordinator)
+        engine.start(engineConfig, applications: NSWorkspace.shared.runningApplications.map(WMSystemEventBridge.application))
         currentWorkspaceSummary = WorkspaceSummary(coord: .origin, zoomDepth: 0)
         status = .on
-        if let bindings = activeConfig?.bindings {
+        if let bindings = configController.activeConfig?.bindings {
             gestureCoordinator.apply(bindings, interactiveEnable: interactive)
         }
         refreshWorkspaceIndicator()
@@ -393,18 +356,34 @@ final class WindowManagerController {
     }
 
     private func tearDown(forExit: Bool = false) {
-        keyRegistry.onAction = nil
-        keyRegistry.stop()
+        configController.stop()
         gestureCoordinator.onAction = nil
         gestureCoordinator.stop(forExit: forExit)
-        activeConfig = nil
-        lastConfigError = nil
         currentWorkspaceSummary = nil
         workspaceIndicator = nil
-        observers.forEach { $0.center.removeObserver($0.token) }
-        observers = []
+        eventBridge.stop()
         activeEngineConfiguration = nil
         engine = nil
+    }
+
+    // MARK: - Helpers
+
+    private func focusWithTimeout(engine: WindowEngine, processIDs: Set<pid_t>) async -> Bool {
+        let cancelToken = TimeoutCancelToken()
+        return await withCallbackTimeout(
+            for: Timing.focusSwitchLimit,
+            onTimeout: false,
+            onCancel: { cancelToken.cancel() },
+            start: { resolve in
+                engine.focusApplication(
+                    processIDs: processIDs,
+                    isCancelled: { cancelToken.isCancelled },
+                    completion: { handled in
+                        DispatchQueue.main.async { MainActor.assumeIsolated { resolve(handled) } }
+                    }
+                )
+            }
+        )
     }
 
     private func trustCheck() -> @Sendable () -> Bool {
@@ -415,42 +394,6 @@ final class WindowManagerController {
     private func screenLockCheck() -> @Sendable () -> Bool {
         let forcedLock = overrides.screenLocked
         return { forcedLock() || WindowEngine.isScreenLocked }
-    }
-
-    private func configuration(display: Display) -> WindowEngine.Configuration {
-        WindowEngine.Configuration(
-            display: display,
-            gaps: activeGaps,
-            rules: activeRules,
-            ownProcessID: ProcessInfo.processInfo.processIdentifier,
-            scope: overrides.scope,
-            rescueFileURL: rescueFileURL(),
-            sessionFileURL: sessionFileURL(),
-            isTrusted: trustCheck(),
-            isScreenLocked: screenLockCheck(),
-            logSubsystem: LogSubsystem.name
-        )
-    }
-
-    private func applyConfigFromDisk(operation: ConfigOperation) -> ConfigReloadOutcome {
-        let loaded: WMConfig
-        do {
-            loaded = try loadConfigFromDisk()
-        } catch {
-            let message = error.formatted(file: Self.configFileName)
-            reportConfigError(message, operation: operation)
-            return .failed(message)
-        }
-        do {
-            try keyRegistry.apply(loaded.bindings)
-        } catch {
-            reportConfigError(error.description, operation: operation)
-            return .failed(error.description)
-        }
-        activeConfig = loaded
-        lastConfigError = nil
-        logger.info("Window manager config applied: operation=\(operation.rawValue, privacy: .public) bindings=\(loaded.bindings.count, privacy: .public)")
-        return .applied(loaded)
     }
 
     private func handleHotkey(chord: KeyChord, action: BindingAction) {
@@ -474,115 +417,9 @@ final class WindowManagerController {
         }
     }
 
-    private func loadConfigFromDisk() throws(ConfigError) -> WMConfig {
-        let reserved = reservedShortcuts()
-        let url = configURL()
-        if let text = try ConfigFile.read(atPath: url.path) {
-            return try WMConfig.parse(text, reserved: reserved)
-        }
-        return try WMConfig.defaults(reserved: reserved)
-    }
-
-    private func dataDirectoryURL() -> URL {
-        AppDataLocation.directoryURL(fileManager: fileManager)
-    }
-
-    private func configURL() -> URL {
-        dataDirectoryURL().appendingPathComponent(Self.configFileName)
-    }
-
-    private func rescueFileURL() -> URL {
-        dataDirectoryURL().appendingPathComponent(Self.rescueFileName)
-    }
-
-    private func sessionFileURL() -> URL {
-        dataDirectoryURL().appendingPathComponent(Self.sessionFileName)
-    }
-
-    private func reportConfigError(_ message: String, operation: ConfigOperation) {
-        lastConfigError = message
-        logger.error("Window manager config failed: operation=\(operation.rawValue, privacy: .public) error=\(message, privacy: .private)")
-    }
-
     private func isTrusted(prompt: Bool) -> Bool {
         guard !overrides.permissionWithdrawn() else { return false }
         // The system shows its own request, which names SweetMX and opens the right settings.
         return AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": prompt] as CFDictionary)
-    }
-
-    private nonisolated static func application(_ running: NSRunningApplication) -> WindowEngine.Application {
-        WindowEngine.Application(
-            processID: running.processIdentifier,
-            isRegular: running.activationPolicy == .regular,
-            bundleIdentifier: running.bundleIdentifier
-        )
-    }
-
-    // MARK: - News for the engine
-
-    private func observeSystemEvents(_ engine: WindowEngine) {
-        let workspace = NSWorkspace.shared.notificationCenter
-        let changes = [
-            NSWorkspace.didLaunchApplicationNotification,
-            NSWorkspace.didHideApplicationNotification, NSWorkspace.didUnhideApplicationNotification,
-            NSWorkspace.didActivateApplicationNotification,
-        ]
-        for name in changes {
-            let activated = name == NSWorkspace.didActivateApplicationNotification
-            observe(name, in: workspace) { notification in
-                guard let running = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication else { return }
-                engine.applicationChanged(Self.application(running), activated: activated)
-            }
-        }
-        observe(NSWorkspace.didTerminateApplicationNotification, in: workspace) { notification in
-            guard let running = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication else { return }
-            engine.applicationTerminated(running.processIdentifier)
-        }
-        observe(NSWorkspace.willSleepNotification, in: workspace) { [weak self] _ in
-            engine.willSleep()
-            MainActor.assumeIsolated { self?.gestureCoordinator.pauseForSleep() }
-        }
-        observe(NSWorkspace.didWakeNotification, in: workspace) { [weak self] _ in
-            MainActor.assumeIsolated {
-                engine.didWake(display: Display.current())
-                self?.gestureCoordinator.resumeAfterWake()
-            }
-        }
-        observe(NSWorkspace.activeSpaceDidChangeNotification, in: workspace) { _ in
-            engine.activeSpaceChanged()
-        }
-        let distributed = DistributedNotificationCenter.default()
-        for (center, name) in [
-            (workspace, NSWorkspace.screensDidSleepNotification),
-            (workspace, NSWorkspace.sessionDidResignActiveNotification),
-            (distributed, Self.screenLocked),
-        ] {
-            observe(name, in: center) { [weak self] _ in
-                engine.willSleep()
-                MainActor.assumeIsolated { self?.gestureCoordinator.resetRecognizer() }
-            }
-        }
-        for (center, name) in [
-            (workspace, NSWorkspace.screensDidWakeNotification),
-            (workspace, NSWorkspace.sessionDidBecomeActiveNotification),
-            (distributed, Self.screenUnlocked),
-        ] {
-            observe(name, in: center) { [weak self] _ in
-                MainActor.assumeIsolated {
-                    engine.didWake(display: Display.current())
-                    self?.gestureCoordinator.resetRecognizer()
-                }
-            }
-        }
-        observe(NSApplication.didChangeScreenParametersNotification, in: .default) { _ in
-            MainActor.assumeIsolated {
-                guard let display = Display.current() else { return }
-                engine.displayChanged(display)
-            }
-        }
-    }
-
-    private func observe(_ name: Notification.Name, in center: NotificationCenter, _ handler: @escaping @Sendable (Notification) -> Void) {
-        observers.append((center, center.addObserver(forName: name, object: nil, queue: .main, using: handler)))
     }
 }
