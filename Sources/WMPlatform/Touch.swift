@@ -113,8 +113,8 @@ enum MultitouchBridge {
     /// Holds live `CFArray` handles and started device indices owned exclusively by `TouchMonitor`'s
     /// serialized hardware lifecycle queue.
     final class HardwareSession: @unchecked Sendable {
-        var deviceList: CFArray?
-        var startedIndices: [CFIndex] = []
+        fileprivate var deviceList: CFArray?
+        fileprivate var startedIndices: [CFIndex] = []
     }
 
     /// Resolved private framework entry points. The winning `dlopen` handle intentionally stays

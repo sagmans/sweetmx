@@ -122,7 +122,7 @@ enum WindowReconciler {
 
     /// Lists every live tileable and native-full-screen window of `targetProcesses` in deterministic
     /// left-to-right, top-to-bottom order ahead of initial session replay.
-    static func discoverInitialWindows(_ targetProcesses: [pid_t], in world: inout TilingWorld) -> [DiscoveredWindow] {
+    static func discoverInitialWindows(_ targetProcesses: [pid_t], in world: TilingWorld) -> [DiscoveredWindow] {
         var tileableFound: [(entry: DiscoveredWindow, frame: Rect)] = []
         var fullScreenFound: [DiscoveredWindow] = []
 
@@ -210,12 +210,7 @@ enum WindowReconciler {
 
     /// Reconciles live window inventory for `targetProcesses`, steps layout changes in `world`, and
     /// returns visible active-workspace windows that closed or minimized during this pass.
-    static func reconcileWindows(
-        _ targetProcesses: [pid_t],
-        in world: inout TilingWorld,
-        onUntrackFocus: (WindowID) -> Void,
-        hooks: TilingStepHooks
-    ) -> [pid_t: Set<WindowID>] {
+    static func reconcileWindows(_ targetProcesses: [pid_t], in world: inout TilingWorld, onUntrackFocus: (WindowID) -> Void) -> [pid_t: Set<WindowID>] {
         var batch = ReconcileBatch()
         for processID in targetProcesses {
             reconcileProcess(processID, in: &world, onUntrackFocus: onUntrackFocus, into: &batch)
@@ -236,16 +231,11 @@ enum WindowReconciler {
                 batch.inputs.append(creationInput(for: window.id, processID: processID, display: first.display, in: placementState, world: world))
             }
         }
-        world.step(batch.inputs, raise: false, hooks: hooks)
+        world.step(batch.inputs)
         return batch.departedVisible
     }
 
-    private static func reconcileProcess(
-        _ processID: pid_t,
-        in world: inout TilingWorld,
-        onUntrackFocus: (WindowID) -> Void,
-        into batch: inout ReconcileBatch
-    ) {
+    private static func reconcileProcess(_ processID: pid_t, in world: inout TilingWorld, onUntrackFocus: (WindowID) -> Void, into batch: inout ReconcileBatch) {
         guard let application = world.processes.application(for: processID) else { return }
         if world.processes.appRule(for: processID, rules: world.configuration.rules) == .float {
             reconcileForcedFloat(processID, in: &world, onUntrackFocus: onUntrackFocus, into: &batch)
@@ -262,28 +252,17 @@ enum WindowReconciler {
         }
     }
 
-    private static func reconcileForcedFloat(
-        _ processID: pid_t,
-        in world: inout TilingWorld,
-        onUntrackFocus: (WindowID) -> Void,
-        into batch: inout ReconcileBatch
-    ) {
+    private static func reconcileForcedFloat(_ processID: pid_t, in world: inout TilingWorld, onUntrackFocus: (WindowID) -> Void, into batch: inout ReconcileBatch) {
         for id in world.placements.windows(of: processID) {
-            if probeAbsent(id, in: &world) == .gone {
+            if probeAbsent(id, in: world) == .gone {
                 dropDeparted(id, in: &world, onUntrackFocus: onUntrackFocus, into: &batch)
             } else if world.placements.placement(of: id) != .floating {
-                batch.inputs += world.placements.float(id, display: world.configuration.display, processes: &world.processes, onUntrackFocus: onUntrackFocus)
+                batch.inputs += world.placements.float(id, display: world.configuration.display, processes: world.processes, onUntrackFocus: onUntrackFocus)
             }
         }
     }
 
-    private static func reconcileUntiledWindow(
-        _ id: WindowID,
-        listing: Listing,
-        in world: inout TilingWorld,
-        onUntrackFocus: (WindowID) -> Void,
-        into batch: inout ReconcileBatch
-    ) {
+    private static func reconcileUntiledWindow(_ id: WindowID, listing: Listing, in world: inout TilingWorld, onUntrackFocus: (WindowID) -> Void, into batch: inout ReconcileBatch) {
         let processID = world.placements.entry(for: id)?.processID
         if let liveWindow = listing.present[id] {
             syncTrackedWindow(liveWindow, in: &world)
@@ -291,7 +270,7 @@ enum WindowReconciler {
                 batch.inputs += world.placements.enterFullScreen(id, onUntrackFocus: onUntrackFocus)
             } else {
                 let recordDeparture = listing.minimizedWindows.contains(id) && world.placements.isVisibleOnCurrentWorkspace(id, in: world.state)
-                let floated = world.placements.float(id, display: world.configuration.display, processes: &world.processes, onUntrackFocus: onUntrackFocus)
+                let floated = world.placements.float(id, display: world.configuration.display, processes: world.processes, onUntrackFocus: onUntrackFocus)
                 batch.inputs += floated
                 if recordDeparture, !floated.isEmpty, let processID {
                     batch.departedVisible[processID, default: []].insert(id)
@@ -299,7 +278,7 @@ enum WindowReconciler {
             }
             return
         }
-        switch probeAbsent(id, in: &world) {
+        switch probeAbsent(id, in: world) {
         case .gone:
             dropDeparted(id, in: &world, onUntrackFocus: onUntrackFocus, into: &batch)
         case .fullScreen:
@@ -309,12 +288,7 @@ enum WindowReconciler {
         }
     }
 
-    private static func dropDeparted(
-        _ id: WindowID,
-        in world: inout TilingWorld,
-        onUntrackFocus: (WindowID) -> Void,
-        into batch: inout ReconcileBatch
-    ) {
+    private static func dropDeparted(_ id: WindowID, in world: inout TilingWorld, onUntrackFocus: (WindowID) -> Void, into batch: inout ReconcileBatch) {
         let processID = world.placements.entry(for: id)?.processID
         let wasVisible = world.placements.isVisibleOnCurrentWorkspace(id, in: world.state)
         guard let input = world.placements.drop(id, processes: world.processes, onUntrackFocus: onUntrackFocus) else { return }
@@ -326,10 +300,10 @@ enum WindowReconciler {
 
     /// Probes a tracked window absent from `kAXWindowsAttribute` (or owned by a forced-float app)
     /// so closed retained windows drop cleanly while stalls, denials, and other-Space windows fail closed.
-    private static func probeAbsent(_ id: WindowID, in world: inout TilingWorld) -> RetainedWindowState? {
+    private static func probeAbsent(_ id: WindowID, in world: TilingWorld) -> RetainedWindowState? {
         guard let known = world.placements.entry(for: id) else { return nil }
         guard WindowServer.ownerPID(of: id) == known.processID else { return .gone }
-        guard let state = world.placements.attempt(on: id, via: &world.processes, { window throws(AccessibilityFailure) in try window.probeRetained() }) else {
+        guard let state = world.placements.attempt(on: id, via: world.processes, { window throws(AccessibilityFailure) in try window.probeRetained() }) else {
             return nil
         }
         if state != .gone {
@@ -338,13 +312,7 @@ enum WindowReconciler {
         return state
     }
 
-    private static func reconcileTileableWindow(
-        _ window: AccessibleWindow,
-        processID: pid_t,
-        in world: inout TilingWorld,
-        onUntrackFocus: (WindowID) -> Void,
-        into batch: inout ReconcileBatch
-    ) {
+    private static func reconcileTileableWindow(_ window: AccessibleWindow, processID: pid_t, in world: inout TilingWorld, onUntrackFocus: (WindowID) -> Void, into batch: inout ReconcileBatch) {
         if let known = world.placements.entry(for: window.id) {
             if !known.window.hasSameElement(as: window), known.placement.isManagedInTree || known.processID != processID {
                 if let input = world.placements.drop(window.id, processes: world.processes, onUntrackFocus: onUntrackFocus) {
@@ -375,13 +343,7 @@ enum WindowReconciler {
         world.processes.watchWindow(window, processID: known.processID)
     }
 
-    private static func creationInput(
-        for id: WindowID,
-        processID: pid_t,
-        display: DisplayID?,
-        in placementState: WMState,
-        world: TilingWorld
-    ) -> Input {
+    private static func creationInput(for id: WindowID, processID: pid_t, display: DisplayID?, in placementState: WMState, world: TilingWorld) -> Input {
         guard let ruleWorkspace = world.processes.appRule(for: processID, rules: world.configuration.rules)?.workspaceCoord else {
             return .event(.created(id, workspace: nil, display: display))
         }

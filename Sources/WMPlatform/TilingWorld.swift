@@ -1,0 +1,198 @@
+// Shared runtime world context, fail-closed pass outcomes, step focus events, and session/summary
+// output state for `TilingRun` and its collaborators.
+//
+// Keeps `RunOutput`, `TilingWorld.step`/`replace`/`apply`, and `PassOutcome` below the higher
+// coordinators (`WindowReconciler`, `FocusCoordinator`, `PlacementAuditor`, `RunLifecycleGate`) so
+// steps return focus transitions as plain values and persist output directly without synchronous
+// callbacks back into `TilingRun`.
+
+import Dispatch
+import OSLog
+import WMCore
+
+/// Result of an Accessibility-emitting collaborator pass that fails closed on screen lock.
+///
+/// Non-discardable so every caller must handle a mandatory transition into `.sleeping`.
+enum PassOutcome {
+    case completed
+    case screenLocked
+}
+
+/// Ordered focus side-effects produced by a raising model step or initial session replay so
+/// `FocusCoordinator` updates `FocusTracker` after exclusive access to `TilingWorld` ends.
+enum StepFocusEvent {
+    case raised(target: FocusTracker.WindowRef, outgoing: FocusTracker.WindowRef?)
+    case emptyWorkspace(outgoing: FocusTracker.WindowRef?)
+}
+
+/// Owns workspace-summary publishing and `wm-session.json` persistence state inside `TilingWorld`
+/// so model steps and lifecycle transitions never need callbacks back into `TilingRun`.
+struct RunOutput {
+    private let sessionWriter: SessionWriter?
+    private let onWorkspaceChange: @Sendable (WorkspaceSummary) -> Void
+    private var lastPublishedSummary: WorkspaceSummary?
+    /// True while a non-empty persisted session was loaded at startup before any managed window
+    /// opened (e.g., right after login), protecting `wm-session.json` from empty overwrites.
+    var preservingEmptyStartupSession = false
+    /// Fail-closed stop latch set atomically alongside `RunLifecycleGate.stop()` in `TilingRun.end()`.
+    private var isStopped = false
+
+    init(sessionWriter: SessionWriter?, onWorkspaceChange: @escaping @Sendable (WorkspaceSummary) -> Void) {
+        self.sessionWriter = sessionWriter
+        self.onWorkspaceChange = onWorkspaceChange
+    }
+
+    mutating func markStopped() {
+        isStopped = true
+    }
+
+    mutating func publish(_ summary: WorkspaceSummary) {
+        guard !isStopped, summary != lastPublishedSummary else { return }
+        lastPublishedSummary = summary
+        onWorkspaceChange(summary)
+    }
+
+    func scheduleSave(immediate: Bool = false, snapshot: () -> WMSessionSnapshot) {
+        guard !isStopped, !preservingEmptyStartupSession, let sessionWriter else { return }
+        sessionWriter.schedule(snapshot(), immediate: immediate)
+    }
+
+    func flush(snapshot: () -> WMSessionSnapshot) {
+        guard !preservingEmptyStartupSession, let sessionWriter else { return }
+        sessionWriter.flush(snapshot())
+    }
+}
+
+/// Groups core tiling configuration, pure model state, tracked window store, watched process table,
+/// persistence output, and scheduler so higher-layer collaborators pass one `inout` value without
+/// nested hook bags or synchronous coordinator callbacks.
+struct TilingWorld {
+    private enum Timing {
+        /// A window that took a larger size changes the layout, which can make another window
+        /// refuse its new size. Three rounds settle every case seen; a window that still differs
+        /// keeps the size it has.
+        static let layoutRounds = 3
+    }
+
+    var configuration: WindowEngineConfiguration
+    var state: WMState
+    var placements = WindowPlacementStore()
+    let processes: ProcessWatcher
+    var output: RunOutput
+    let scheduler: TilingScheduler
+    let logger: Logger
+
+    /// Sends `inputs` through `reduce` and applies the resulting presentation diff up to
+    /// `Timing.layoutRounds` without raising windows.
+    mutating func step(_ inputs: [Input]) {
+        _ = runStep(inputs, raise: false)
+    }
+
+    /// Sends `inputs` through `reduce`, raising focused windows and returning ordered focus
+    /// transitions so `FocusCoordinator` records them once exclusive access to `self` ends.
+    mutating func stepRaising(_ inputs: [Input]) -> [StepFocusEvent] {
+        runStep(inputs, raise: true)
+    }
+
+    /// Re-applies the model's current visible frame or hiding corner to `ids`.
+    mutating func replace(_ ids: [WindowID]) {
+        guard !ids.isEmpty else { return }
+        let presentation = Presentation(of: state)
+        let frames = presentation.frameByWindow
+        let hidden = Set(presentation.hidden)
+        let effects = ids.compactMap { id -> Effect? in
+            if let frame = frames[id] {
+                return .setFrame(id, frame)
+            }
+            return hidden.contains(id) ? .hide(id) : nil
+        }
+        let applied = apply(effects, raise: false, outgoingFocus: nil)
+        step(applied.limits)
+    }
+
+    /// Applies one batch of model effects, scheduling delayed placement retries directly on
+    /// `scheduler` and returning minimum-size limits plus any raise focus transitions as values.
+    mutating func apply(_ effects: [Effect], raise: Bool, outgoingFocus: WindowID?) -> (limits: [Input], focusEvents: [StepFocusEvent]) {
+        var limits: [Input] = []
+        var focusEvents: [StepFocusEvent] = []
+        for effect in effects {
+            switch effect {
+            case let .hide(window):
+                placements.hide(window, state: state, display: configuration.display, processes: processes)
+            case let .setFrame(window, frame):
+                let result = placements.place(window, at: frame, state: state, processes: processes)
+                if result.needsRetry {
+                    scheduler.after(TilingScheduler.Timing.settleDelay, .retryPlacement(window))
+                }
+                if let limit = result.limit {
+                    limits.append(.event(.minimumSize(window, limit)))
+                }
+            case let .raiseAndFocus(window):
+                if raise, placements.focus(window, processes: processes), let targetRef = placements.windowRef(for: window) {
+                    focusEvents.append(.raised(target: targetRef, outgoing: placements.windowRef(for: outgoingFocus)))
+                }
+            }
+        }
+        return (limits, focusEvents)
+    }
+
+    /// Drops every tracked window owned by `processID`, returning `.destroyed` model inputs for managed ones.
+    mutating func dropWindows(of processID: pid_t, onUntrackFocus: (WindowID) -> Void) -> [Input] {
+        placements.windows(of: processID).compactMap { id in
+            placements.drop(id, processes: processes, onUntrackFocus: onUntrackFocus)
+        }
+    }
+
+    mutating func publishSummary() {
+        output.publish(state.workspaceSummary)
+    }
+
+    func scheduleSessionSave(immediate: Bool = false) {
+        output.scheduleSave(immediate: immediate) { placements.makeSessionSnapshot(state: state, processes: processes) }
+    }
+
+    func flushSession(retainedOriginalIDs: Set<WindowID>? = nil) {
+        output.flush { placements.makeSessionSnapshot(state: state, processes: processes, retainedOriginalIDs: retainedOriginalIDs) }
+    }
+
+    private mutating func runStep(_ inputs: [Input], raise: Bool) -> [StepFocusEvent] {
+        let didReceiveInputs = !inputs.isEmpty
+        var inputs = inputs
+        var focusEvents: [StepFocusEvent] = []
+        var round = 0
+        while !inputs.isEmpty, round < Timing.layoutRounds {
+            round += 1
+            let current = state
+            var next = current
+            var reportedFocus: WindowID?
+            var destroyed: Set<WindowID> = []
+            for input in inputs {
+                next = reduce(next, input).state
+                switch input {
+                case let .event(.focused(window)): reportedFocus = window
+                case let .event(.destroyed(window)): destroyed.insert(window)
+                default: break
+                }
+            }
+            state = next
+            let previousPresentation = Presentation(of: current)
+            let nextPresentation = Presentation(of: next)
+            let effects = previousPresentation.effects(to: nextPresentation, reportedFocus: reportedFocus, invalidated: destroyed)
+            let applied = apply(effects, raise: raise, outgoingFocus: previousPresentation.focus)
+            focusEvents.append(contentsOf: applied.focusEvents)
+            if raise, nextPresentation.focus == nil {
+                focusEvents.append(.emptyWorkspace(outgoing: placements.windowRef(for: previousPresentation.focus)))
+            }
+            inputs = applied.limits
+        }
+        placements.publishCrashRescue(display: configuration.display)
+        publishSummary()
+        if didReceiveInputs {
+            if !placements.isEmpty {
+                output.preservingEmptyStartupSession = false
+            }
+            scheduleSessionSave()
+        }
+        return focusEvents
+    }
+}

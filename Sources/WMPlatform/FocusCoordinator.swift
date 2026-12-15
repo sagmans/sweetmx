@@ -1,15 +1,15 @@
 // OS focus following, explicit app focusing, pre-command visible-focus synchronization,
 // activation-probe dispatch, and close-departure focus recovery for `TilingRun`.
 //
-// Owns `focusTracker` and `postGraceFocusDeadline` privately and calls downward into
-// `TilingWorld`, `WindowReconciler`, and `ActivationRetryController` so every focus transition
-// executes without re-entering `TilingRun` or aliasing `inout` borrows.
+// Owns `focusTracker`, `activation`, and `postGraceFocusDeadline` privately and calls downward into
+// `TilingWorld` and `WindowReconciler` so every focus and activation-retry transition executes
+// without re-entering `TilingRun` or aliasing `inout` borrows.
 
 import Dispatch
 import WMCore
 
-/// Mediates live macOS Accessibility focus events against `FocusTracker`, orchestrates explicit
-/// activation retries, and recovers keyboard focus onto visible replacements after departures.
+/// Mediates live macOS Accessibility focus events against `FocusTracker`, owns explicit activation
+/// retry state (`ActivationRetryController`), and recovers focus onto visible replacements.
 struct FocusCoordinator {
     enum Timing {
         /// Small margin past `FocusTracker.gracePeriod` so post-grace healing always runs after
@@ -17,21 +17,36 @@ struct FocusCoordinator {
         static let postGraceMargin: DispatchTimeInterval = .milliseconds(5)
     }
 
-    /// Async timer scheduling and step observation hooks touching only immutable or disjoint
-    /// coordinator state (`queue`, `lastPublishedSummary`, `preservingEmptyStartupSession`, `sessionWriter`).
-    struct Hooks {
-        let step: TilingStepHooks
-        let onSchedulePostGrace: (DispatchTime) -> Void
-        let onScheduleActivationRetry: (DispatchTime, UInt64) -> Void
+    /// Result of probing an unexpired pending explicit activation.
+    enum PendingActivationOutcome {
+        case idle
+        case probed
+        case screenLocked
+    }
+
+    private enum ActivationInventoryOutcome {
+        case needsProbe
+        case handled
+        case screenLocked
     }
 
     private var focusTracker = FocusTracker()
+    private var activation = ActivationRetryController()
     /// Coalesced deadline for one post-grace passive focus check after an explicit visible click
     /// was suppressed during an in-flight SweetMX raise transition.
     private var postGraceFocusDeadline: DispatchTime?
 
-    mutating func clearPostGraceCheck() {
+    func isActivationPending(for processID: pid_t) -> Bool {
+        activation.isPending(for: processID)
+    }
+
+    mutating func clearPending() {
         postGraceFocusDeadline = nil
+        activation.clear()
+    }
+
+    mutating func clearActivation() {
+        activation.clear()
     }
 
     mutating func consumePostGraceCheck(at target: DispatchTime) -> Bool {
@@ -40,16 +55,20 @@ struct FocusCoordinator {
         return true
     }
 
-    mutating func noteEmptyWorkspace(outgoing: FocusTracker.WindowRef?) {
-        focusTracker.noteEmptyWorkspace(outgoing: outgoing)
+    /// Records ordered focus transitions returned by a raising model step or initial session replay.
+    mutating func record(_ events: [StepFocusEvent]) {
+        for event in events {
+            switch event {
+            case let .raised(target, outgoing):
+                focusTracker.noteRaised(target: target, outgoing: outgoing, awaitingArrival: true)
+            case let .emptyWorkspace(outgoing):
+                focusTracker.noteEmptyWorkspace(outgoing: outgoing)
+            }
+        }
     }
 
     mutating func noteUnmanagedFocus(currentFocus: WindowID?, activeProcessID: pid_t) {
         focusTracker.noteUnmanagedFocus(currentFocus: currentFocus, activeProcessID: activeProcessID)
-    }
-
-    mutating func noteRaised(target: FocusTracker.WindowRef, outgoing: FocusTracker.WindowRef?, awaitingArrival: Bool = true) {
-        focusTracker.noteRaised(target: target, outgoing: outgoing, awaitingArrival: awaitingArrival)
     }
 
     mutating func forget(_ window: WindowID) {
@@ -57,26 +76,21 @@ struct FocusCoordinator {
     }
 
     mutating func forget(processID: pid_t) {
+        activation.clear(for: processID)
         focusTracker.forget(processID: processID)
     }
 
     /// Raises `target` and records the transition in `focusTracker` only when raising succeeded.
     @discardableResult
-    mutating func raiseAndTrack(_ target: WindowID, outgoing: WindowID?, awaitingArrival: Bool = true, in world: inout TilingWorld) -> Bool {
-        guard world.placements.focus(target, processes: &world.processes), let targetRef = world.placements.windowRef(for: target) else { return false }
+    mutating func raiseAndTrack(_ target: WindowID, outgoing: WindowID?, awaitingArrival: Bool = true, in world: TilingWorld) -> Bool {
+        guard world.placements.focus(target, processes: world.processes), let targetRef = world.placements.windowRef(for: target) else { return false }
         focusTracker.noteRaised(target: targetRef, outgoing: world.placements.windowRef(for: outgoing), awaitingArrival: awaitingArrival)
         return true
     }
 
     /// Switches to the workspace holding a live managed window of `processIDs` and focuses it.
-    mutating func focusApplication(
-        processIDs: Set<pid_t>,
-        in world: inout TilingWorld,
-        activation: inout ActivationRetryController,
-        hooks: Hooks
-    ) -> Bool {
-        postGraceFocusDeadline = nil
-        activation.clear()
+    mutating func focusApplication(processIDs: Set<pid_t>, in world: inout TilingWorld) -> Bool {
+        clearPending()
         for processID in processIDs {
             focusTracker.clearCloseFallback(for: processID)
         }
@@ -84,200 +98,150 @@ struct FocusCoordinator {
         guard let target = world.state.preferredWindow(among: candidates) else { return false }
         let outgoing = world.state.currentWorkspace.focusedWindow
         if outgoing != target {
-            world.step([.event(.focused(target))], raise: false, hooks: hooks.step)
+            world.step([.event(.focused(target))])
         }
-        return raiseAndTrack(target, outgoing: outgoing, in: &world)
+        return raiseAndTrack(target, outgoing: outgoing, in: world)
     }
 
     /// Reconciles `targetProcesses`, handles visible active-workspace departures, and follows live
-    /// system focus unless the screen locked mid-pass (returns `true` if screen lock detected).
-    @discardableResult
-    mutating func reconcile(
-        _ targetProcesses: [pid_t],
-        trigger: FocusTracker.Trigger = .passive,
-        in world: inout TilingWorld,
-        activation: inout ActivationRetryController,
-        hooks: Hooks
-    ) -> Bool {
-        guard !world.configuration.isScreenLocked() else { return true }
-        let departed = WindowReconciler.reconcileWindows(targetProcesses, in: &world, onUntrackFocus: { focusTracker.forget($0) }, hooks: hooks.step)
-        guard !world.configuration.isScreenLocked() else { return true }
-        if handleVisibleDepartures(departed, in: &world, activation: &activation, hooks: hooks) {
-            return world.configuration.isScreenLocked()
+    /// system focus unless the screen locked mid-pass.
+    mutating func reconcile(_ targetProcesses: [pid_t], trigger: FocusTracker.Trigger = .passive, in world: inout TilingWorld) -> PassOutcome {
+        guard !world.configuration.isScreenLocked() else { return .screenLocked }
+        let departed = WindowReconciler.reconcileWindows(targetProcesses, in: &world) { focusTracker.forget($0) }
+        guard !world.configuration.isScreenLocked() else { return .screenLocked }
+        if handleVisibleDepartures(departed, in: &world) {
+            return world.configuration.isScreenLocked() ? .screenLocked : .completed
         }
-        return followSystemFocus(trigger: trigger, in: &world, activation: &activation, hooks: hooks)
+        return followSystemFocus(trigger: trigger, in: &world)
     }
 
     /// Synchronizes model focus with the live macOS focused window when currently visible on
-    /// `state.currentCoord` before a window-targeting command runs. Returns `true` if screen locked.
-    @discardableResult
-    mutating func syncVisibleFocusBeforeCommand(
-        in world: inout TilingWorld,
-        activation: inout ActivationRetryController,
-        hooks: Hooks
-    ) -> Bool {
-        guard let processID = AccessibleApplication.focusedProcess(), let application = world.processes.application(for: processID) else { return false }
+    /// `state.currentCoord` before a window-targeting command runs.
+    mutating func syncVisibleFocusBeforeCommand(in world: inout TilingWorld) -> PassOutcome {
+        guard let processID = AccessibleApplication.focusedProcess(), let application = world.processes.application(for: processID) else { return .completed }
         if world.processes.consumePendingReconcile(for: processID) != nil {
-            guard !world.configuration.isScreenLocked() else { return true }
-            let departed = WindowReconciler.reconcileWindows([processID], in: &world, onUntrackFocus: { focusTracker.forget($0) }, hooks: hooks.step)
-            guard !world.configuration.isScreenLocked() else { return true }
-            if handleVisibleDepartures(departed, in: &world, activation: &activation, hooks: hooks) {
-                return world.configuration.isScreenLocked()
+            guard !world.configuration.isScreenLocked() else { return .screenLocked }
+            let departed = WindowReconciler.reconcileWindows([processID], in: &world) { focusTracker.forget($0) }
+            guard !world.configuration.isScreenLocked() else { return .screenLocked }
+            if handleVisibleDepartures(departed, in: &world) {
+                return world.configuration.isScreenLocked() ? .screenLocked : .completed
             }
         }
-        guard let focused = resolveCommandFocusedWindow(for: processID, application: application, processes: &world.processes),
+        guard let focused = resolveCommandFocusedWindow(for: processID, application: application, processes: world.processes),
               let known = world.placements.entry(for: focused),
               world.placements.isVisibleOnCurrentWorkspace(focused, in: world.state)
-        else { return false }
+        else { return .completed }
         let ref = FocusTracker.WindowRef(window: focused, processID: known.processID)
         if focusTracker.syncVisibleFocus(ref, currentFocus: world.state.currentWorkspace.focusedWindow) {
-            world.step([.event(.focused(focused))], raise: false, hooks: hooks.step)
+            world.step([.event(.focused(focused))])
         }
-        return false
+        return .completed
     }
 
     /// Handles an explicit app activation: clears superseded retries, reconciles inventory, and
-    /// probes focus with bounded deferral. Returns `true` if screen lock detected.
-    @discardableResult
-    mutating func handleApplicationActivated(
-        _ processID: pid_t,
-        in world: inout TilingWorld,
-        activation: inout ActivationRetryController,
-        hooks: Hooks
-    ) -> Bool {
+    /// probes focus with bounded deferral.
+    mutating func handleApplicationActivated(_ processID: pid_t, in world: inout TilingWorld) -> PassOutcome {
         activation.clearOtherIfUnsuppressed(processID, isSuppressed: focusTracker.isProcessSuppressed(processID))
         _ = world.processes.consumePendingReconcile(for: processID)
-        let inventory = reconcileActivationInventory(for: processID, in: &world, activation: &activation, hooks: hooks)
-        if inventory.locked {
-            return true
+        switch reconcileActivationInventory(for: processID, in: &world) {
+        case .screenLocked: return .screenLocked
+        case .handled: return .completed
+        case .needsProbe: return probeActivationFocus(for: processID, mode: .initial, in: &world)
         }
-        if inventory.handled {
-            return false
-        }
-        return probeActivationFocus(for: processID, mode: .initial, in: &world, activation: &activation, hooks: hooks)
+    }
+
+    /// Dispatches a scheduled activation-retry timer if its generation is still current.
+    mutating func handleActivationRetry(generation: UInt64, in world: inout TilingWorld) -> PassOutcome {
+        guard let processID = activation.beginRetry(generation: generation) else { return .completed }
+        return probePendingActivation(for: processID, now: .now(), in: &world) == .screenLocked ? .screenLocked : .completed
     }
 
     /// Runs one pending-activation probe for `processID` when an unexpired pending activation is
     /// active and enforces its liveness invariant.
-    @discardableResult
-    mutating func probePendingActivation(
-        for processID: pid_t,
-        now: DispatchTime,
-        in world: inout TilingWorld,
-        activation: inout ActivationRetryController,
-        hooks: Hooks
-    ) -> (probed: Bool, screenLocked: Bool) {
+    mutating func probePendingActivation(for processID: pid_t, now: DispatchTime, in world: inout TilingWorld) -> PendingActivationOutcome {
         let check = activation.beginProbe(for: processID, now: now)
-        guard check.shouldProbe else { return (false, false) }
+        guard check.shouldProbe else { return .idle }
         _ = world.processes.consumePendingReconcile(for: processID)
-        let inventory = reconcileActivationInventory(for: processID, in: &world, activation: &activation, hooks: hooks)
-        if inventory.locked {
-            return (true, true)
+        switch reconcileActivationInventory(for: processID, in: &world) {
+        case .screenLocked: return .screenLocked
+        case .handled: return .probed
+        case .needsProbe:
+            let outcome = probeActivationFocus(for: processID, mode: .retry(allowFallback: check.allowFallback), in: &world)
+            activation.finishProbe(for: processID, isAnswering: world.processes.isAnswering(processID))
+            return outcome == .screenLocked ? .screenLocked : .probed
         }
-        if inventory.handled {
-            return (true, false)
-        }
-        let locked = probeActivationFocus(for: processID, mode: .retry(allowFallback: check.allowFallback), in: &world, activation: &activation, hooks: hooks)
-        activation.finishProbe(for: processID, isAnswering: world.processes.isAnswering(processID))
-        return (true, locked)
     }
 
     /// Evaluates live system focus so `WMState` follows external activations while avoiding
-    /// bounce-backs caused by SweetMX's own workspace switches. Returns `true` if screen locked.
-    @discardableResult
-    mutating func followSystemFocus(
-        trigger: FocusTracker.Trigger,
-        in world: inout TilingWorld,
-        activation: inout ActivationRetryController,
-        hooks: Hooks
-    ) -> Bool {
-        guard !world.configuration.isScreenLocked() else { return true }
+    /// bounce-backs caused by SweetMX's own workspace switches.
+    mutating func followSystemFocus(trigger: FocusTracker.Trigger, in world: inout TilingWorld) -> PassOutcome {
+        guard !world.configuration.isScreenLocked() else { return .screenLocked }
         let currentFocus = world.state.currentWorkspace.focusedWindow
         let frontmostPID = AccessibleApplication.focusedProcess()
         if let expectedPID = trigger.processID, frontmostPID != expectedPID {
-            return false
+            return .completed
         }
-        guard let processID = frontmostPID else { return false }
+        guard let processID = frontmostPID else { return .completed }
         guard let application = world.processes.application(for: processID) else {
             focusTracker.noteUnmanagedFocus(currentFocus: currentFocus, activeProcessID: processID)
-            return false
+            return .completed
         }
         let isExplicit = trigger.processID != nil
         if !isExplicit, activation.isPending(for: processID) {
-            guard !activation.hasActive(for: processID, now: .now()) else { return false }
+            guard !activation.hasActive(for: processID, now: .now()) else { return .completed }
             activation.clear()
         }
         guard let focusedResult = world.processes.attempt(processID, { () throws(AccessibilityFailure) -> WindowID? in try application.focusedWindow() }) else {
             _ = activation.preserveOrClear(for: processID, isExplicit: isExplicit, stalledOnly: true, isAnswering: world.processes.isAnswering(processID))
-            return false
+            return .completed
         }
         guard let focused = focusedResult else {
             if !activation.preserveOrClear(for: processID, isExplicit: isExplicit, stalledOnly: false, isAnswering: world.processes.isAnswering(processID)) {
                 focusTracker.noteUnmanagedFocus(currentFocus: currentFocus, activeProcessID: processID)
             }
-            return false
+            return .completed
         }
-        return applyResolvedFocus(FocusTracker.WindowRef(window: focused, processID: processID), trigger: trigger, in: &world, activation: &activation, hooks: hooks)
+        return applyResolvedFocus(FocusTracker.WindowRef(window: focused, processID: processID), trigger: trigger, in: &world)
     }
 
-    private mutating func reconcileActivationInventory(
-        for processID: pid_t,
-        in world: inout TilingWorld,
-        activation: inout ActivationRetryController,
-        hooks: Hooks
-    ) -> (handled: Bool, locked: Bool) {
-        guard !world.configuration.isScreenLocked() else { return (false, true) }
-        let departed = WindowReconciler.reconcileWindows([processID], in: &world, onUntrackFocus: { focusTracker.forget($0) }, hooks: hooks.step)
-        guard let departedWindows = departed[processID] else { return (false, false) }
+    private mutating func reconcileActivationInventory(for processID: pid_t, in world: inout TilingWorld) -> ActivationInventoryOutcome {
+        guard !world.configuration.isScreenLocked() else { return .screenLocked }
+        let departed = WindowReconciler.reconcileWindows([processID], in: &world) { focusTracker.forget($0) }
+        guard let departedWindows = departed[processID] else { return .needsProbe }
         focusTracker.noteVisibleWindowDeparted(processID: processID)
         if AccessibleApplication.focusedProcess() == processID,
-           recoverFocusAfterVisibleDeparture(for: processID, departedWindows: departedWindows, in: &world, activation: &activation, hooks: hooks)
+           recoverFocusAfterVisibleDeparture(for: processID, departedWindows: departedWindows, in: &world)
         {
-            return (true, world.configuration.isScreenLocked())
+            return world.configuration.isScreenLocked() ? .screenLocked : .handled
         }
         activation.clear(for: processID)
-        let locked = followSystemFocus(trigger: .explicit(processID), in: &world, activation: &activation, hooks: hooks)
-        return (true, locked)
+        return followSystemFocus(trigger: .explicit(processID), in: &world) == .screenLocked ? .screenLocked : .handled
     }
 
-    private mutating func probeActivationFocus(
-        for processID: pid_t,
-        mode: ActivationRetryController.ProbeMode,
-        in world: inout TilingWorld,
-        activation: inout ActivationRetryController,
-        hooks: Hooks
-    ) -> Bool {
-        guard !world.configuration.isScreenLocked() else { return true }
+    private mutating func probeActivationFocus(for processID: pid_t, mode: ActivationRetryController.ProbeMode, in world: inout TilingWorld) -> PassOutcome {
+        guard !world.configuration.isScreenLocked() else { return .screenLocked }
         let currentFocus = world.state.currentWorkspace.focusedWindow
-        let outcome = activation.probeFocus(for: processID, mode: mode, in: &world) {
-            focusTracker.isProcessSuppressed($0, now: $1)
-        }
+        let outcome = activation.probeFocus(for: processID, mode: mode, in: world) { focusTracker.isProcessSuppressed($0, now: $1) }
         switch outcome {
         case let .deferred(deadline, generation):
-            hooks.onScheduleActivationRetry(deadline, generation)
-            return false
+            world.scheduler.at(deadline, .activationRetry(generation))
+            return .completed
         case let .resolved(focused):
-            return applyResolvedFocus(FocusTracker.WindowRef(window: focused, processID: processID), trigger: .explicit(processID), in: &world, activation: &activation, hooks: hooks)
+            return applyResolvedFocus(FocusTracker.WindowRef(window: focused, processID: processID), trigger: .explicit(processID), in: &world)
         case .unmanagedFocus:
             focusTracker.noteUnmanagedFocus(currentFocus: currentFocus, activeProcessID: processID)
-            return false
+            return .completed
         case .none:
-            return false
+            return .completed
         }
     }
 
-    private mutating func applyResolvedFocus(
-        _ reported: FocusTracker.WindowRef,
-        trigger: FocusTracker.Trigger,
-        in world: inout TilingWorld,
-        activation: inout ActivationRetryController,
-        hooks: Hooks
-    ) -> Bool {
+    private mutating func applyResolvedFocus(_ reported: FocusTracker.WindowRef, trigger: FocusTracker.Trigger, in world: inout TilingWorld) -> PassOutcome {
         let currentFocus = world.state.currentWorkspace.focusedWindow
         activation.clear(for: reported.processID)
         guard let known = world.placements.entry(for: reported.window), known.placement.isManagedInTree else {
             focusTracker.noteUnmanagedFocus(currentFocus: currentFocus, activeProcessID: reported.processID)
-            return false
+            return .completed
         }
         let now = DispatchTime.now()
         let wasHidden = known.placement == .hidden
@@ -289,37 +253,32 @@ struct FocusCoordinator {
                 let target = deadline + Timing.postGraceMargin
                 if postGraceFocusDeadline.map({ $0 < target }) ?? true {
                     postGraceFocusDeadline = target
-                    hooks.onSchedulePostGrace(target)
+                    world.scheduler.at(target, .postGraceFocus(target))
                 }
             }
-            return false
+            return .completed
         case .recoverCloseFallback:
-            _ = recoverFocusAfterVisibleDeparture(for: ref.processID, departedWindows: [], in: &world, activation: &activation, hooks: hooks)
-            return world.configuration.isScreenLocked()
+            _ = recoverFocusAfterVisibleDeparture(for: ref.processID, departedWindows: [], in: &world)
+            return world.configuration.isScreenLocked() ? .screenLocked : .completed
         case .follow:
             postGraceFocusDeadline = nil
-            world.step([.event(.focused(reported.window))], raise: false, hooks: hooks.step)
+            world.step([.event(.focused(reported.window))])
             if wasHidden {
                 activation.clear()
-                raiseAndTrack(reported.window, outgoing: currentFocus ?? previousObserved?.window, awaitingArrival: false, in: &world)
+                raiseAndTrack(reported.window, outgoing: currentFocus ?? previousObserved?.window, awaitingArrival: false, in: world)
             }
-            return false
+            return .completed
         case let .restore(target):
             postGraceFocusDeadline = nil
             guard let targetRef = world.placements.windowRef(for: target),
-                  world.placements.attempt(on: target, via: &world.processes, { window throws(AccessibilityFailure) in try window.raise() }) != nil
-            else { return false }
+                  world.placements.attempt(on: target, via: world.processes, { window throws(AccessibilityFailure) in try window.raise() }) != nil
+            else { return .completed }
             focusTracker.noteBounceRestored(targetRef)
-            return false
+            return .completed
         }
     }
 
-    private mutating func handleVisibleDepartures(
-        _ departedVisible: [pid_t: Set<WindowID>],
-        in world: inout TilingWorld,
-        activation: inout ActivationRetryController,
-        hooks: Hooks
-    ) -> Bool {
+    private mutating func handleVisibleDepartures(_ departedVisible: [pid_t: Set<WindowID>], in world: inout TilingWorld) -> Bool {
         guard !departedVisible.isEmpty, !world.configuration.isScreenLocked() else { return false }
         guard let frontmostPID = AccessibleApplication.focusedProcess() else {
             for processID in departedVisible.keys {
@@ -329,16 +288,10 @@ struct FocusCoordinator {
         }
         guard let departedWindows = departedVisible[frontmostPID] else { return false }
         focusTracker.noteVisibleWindowDeparted(processID: frontmostPID)
-        return recoverFocusAfterVisibleDeparture(for: frontmostPID, departedWindows: departedWindows, in: &world, activation: &activation, hooks: hooks)
+        return recoverFocusAfterVisibleDeparture(for: frontmostPID, departedWindows: departedWindows, in: &world)
     }
 
-    private mutating func recoverFocusAfterVisibleDeparture(
-        for frontmostPID: pid_t,
-        departedWindows: Set<WindowID>,
-        in world: inout TilingWorld,
-        activation: inout ActivationRetryController,
-        hooks: Hooks
-    ) -> Bool {
+    private mutating func recoverFocusAfterVisibleDeparture(for frontmostPID: pid_t, departedWindows: Set<WindowID>, in world: inout TilingWorld) -> Bool {
         let now = DispatchTime.now()
         guard !world.configuration.isScreenLocked(),
               !WindowServer.isDragging,
@@ -363,19 +316,19 @@ struct FocusCoordinator {
             }
         }
         guard focusTracker.consumeCloseRecovery(for: frontmostPID),
-              world.placements.focus(replacement, processes: &world.processes),
+              world.placements.focus(replacement, processes: world.processes),
               let targetRef = world.placements.windowRef(for: replacement)
         else { return false }
         focusTracker.noteCloseRecoveryRaised(target: targetRef, outgoing: world.placements.windowRef(for: hiddenFallback), departedProcessID: frontmostPID)
         if replacement != world.state.currentWorkspace.focusedWindow {
-            world.step([.event(.focused(replacement))], raise: false, hooks: hooks.step)
+            world.step([.event(.focused(replacement))])
         }
         postGraceFocusDeadline = nil
         activation.clear(for: frontmostPID)
         return true
     }
 
-    private func resolveCommandFocusedWindow(for processID: pid_t, application: AccessibleApplication, processes: inout ProcessWatcher) -> WindowID? {
+    private func resolveCommandFocusedWindow(for processID: pid_t, application: AccessibleApplication, processes: ProcessWatcher) -> WindowID? {
         if let answered = processes.attempt(processID, { () throws(AccessibilityFailure) -> WindowID? in try application.focusedWindow() }) {
             return answered
         }

@@ -11,10 +11,6 @@ import WMCore
 /// drags, display topology changes, and wake/unlock transitions.
 struct PlacementAuditor {
     enum Timing {
-        /// A drag sends a notification for each step. The run waits for a pause this long before
-        /// putting the window back, and again while the mouse button is down. An app that applies
-        /// a new size late gets the same time before its answer counts as a refusal.
-        static let settleDelay: DispatchTimeInterval = .milliseconds(150)
         /// Follow-up audit after display topology changes or wake/unlock so late WindowServer and
         /// AppKit screen-clamping passes never leave tiled windows overlapping or hidden workspaces
         /// visible on screen.
@@ -60,16 +56,8 @@ struct PlacementAuditor {
     /// Reconciles tiled windows of `processID` that moved away from their settled frames:
     /// reassigns genuine cross-monitor drags, routes full-screen/floating transitions through
     /// reconcile, and snaps same-display drags or escaped hidden windows back into place.
-    /// Returns `true` when the screen locked mid-pass so the coordinator transitions to sleep.
-    @discardableResult
-    func settle(
-        processID: pid_t,
-        in world: inout TilingWorld,
-        focus: inout FocusCoordinator,
-        activation: inout ActivationRetryController,
-        hooks: FocusCoordinator.Hooks
-    ) -> Bool {
-        guard !world.configuration.isScreenLocked() else { return true }
+    func settle(processID: pid_t, in world: inout TilingWorld, focus: inout FocusCoordinator) -> PassOutcome {
+        guard !world.configuration.isScreenLocked() else { return .screenLocked }
         var moved: [(id: WindowID, previousSettled: Rect?, actual: Rect)] = []
         var escapedHidden: [WindowID] = []
         var needsReconcile = false
@@ -78,22 +66,22 @@ struct PlacementAuditor {
             guard let placement = world.placements.placement(of: id) else { continue }
             switch placement {
             case .fullScreen:
-                if world.placements.attempt(on: id, via: &world.processes, { window throws(AccessibilityFailure) in try window.classify() }) == .tileable {
+                if world.placements.attempt(on: id, via: world.processes, { window throws(AccessibilityFailure) in try window.classify() }) == .tileable {
                     needsReconcile = true
                 }
             case let .tiled(settled):
-                guard let actual = world.placements.attempt(on: id, via: &world.processes, { window throws(AccessibilityFailure) in try window.frame() }) else {
+                guard let actual = world.placements.attempt(on: id, via: world.processes, { window throws(AccessibilityFailure) in try window.frame() }) else {
                     continue
                 }
                 world.placements.setKnownSize(actual.size, for: id)
                 guard actual != settled else { continue }
-                if world.placements.attempt(on: id, via: &world.processes, { window throws(AccessibilityFailure) in try window.classify() }) != .tileable {
+                if world.placements.attempt(on: id, via: world.processes, { window throws(AccessibilityFailure) in try window.classify() }) != .tileable {
                     needsReconcile = true
                 } else {
                     moved.append((id: id, previousSettled: settled, actual: actual))
                 }
             case .hidden:
-                switch auditHiddenWindow(id, in: &world, activation: activation, focusCache: &focusCache) {
+                switch auditHiddenWindow(id, in: &world, focus: focus, focusCache: &focusCache) {
                 case .ok: break
                 case .needsReconcile: needsReconcile = true
                 case .escaped: escapedHidden.append(id)
@@ -102,10 +90,8 @@ struct PlacementAuditor {
                 continue
             }
         }
-        if needsReconcile,
-           focus.reconcile([processID], in: &world, activation: &activation, hooks: hooks)
-        {
-            return true
+        if needsReconcile, focus.reconcile([processID], in: &world) == .screenLocked {
+            return .screenLocked
         }
         if world.configuration.display.monitors.count > 1 {
             let crossDisplayInputs = moved.compactMap { entry -> Input? in
@@ -113,29 +99,23 @@ struct PlacementAuditor {
                 return Self.crossDisplayMove(for: entry.id, from: entry.previousSettled, to: entry.actual, in: world)
             }
             if !crossDisplayInputs.isEmpty {
-                world.step(crossDisplayInputs, raise: false, hooks: hooks.step)
+                world.step(crossDisplayInputs)
             }
         }
-        guard !world.configuration.isScreenLocked() else { return true }
+        guard !world.configuration.isScreenLocked() else { return .screenLocked }
         let snapBack = moved.compactMap { entry -> WindowID? in
             guard world.placements.placement(of: entry.id) == .tiled(settled: entry.previousSettled) else { return nil }
             return entry.id
         }
         let stillHidden = escapedHidden.filter { world.placements.isHidden($0) }
-        world.replace(snapBack + stillHidden, hooks: hooks.step)
-        return false
+        world.replace(snapBack + stillHidden)
+        return .completed
     }
 
     /// Audits every in-tree managed window after a display change or wake/unlock, healing late
     /// WindowServer or AppKit clamping passes that pulled hidden windows onto screen or shifted
     /// tiled windows into overlap.
-    func verifyManagedPlacement(
-        generation: UInt64,
-        in world: inout TilingWorld,
-        focus: inout FocusCoordinator,
-        activation: inout ActivationRetryController,
-        hooks: FocusCoordinator.Hooks
-    ) -> VerificationOutcome {
+    func verifyManagedPlacement(generation: UInt64, in world: inout TilingWorld, focus: inout FocusCoordinator) -> VerificationOutcome {
         guard generation == displaySettleGeneration else { return .ignored }
         guard !world.configuration.isScreenLocked() else { return .screenLocked }
         if WindowServer.isDragging {
@@ -151,52 +131,45 @@ struct PlacementAuditor {
         for id in world.placements.managedWindowIDs {
             if let target = frames[id] {
                 guard let known = world.placements.entry(for: id),
-                      let actual = world.placements.attempt(on: id, via: &world.processes, { window throws(AccessibilityFailure) in try window.frame() }),
+                      let actual = world.placements.attempt(on: id, via: world.processes, { window throws(AccessibilityFailure) in try window.frame() }),
                       !Self.matchesTargetFrame(actual, target: target, minimumSize: world.state.minimumSize(of: id))
                 else {
                     continue
                 }
-                if world.placements.attempt(on: id, via: &world.processes, { window throws(AccessibilityFailure) in try window.classify() }) == .tileable {
+                if world.placements.attempt(on: id, via: world.processes, { window throws(AccessibilityFailure) in try window.classify() }) == .tileable {
                     needsRepair.append(id)
                 } else {
                     reconcilePIDs.insert(known.processID)
                 }
             } else if hidden.contains(id), let known = world.placements.entry(for: id) {
-                switch auditHiddenWindow(id, in: &world, activation: activation, focusCache: &focusCache) {
+                switch auditHiddenWindow(id, in: &world, focus: focus, focusCache: &focusCache) {
                 case .ok: break
                 case .needsReconcile: reconcilePIDs.insert(known.processID)
                 case .escaped: needsRepair.append(id)
                 }
             }
         }
-        if !reconcilePIDs.isEmpty,
-           focus.reconcile(reconcilePIDs.sorted(), in: &world, activation: &activation, hooks: hooks)
-        {
+        if !reconcilePIDs.isEmpty, focus.reconcile(reconcilePIDs.sorted(), in: &world) == .screenLocked {
             return .screenLocked
         }
         guard !world.configuration.isScreenLocked() else { return .screenLocked }
         let stillManaged = needsRepair.filter { world.placements.isManagedInTree($0) }
-        world.replace(stillManaged, hooks: hooks.step)
+        world.replace(stillManaged)
         return .completed
     }
 
     /// Checks whether a `.hidden` window escaped its hiding corner without fighting active user
     /// focus, native full-screen/minimize transitions, or apps that persistently clamp onto screen.
-    private func auditHiddenWindow(
-        _ id: WindowID,
-        in world: inout TilingWorld,
-        activation: ActivationRetryController,
-        focusCache: inout HiddenAuditFocusCache
-    ) -> HiddenAuditOutcome {
+    private func auditHiddenWindow(_ id: WindowID, in world: inout TilingWorld, focus: FocusCoordinator, focusCache: inout HiddenAuditFocusCache) -> HiddenAuditOutcome {
         guard let known = world.placements.entry(for: id),
-              !activation.isPending(for: known.processID),
-              let actual = world.placements.attempt(on: id, via: &world.processes, { window throws(AccessibilityFailure) in try window.frame() })
+              !focus.isActivationPending(for: known.processID),
+              let actual = world.placements.attempt(on: id, via: world.processes, { window throws(AccessibilityFailure) in try window.frame() })
         else { return .ok }
         if world.configuration.display.isHidden(actual, tolerance: AccessibleWindow.frameTolerance) {
             world.placements.resetRehideAttempts(for: id)
             return .ok
         }
-        guard world.placements.attempt(on: id, via: &world.processes, { window throws(AccessibilityFailure) in try window.classify() }) == .tileable else {
+        guard world.placements.attempt(on: id, via: world.processes, { window throws(AccessibilityFailure) in try window.classify() }) == .tileable else {
             return .needsReconcile
         }
         let focusedProcess = focusCache.focusedProcess ?? {

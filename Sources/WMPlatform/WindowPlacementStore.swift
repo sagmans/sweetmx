@@ -1,112 +1,11 @@
-// Single owner of `tracked` windows, placement state, model-step effect application, and snapshot
+// Single owner of `tracked` windows, placement state, Accessibility frame moves, and snapshot
 // reporting for `TilingRun`.
 //
 // Keeps `tracked: [WindowID: Tracked]` private so no other subsystem can mutate window placement
-// records, minimum-size refusal state, or crash-rescue entries out of sync, and groups core
-// tiling values in `TilingWorld` so higher layers pass one `inout` context.
+// records, minimum-size refusal state, or crash-rescue entries out of sync.
 
 import AppKit
 import WMCore
-
-/// Disjoint coordinator hooks invoked during and after a model step (async timer retry, focus
-/// tracking on raises/empty workspaces, and workspace summary / session persistence).
-struct TilingStepHooks {
-    let onScheduleRetry: (WindowID) -> Void
-    var onRaised: (FocusTracker.WindowRef, FocusTracker.WindowRef?) -> Void = { _, _ in }
-    var onEmptyWorkspace: (FocusTracker.WindowRef?) -> Void = { _ in }
-    let afterStep: (WMState, WindowPlacementStore, ProcessWatcher, Bool) -> Void
-}
-
-/// Groups core tiling configuration, pure model state, tracked window store, and watched process
-/// table so higher-layer collaborators pass one `inout` value instead of four separate parameters.
-struct TilingWorld {
-    private enum Timing {
-        /// A window that took a larger size changes the layout, which can make another window
-        /// refuse its new size. Three rounds settle every case seen; a window that still differs
-        /// keeps the size it has.
-        static let layoutRounds = 3
-    }
-
-    var configuration: WindowEngineConfiguration
-    var state: WMState
-    var placements = WindowPlacementStore()
-    var processes: ProcessWatcher
-
-    /// Sends `inputs` through `reduce` and applies the resulting presentation diff up to
-    /// `Timing.layoutRounds`, keeping minimum-size feedback self-contained.
-    mutating func step(_ inputs: [Input], raise: Bool, hooks: TilingStepHooks) {
-        let didReceiveInputs = !inputs.isEmpty
-        var inputs = inputs
-        var round = 0
-        while !inputs.isEmpty, round < Timing.layoutRounds {
-            round += 1
-            let current = state
-            var next = current
-            var reportedFocus: WindowID?
-            var destroyed: Set<WindowID> = []
-            for input in inputs {
-                next = reduce(next, input).state
-                switch input {
-                case let .event(.focused(window)): reportedFocus = window
-                case let .event(.destroyed(window)): destroyed.insert(window)
-                default: break
-                }
-            }
-            state = next
-            let previousPresentation = Presentation(of: current)
-            let nextPresentation = Presentation(of: next)
-            let effects = previousPresentation.effects(to: nextPresentation, reportedFocus: reportedFocus, invalidated: destroyed)
-            inputs = apply(effects, raise: raise, outgoingFocus: previousPresentation.focus, onScheduleRetry: hooks.onScheduleRetry, onRaised: hooks.onRaised)
-            if raise, nextPresentation.focus == nil {
-                hooks.onEmptyWorkspace(placements.windowRef(for: previousPresentation.focus))
-            }
-        }
-        placements.publishCrashRescue(display: configuration.display)
-        hooks.afterStep(state, placements, processes, didReceiveInputs)
-    }
-
-    /// Re-applies the model's current visible frame or hiding corner to `ids`.
-    mutating func replace(_ ids: [WindowID], hooks: TilingStepHooks) {
-        guard !ids.isEmpty else { return }
-        let presentation = Presentation(of: state)
-        let frames = presentation.frameByWindow
-        let hidden = Set(presentation.hidden)
-        let effects = ids.compactMap { id -> Effect? in
-            if let frame = frames[id] {
-                return .setFrame(id, frame)
-            }
-            return hidden.contains(id) ? .hide(id) : nil
-        }
-        let limits = apply(effects, raise: false, outgoingFocus: nil, onScheduleRetry: hooks.onScheduleRetry)
-        step(limits, raise: false, hooks: hooks)
-    }
-
-    /// Applies one batch of model effects and returns any newly discovered minimum-size limits.
-    mutating func apply(
-        _ effects: [Effect],
-        raise: Bool,
-        outgoingFocus: WindowID?,
-        onScheduleRetry: (WindowID) -> Void,
-        onRaised: (FocusTracker.WindowRef, FocusTracker.WindowRef?) -> Void = { _, _ in }
-    ) -> [Input] {
-        var limits: [Input] = []
-        for effect in effects {
-            switch effect {
-            case let .hide(window):
-                placements.hide(window, state: state, display: configuration.display, processes: &processes)
-            case let .setFrame(window, frame):
-                if let limit = placements.place(window, at: frame, state: state, processes: &processes, onScheduleRetry: onScheduleRetry) {
-                    limits.append(.event(.minimumSize(window, limit)))
-                }
-            case let .raiseAndFocus(window):
-                if raise, placements.focus(window, processes: &processes), let targetRef = placements.windowRef(for: window) {
-                    onRaised(targetRef, placements.windowRef(for: outgoingFocus))
-                }
-            }
-        }
-        return limits
-    }
-}
 
 /// Owns the per-window placement ledger and translates individual window operations into real
 /// Accessibility frame moves, corner hides, raises, and crash-rescue updates.
@@ -255,7 +154,7 @@ struct WindowPlacementStore {
     }
 
     /// Executes an Accessibility operation against a tracked window through `processes`.
-    func attempt<Value>(on id: WindowID, via processes: inout ProcessWatcher, _ body: (AccessibleWindow) throws(AccessibilityFailure) -> Value) -> Value? {
+    func attempt<Value>(on id: WindowID, via processes: ProcessWatcher, _ body: (AccessibleWindow) throws(AccessibilityFailure) -> Value) -> Value? {
         guard let known = tracked[id] else { return nil }
         return processes.attempt(known.processID) { () throws(AccessibilityFailure) in try body(known.window) }
     }
@@ -298,40 +197,38 @@ struct WindowPlacementStore {
         }
     }
 
-    /// Moves `id` to `frame` via Accessibility and reports any newly proven minimum size.
-    mutating func place(_ id: WindowID, at frame: Rect, state: WMState, processes: inout ProcessWatcher, onScheduleRetry: (WindowID) -> Void) -> Size? {
+    /// Moves `id` to `frame` via Accessibility, reporting any newly proven minimum size and
+    /// whether origin clamping or a first size refusal needs a delayed placement retry.
+    mutating func place(_ id: WindowID, at frame: Rect, state: WMState, processes: ProcessWatcher) -> (limit: Size?, needsRetry: Bool) {
         let knownSize = tracked[id]?.knownSize
-        guard let actual = attempt(on: id, via: &processes, { window throws(AccessibilityFailure) in try window.setFrame(frame, knownSize: knownSize) }) else {
+        guard let actual = attempt(on: id, via: processes, { window throws(AccessibilityFailure) in try window.setFrame(frame, knownSize: knownSize) }) else {
             tracked[id]?.knownSize = nil
-            return nil
+            return (nil, false)
         }
         tracked[id]?.knownSize = actual.size
         // Always record `actual` as the settled frame so permanently clamped windows do not
         // re-trigger infinite 150 ms `settle()` loops or break `crossDisplayMove` translation checks.
         tracked[id]?.placement = .tiled(settled: actual)
-        var scheduleRetry = false
+        var retryOrigin = false
         if AccessibleWindow.matchesOrigin(actual, frame.origin) {
             tracked[id]?.retriedOrigin = false
         } else if tracked[id]?.retriedOrigin != true {
             tracked[id]?.retriedOrigin = true
-            scheduleRetry = true
+            retryOrigin = true
         }
         let sizeResult = limit(of: id, given: frame, took: actual, state: state)
-        if scheduleRetry || sizeResult.needsRetry {
-            onScheduleRetry(id)
-        }
-        return sizeResult.limit
+        return (sizeResult.limit, retryOrigin || sizeResult.needsRetry)
     }
 
     /// Parks `id` at the unobstructed hiding corner for its display, updating placement before the
     /// move so an unresponsive app that completes the move later still restores on stop.
-    mutating func hide(_ id: WindowID, state: WMState, display: Display, processes: inout ProcessWatcher) {
+    mutating func hide(_ id: WindowID, state: WMState, display: Display, processes: ProcessWatcher) {
         let corner = display.hidingCorner(for: state.displayID(of: id))
         let width: Double
         if corner.edge == .left {
             // Left-edge hiding depends on the window's exact width: overestimating by even 2 pt
             // puts the whole window off-screen and makes macOS snap it back into view.
-            if let liveSize = attempt(on: id, via: &processes, { window throws(AccessibilityFailure) in try window.size() }) {
+            if let liveSize = attempt(on: id, via: processes, { window throws(AccessibilityFailure) in try window.size() }) {
                 tracked[id]?.knownSize = liveSize
                 width = liveSize.width
             } else {
@@ -347,13 +244,13 @@ struct WindowPlacementStore {
         if !wasHidden {
             tracked[id]?.rehideAttempts = 0
         }
-        _ = attempt(on: id, via: &processes) { window throws(AccessibilityFailure) in try window.move(to: point) }
+        _ = attempt(on: id, via: processes) { window throws(AccessibilityFailure) in try window.move(to: point) }
     }
 
     /// Raises `id` via Accessibility and activates its owning application.
-    func focus(_ id: WindowID, processes: inout ProcessWatcher) -> Bool {
+    func focus(_ id: WindowID, processes: ProcessWatcher) -> Bool {
         guard let processID = tracked[id]?.processID,
-              attempt(on: id, via: &processes, { window throws(AccessibilityFailure) in try window.raise() }) != nil
+              attempt(on: id, via: processes, { window throws(AccessibilityFailure) in try window.raise() }) != nil
         else { return false }
         if NSRunningApplication(processIdentifier: processID)?.activate() != true,
            let application = processes.application(for: processID)
@@ -376,11 +273,11 @@ struct WindowPlacementStore {
 
     /// Moves a window out of the tiling model while keeping its original frame for restore at stop;
     /// reveals a corner-hidden window back onto screen before releasing it.
-    mutating func float(_ id: WindowID, display: Display, processes: inout ProcessWatcher, onUntrackFocus: (WindowID) -> Void) -> [Input] {
+    mutating func float(_ id: WindowID, display: Display, processes: ProcessWatcher, onUntrackFocus: (WindowID) -> Void) -> [Input] {
         guard let known = tracked[id], known.placement != .floating else { return [] }
         if known.placement == .hidden {
             let safeOrigin = display.clampToVisible(known.original).origin
-            guard attempt(on: id, via: &processes, { window throws(AccessibilityFailure) in try window.move(to: safeOrigin) }) != nil else { return [] }
+            guard attempt(on: id, via: processes, { window throws(AccessibilityFailure) in try window.move(to: safeOrigin) }) != nil else { return [] }
         }
         tracked[id]?.knownSize = nil
         tracked[id]?.placement = .floating
@@ -399,7 +296,7 @@ struct WindowPlacementStore {
     }
 
     /// Reads every managed window's live frame for control-socket queries and timing gates.
-    func report(state: WMState, processes: inout ProcessWatcher) -> WindowEngineSnapshot {
+    func report(state: WMState, processes: ProcessWatcher) -> WindowEngineSnapshot {
         let frames = Presentation(of: state).frameByWindow
         let rows = tracked.sorted { $0.key < $1.key }
             .filter(\.value.placement.isManagedInTree)
@@ -408,7 +305,7 @@ struct WindowPlacementStore {
                     id: id,
                     processID: known.processID,
                     frame: frames[id],
-                    actual: attempt(on: id, via: &processes) { window throws(AccessibilityFailure) in try window.frame() }
+                    actual: attempt(on: id, via: processes) { window throws(AccessibilityFailure) in try window.frame() }
                 )
             }
         return WindowEngineSnapshot(state: state, windows: rows)

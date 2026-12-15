@@ -150,7 +150,7 @@ struct ActivationRetryController {
     mutating func probeFocus(
         for processID: pid_t,
         mode: ProbeMode,
-        in world: inout TilingWorld,
+        in world: TilingWorld,
         isProcessSuppressed: (pid_t, DispatchTime) -> Bool
     ) -> ProbeOutcome {
         let now = DispatchTime.now()
@@ -167,9 +167,8 @@ struct ActivationRetryController {
             clear(for: processID)
             return .unmanagedFocus
         }
-        let placements = world.placements
         guard let focusedResult = world.processes.attempt(processID, { () throws(AccessibilityFailure) -> WindowID? in
-            try activeWindow(for: processID, application: application, allowFallback: mode.allowFallback, placements: placements)
+            try activeWindow(for: processID, application: application, allowFallback: mode.allowFallback, placements: world.placements)
         }) else {
             // Preserve an activation only while the app is stalled or in backoff so `retry(_:)`
             // recovers once Accessibility answers; non-stall errors clear pending state.
