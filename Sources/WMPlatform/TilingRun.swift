@@ -42,7 +42,7 @@ final class TilingRun: @unchecked Sendable {
         world = TilingWorld(
             configuration: configuration,
             state: initialState,
-            processes: ProcessWatcher(queue: queue, logger: logger, scheduler: scheduler),
+            processes: ProcessWatcher(logger: logger, scheduler: scheduler),
             output: RunOutput(sessionWriter: sessionWriter, onWorkspaceChange: onWorkspaceChange),
             scheduler: scheduler,
             logger: logger
@@ -298,9 +298,7 @@ final class TilingRun: @unchecked Sendable {
 
     private func handleSpaceChange(generation: UInt64) {
         guard lifecycle.isCurrentSpaceChange(generation), ensureActiveUnlocked() else { return }
-        if let context = LaunchRescue.Context(configuration: world.configuration, queue: scheduler.queue, logger: world.logger) {
-            LaunchRescue.retryDeferred(context: context, display: world.configuration.display)
-        }
+        world.retryDeferredRescue()
         reconcile(world.processes.watchedProcessIDs)
     }
 }

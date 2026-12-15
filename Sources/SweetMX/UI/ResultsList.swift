@@ -150,7 +150,7 @@ struct ResultsList: View {
     /// Keeps the selected row visible while the keyboard moves it; pointer selection lands on a visible row,
     /// so the extra scroll is a no-op there.
     private func scroll(to selected: Int?, with proxy: ScrollViewProxy) {
-        guard let selected, let id = rowID(at: selected) else { return }
+        guard let selected, let id = model.rowID(at: selected) else { return }
         // The first row's header sits above it; scrolling to the row alone would leave the header
         // clipped when the user returns to the top.
         if selected == 0, header(at: 0, in: sectionHeaders.current) != nil {
@@ -220,13 +220,6 @@ struct ResultsList: View {
             content: content
         )
         .id(id)
-    }
-
-    private func rowID(at index: Int) -> LauncherRowID? {
-        switch model.mode {
-        case .applications: model.apps.rows.indices.contains(index) ? .application(model.apps.rows[index].id) : nil
-        case .clipboard: model.clips.rows.indices.contains(index) ? .clipboard(model.clips.rows[index].id) : nil
-        }
     }
 
     /// Title, subtitle and position in one phrase, in the order a sighted user reads the row. Static and

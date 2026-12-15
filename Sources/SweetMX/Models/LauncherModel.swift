@@ -228,7 +228,7 @@ final class LauncherModel {
         selectedRowID = index.flatMap(rowID(at:))
     }
 
-    private func rowID(at index: Int) -> LauncherRowID? {
+    func rowID(at index: Int) -> LauncherRowID? {
         switch mode {
         case .clipboard: clips.rows.indices.contains(index) ? .clipboard(clips.rows[index].id) : nil
         case .applications: apps.rows.indices.contains(index) ? .application(apps.rows[index].id) : nil

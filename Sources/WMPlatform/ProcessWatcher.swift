@@ -107,7 +107,6 @@ final class ProcessWatcher {
         var failures = 0
     }
 
-    private let queue: DispatchQueue
     private let logger: Logger
     private let scheduler: TilingScheduler
     private var applications: [pid_t: Watched] = [:]
@@ -115,8 +114,7 @@ final class ProcessWatcher {
     private var pendingReconcile: [pid_t: Bool] = [:]
     private var pendingSettle: Set<pid_t> = []
 
-    init(queue: DispatchQueue, logger: Logger, scheduler: TilingScheduler) {
-        self.queue = queue
+    init(logger: Logger, scheduler: TilingScheduler) {
         self.logger = logger
         self.scheduler = scheduler
     }
@@ -166,7 +164,7 @@ final class ProcessWatcher {
             }
             return false
         }
-        let exit = DispatchSource.makeProcessSource(identifier: processID, eventMask: .exit, queue: queue)
+        let exit = DispatchSource.makeProcessSource(identifier: processID, eventMask: .exit, queue: scheduler.queue)
         exit.setEventHandler { [weak scheduler] in scheduler?.emitNow(.detachProcess(processID)) }
         exit.resume()
         applications[processID] = Watched(

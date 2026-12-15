@@ -155,6 +155,12 @@ struct TilingWorld {
         output.flush { placements.makeSessionSnapshot(state: state, processes: processes, retainedOriginalIDs: retainedOriginalIDs) }
     }
 
+    /// Re-attempts any pending crash rescue frames now that the active display or space is reachable.
+    func retryDeferredRescue() {
+        guard let context = LaunchRescue.Context(configuration: configuration, queue: scheduler.queue, logger: logger) else { return }
+        LaunchRescue.retryDeferred(context: context, display: configuration.display)
+    }
+
     private mutating func runStep(_ inputs: [Input], raise: Bool) -> [StepFocusEvent] {
         let didReceiveInputs = !inputs.isEmpty
         var inputs = inputs

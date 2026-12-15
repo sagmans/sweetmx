@@ -141,7 +141,7 @@ struct RunLifecycleGate {
             replayed = false
         }
         guard ensureActiveUnlocked(world: &world, controllers: &controllers) else { return }
-        retryDeferredRescue(world: world)
+        world.retryDeferredRescue()
         StrandedWindows.retry(clampTo: world.configuration.display)
         if trigger.isAfterUnlock {
             world.scheduler.after(PlacementAuditor.Timing.displaySettleDelay, .verifyPlacement(controllers.auditor.nextVerificationGeneration()))
@@ -213,7 +213,7 @@ struct RunLifecycleGate {
             world.step(wakeInputs)
         }
         guard ensureActiveUnlocked(world: &world, controllers: &controllers) else { return }
-        retryDeferredRescue(world: world)
+        world.retryDeferredRescue()
         if controllers.focus.reconcile(world.processes.watchedProcessIDs, in: &world) == .screenLocked {
             willSleep(world: &world, controllers: &controllers)
             return
@@ -311,7 +311,7 @@ struct RunLifecycleGate {
         let nextPrimary = display.monitors.first?.id
         world.configuration.display = display
         StrandedWindows.updateDisplay(display)
-        retryDeferredRescue(world: world)
+        world.retryDeferredRescue()
         world.step([.event(.displaysChanged(display.screens))])
         guard ensureActiveUnlocked(world: &world, controllers: &controllers) else { return }
         if previousIDs != nextIDs || previousPrimary != nextPrimary {
@@ -321,11 +321,6 @@ struct RunLifecycleGate {
         }
         guard phase.isActive else { return }
         world.scheduler.after(PlacementAuditor.Timing.displaySettleDelay, .verifyPlacement(controllers.auditor.nextVerificationGeneration()))
-    }
-
-    private func retryDeferredRescue(world: TilingWorld) {
-        guard let context = LaunchRescue.Context(configuration: world.configuration, queue: world.scheduler.queue, logger: world.logger) else { return }
-        LaunchRescue.retryDeferred(context: context, display: world.configuration.display)
     }
 
     private func clearPendingNotifications(world: inout TilingWorld, controllers: inout TilingControllers) {
