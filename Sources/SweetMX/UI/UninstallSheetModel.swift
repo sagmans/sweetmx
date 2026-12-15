@@ -39,12 +39,6 @@ final class UninstallSheetModel {
         }
     }
 
-    /// What the background load found; plain values so it can cross back to the main actor.
-    private enum LoadOutcome: Sendable {
-        case refused(UninstallRefusal)
-        case ready(target: UninstallTarget, appSize: Int64?, items: [RelatedItem], notices: [UninstallNotice])
-    }
-
     private(set) var phase: Phase = .scanning
     private(set) var target: UninstallTarget?
     private(set) var refusal: UninstallRefusal?
@@ -247,8 +241,8 @@ final class UninstallSheetModel {
         let installedApps = dependencies.installedApps()
         let workspace = dependencies.workspace
         loadTask = Task { [weak self] in
-            guard let resolved = try? await Self.resolve(path: path, resolver: resolver) else { return }
-            let outcome: LoadOutcome
+            guard let resolved = try? await UninstallInspection.resolve(path: path, resolver: resolver) else { return }
+            let outcome: UninstallInspection.Outcome
             switch resolved {
             case let .failure(refusal):
                 outcome = .refused(refusal)
@@ -256,7 +250,7 @@ final class UninstallSheetModel {
                 // Asked on the main actor between the two disk steps: the workspace is a main-actor seam,
                 // and the answer needs the bundle ID only the resolver knows.
                 let copies = workspace.urlsForApplications(withBundleIdentifier: target.bundleID)
-                guard let inspected = try? await Self.inspect(
+                guard let inspected = try? await UninstallInspection.inspect(
                     target, library: library, fileSystem: fileSystem, installedApps: installedApps, registeredCopies: copies
                 ) else { return }
                 outcome = inspected
@@ -266,38 +260,7 @@ final class UninstallSheetModel {
         }
     }
 
-    /// The resolver reads the bundle and checks its signature, so it runs on the global executor.
-    @concurrent
-    private static func resolve(
-        path: String, resolver: UninstallTargetResolver
-    ) async throws -> Result<UninstallTarget, UninstallRefusal> {
-        try Task.checkCancellation()
-        return resolver.resolve(bundlePath: path)
-    }
-
-    /// Every Library read of the sheet in one place, on the global executor. It stops between steps once
-    /// the sheet closed, so a closed sheet does not keep walking the Library.
-    @concurrent
-    private static func inspect(
-        _ target: UninstallTarget,
-        library: UserLibrary,
-        fileSystem: FileSystemProtocol,
-        installedApps: [ApplicationInfo]?,
-        registeredCopies: [URL]
-    ) async throws -> LoadOutcome {
-        try Task.checkCancellation()
-        let homebrew = HomebrewReceipt.find(for: target, library: library, fileSystem: fileSystem)
-        let items = RelatedItemScanner(fileSystem: fileSystem, library: library).scan(
-            target, installedApps: installedApps, registeredCopies: registeredCopies, homebrew: homebrew
-        )
-        try Task.checkCancellation()
-        let notices = UninstallNotice.notices(for: target, homebrew: homebrew, fileSystem: fileSystem)
-        try Task.checkCancellation()
-        let size = fileSystem.allocatedSize(at: target.bundleURL, limit: RelatedItemScanner.sizeEntryLimit)
-        return .ready(target: target, appSize: size, items: items, notices: notices)
-    }
-
-    private func apply(_ outcome: LoadOutcome) {
+    private func apply(_ outcome: UninstallInspection.Outcome) {
         switch outcome {
         case let .refused(refusal):
             self.refusal = refusal

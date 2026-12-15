@@ -1,34 +1,6 @@
 import Foundation
 import os
 
-/// What the person confirmed: the app and only the related items they ticked.
-///
-/// The sheet builds it and the executor consumes it, so nothing outside the ticked rows can move.
-nonisolated struct UninstallRequest: Sendable {
-    let target: UninstallTarget
-    let items: [RelatedItem]
-}
-
-/// What happened to one item, so the result screen can tell the person exactly what moved and what did not.
-nonisolated struct UninstallItemResult: Equatable, Sendable {
-    enum Outcome: Equatable, Sendable {
-        /// `nil` when the Trash location is unknown (Finder does not report it).
-        case moved(to: URL?)
-        case notMoved(Reason)
-    }
-
-    /// One case per message the person can act on; `other` keeps the system's error for the log.
-    enum Reason: Equatable, Sendable {
-        case appStillRunning, targetChanged, becameSymlink, missing,
-             permissionDenied, finderCancelled, finderConsentRefused,
-             finderTimedOut, protectedByMacOS, appDidNotMove, other(domain: String, code: Int)
-    }
-
-    let url: URL
-    let isApp: Bool
-    let outcome: Outcome
-}
-
 /// The only code of the uninstall flow that moves anything. It quits the app, checks the app and
 /// every ticked item again right before the move (the sheet may have been open for minutes), and
 /// then moves each to the Trash, so every removal can be undone.

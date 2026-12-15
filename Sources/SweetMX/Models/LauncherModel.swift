@@ -1,32 +1,10 @@
+// Root observable launcher facade coordinating modes, selection, actions, and submodels.
+//
+// Delegates async search generation, Return/pointer activation, selection-preservation policy, and
+// background refresh observers to `LauncherSearchCoordinator` while consuming leaf `LauncherTypes`.
+
 import AppKit
 import Observation
-import OSLog
-
-/// Which result set the launcher shows.
-nonisolated enum SearchMode: Sendable {
-    case applications
-    case clipboard
-}
-
-/// Why the launcher session ended, letting the shell decide whether to restore focus to an in-process panel.
-nonisolated enum LauncherDismissReason: Equatable, Sendable {
-    case cancelled
-    case completed
-}
-
-/// One line of feedback for the footer. The severity lets a view style guidance differently from a failure.
-nonisolated enum LauncherStatus: Equatable, Sendable {
-    case info(String)
-    case warning(String)
-    case error(String)
-
-    /// Text to display, whatever the severity.
-    var message: String {
-        switch self {
-        case let .info(message), let .warning(message), let .error(message): message
-        }
-    }
-}
 
 /// Mode, query, selection and status for the launcher, in terms of intents rather than views.
 ///
@@ -62,27 +40,13 @@ final class LauncherModel {
     @ObservationIgnored var onDismiss: (LauncherDismissReason) -> Void = { _ in }
 
     /// The search a query change started. Awaiting it is how a caller knows the rows are final.
-    @ObservationIgnored private(set) var inFlightSearch: Task<Void, Never>?
+    var inFlightSearch: Task<Void, Never>? {
+        searchCoordinator.inFlightSearch
+    }
 
-    /// Whether the search in flight keeps the selection when it publishes; nil when none is pending. A
-    /// typed query must never inherit a refresh's preserve flag, or it would keep the old query's row.
-    @ObservationIgnored private var pendingSearchPreserves: Bool?
-    /// Identifies the newest search, so a superseded search finishing late cannot clear the pending state
-    /// that belongs to the search that replaced it.
-    @ObservationIgnored private var searchGeneration = 0
-    /// Set while a Return waits for a search. A second Return meanwhile is ignored, because two waiters
-    /// would each act and a doubled paste is lost. Cleared by cancellation so a later session starts clean.
-    @ObservationIgnored private var pendingActivation: UUID?
+    @ObservationIgnored private let searchCoordinator: LauncherSearchCoordinator
     @ObservationIgnored private var selectedRowID: AnyHashable?
-    @ObservationIgnored private var preservesSelectionOnPublish = false
     @ObservationIgnored private var isResettingResults = false
-    @ObservationIgnored private var observers: [NSObjectProtocol] = []
-    /// Records why a pointer activation did nothing and which searches were superseded, since neither
-    /// shows on screen. Never carries query text, clip content or bundle ids.
-    @ObservationIgnored private let logger = Logger(
-        subsystem: LogSubsystem.name,
-        category: "launcher"
-    )
 
     init(
         apps: AppSearchModel,
@@ -92,9 +56,16 @@ final class LauncherModel {
     ) {
         self.apps = apps
         self.clips = clips
+        searchCoordinator = LauncherSearchCoordinator(apps: apps, clips: clips)
         self.uninstall = UninstallSession(dependencies: uninstall, settings: uninstallSettings)
         wireSubmodels()
-        observeBackgroundUpdates()
+        searchCoordinator.observeBackgroundUpdates(
+            onRefresh: { [weak self] refreshedMode in self?.refreshPreservingSelection(in: refreshedMode) },
+            onReadAccessChange: { [weak self] senderID in
+                guard let self, let manager = self.clips.manager, senderID == ObjectIdentifier(manager) else { return }
+                self.clips.refreshCaptureState()
+            }
+        )
     }
 
     /// Builds the production object graph from the same seams the window always took, so tests can
@@ -116,16 +87,13 @@ final class LauncherModel {
             clips: ClipboardModel(
                 replay: ClipboardReplay(workspace: workspace, pasteboard: pasteboard, eventSource: eventSource)
             ),
-            uninstall: .live(workspace: workspace, fileSystem: fileSystem, apps: apps),
+            uninstall: .live(
+                workspace: workspace,
+                fileSystem: fileSystem,
+                installedApps: { [weak apps] in apps?.searchService?.applicationSnapshot().applications }
+            ),
             uninstallSettings: uninstallSettings
         )
-    }
-
-    /// Isolated so teardown can read the main-actor observer list.
-    isolated deinit {
-        for observer in observers {
-            NotificationCenter.default.removeObserver(observer)
-        }
     }
 
     // MARK: - Derived state
@@ -187,13 +155,13 @@ final class LauncherModel {
         clearAppStatus()
         clips.endReplay()
         clips.setPanelVisible(false)
-        cancelWork()
+        searchCoordinator.cancelWork()
         isPresented = false
     }
 
     /// Esc clears a typed query before closing, so reopening never shows stale text with a stale row.
     func escape() {
-        cancelWork()
+        searchCoordinator.cancelWork()
         if !query.isEmpty {
             query = ""
             setSelection(nil)
@@ -223,76 +191,18 @@ final class LauncherModel {
     }
 
     private func startSearch(preservingSelection: Bool, immediately: Bool) {
-        inFlightSearch?.cancel()
-        inFlightSearch = nil
-        // A refresh landing while a typed search is pending joins that search, which goes to the top.
-        let preserving = preservingSelection && (pendingSearchPreserves ?? true)
-        pendingSearchPreserves = nil
-        preservesSelectionOnPublish = preserving
-        searchGeneration &+= 1
-        let generation = searchGeneration
-
-        let text = query
-        let queryLength = text.count
-        let started = ContinuousClock.now
-        switch mode {
-        case .applications where text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty:
-            apps.resetSearchCache()
-            apps.showRecents()
-            preservesSelectionOnPublish = false
-        case .applications:
-            if immediately {
-                apps.searchImmediately(text)
-                preservesSelectionOnPublish = false
-            } else {
-                pendingSearchPreserves = preserving
-                inFlightSearch = Task { [apps, weak self] in
-                    await apps.search(text)
-                    self?.searchFinished(generation, queryLength: queryLength, started: started)
-                }
-            }
-        case .clipboard:
-            if immediately {
-                clips.searchImmediately(text)
-                preservesSelectionOnPublish = false
-            } else {
-                pendingSearchPreserves = preserving
-                inFlightSearch = Task { [clips, weak self] in
-                    await clips.search(text)
-                    self?.searchFinished(generation, queryLength: queryLength, started: started)
-                }
-            }
-        }
+        searchCoordinator.startSearch(
+            mode: mode,
+            query: query,
+            preservingSelection: preservingSelection,
+            immediately: immediately
+        )
     }
 
     /// Re-runs the current query after the underlying data changed, keeping the user's row if it survives.
     private func refreshPreservingSelection(in refreshedMode: SearchMode) {
         guard isPresented, mode == refreshedMode else { return }
         startSearch(preservingSelection: true, immediately: false)
-    }
-
-    /// A superseded search must not clear the flag of the search that replaced it.
-    ///
-    /// A superseded or cancelled search is logged once, so slow searches that keep being replaced while
-    /// the user types can be seen. Counts only: the query text is what the user searched for and never
-    /// reaches the log.
-    private func searchFinished(_ generation: Int, queryLength: Int, started: ContinuousClock.Instant) {
-        guard generation == searchGeneration, !Task.isCancelled else {
-            let elapsed = started.duration(to: .now) / .milliseconds(1)
-            logger.debug("Search superseded: queryLength=\(queryLength, privacy: .public) elapsedMs=\(elapsed, privacy: .public)")
-            return
-        }
-        pendingSearchPreserves = nil
-    }
-
-    private func cancelWork() {
-        inFlightSearch?.cancel()
-        inFlightSearch = nil
-        pendingSearchPreserves = nil
-        // Hide, Esc and mode changes all pass here, so a waiting Return cannot outlive the state it was for.
-        pendingActivation = nil
-        apps.invalidatePendingSearch()
-        clips.invalidatePendingSearch()
     }
 
     // MARK: - Selection
@@ -342,74 +252,22 @@ final class LauncherModel {
     /// Return acts on what was typed, so a search still in flight finishes first; the row is then named by
     /// its stable identity at that moment, so later list changes cannot redirect the action.
     func activateSelection() {
-        guard pendingSearchPreserves != nil, inFlightSearch != nil else {
-            // A waiter may still hold the token for one more hop after its search published. Taking the
-            // token here makes that waiter stand down, or this press and the waiter would both act.
-            pendingActivation = nil
-            activateResolvedSelection()
-            return
-        }
-        guard pendingActivation == nil else { return }
-        let token = UUID()
-        pendingActivation = token
-        let modeAtPress = mode
-        Task { [weak self] in
-            var awaited: Task<Void, Never>?
-            while let self, pendingSearchPreserves != nil, let search = inFlightSearch, search != awaited {
-                awaited = search
-                await search.value
+        searchCoordinator.activateWhenReady(
+            currentMode: { [weak self] in self?.mode },
+            perform: { [weak self] in
+                guard let self, let index = selection, index < resultCount, let id = rowID(at: index) else { return }
+                searchCoordinator.activateItem(id: id, mode: mode, cancelPending: false) { [weak self] in
+                    self?.onDismiss(.completed)
+                }
             }
-            guard let self else { return }
-            // Cancelled or mode-switched meanwhile means the user moved on; acting now would hit another list.
-            guard pendingActivation == token else { return }
-            // Every exit releases the guard, or the next Return would be ignored forever.
-            pendingActivation = nil
-            guard mode == modeAtPress else { return }
-            activateResolvedSelection()
-        }
-    }
-
-    private func activateResolvedSelection() {
-        guard let index = selection, index < resultCount, let id = rowID(at: index) else { return }
-
-        switch mode {
-        case .clipboard:
-            guard let clipID = id as? UUID else { return }
-            clips.replay(id: clipID, pasteAutomatically: true) { onDismiss(.completed) }
-        case .applications:
-            guard let bundlePath = id as? String else { return }
-            Task { [apps] in _ = await apps.launch(bundlePath: bundlePath) }
-        }
+        )
     }
 
     /// Launches the app or pastes the clip the pointer double-clicked, named by its row identity.
-    ///
-    /// Unlike Return, this never waits for a search in flight: a double-click names a row that is on
-    /// screen, and a search landing first would reset the selection to row 0 of a new ranking, which
-    /// would paste a different, possibly sensitive clip or open the wrong app. The search is cancelled
-    /// so it cannot replace the rows the user clicked. An id that is no longer listed does nothing.
     func activate(id: AnyHashable) {
-        cancelWork()
-        switch mode {
-        case .clipboard:
-            guard let clipID = id.base as? UUID,
-                  clips.replay(id: clipID, pasteAutomatically: true, dismiss: { onDismiss(.completed) })
-            else {
-                logStaleActivation()
-                return
-            }
-        case .applications:
-            guard let bundlePath = id.base as? String, apps.rows.contains(where: { $0.id == bundlePath }) else {
-                logStaleActivation()
-                return
-            }
-            Task { [apps] in _ = await apps.launch(bundlePath: bundlePath) }
+        searchCoordinator.activateItem(id: id, mode: mode, cancelPending: true) { [weak self] in
+            self?.onDismiss(.completed)
         }
-    }
-
-    /// Only the mode is logged: the id is a clip or a bundle path, and neither may reach the log.
-    private func logStaleActivation() {
-        logger.info("Pointer activation skipped: row no longer listed, mode=\(String(describing: self.mode), privacy: .public)")
     }
 
     /// Copies the highlighted clip without pasting. Returns whether the key press was consumed, which in
@@ -477,7 +335,7 @@ final class LauncherModel {
         clips.toggleCapture()
     }
 
-    // MARK: - Dependencies
+    // MARK: - Dependencies & Fixtures
 
     /// Supplies the index once it exists, because the launcher opens before indexing finishes; the cache
     /// is reset so results from any earlier service cannot leak in.
@@ -490,8 +348,6 @@ final class LauncherModel {
     func setClipboardManager(_ manager: ClipboardManager) {
         clips.setManager(manager)
     }
-
-    // MARK: - Fixtures
 
     /// Shows precomputed application results, for snapshot fixtures that bypass the index.
     func setApplicationResults(_ results: [SearchResult]) {
@@ -510,7 +366,7 @@ final class LauncherModel {
     /// Resets the query and results for `newMode` as one step. Both sub-models publish during it, but only
     /// the finished state is announced, so a view never renders a half-switched launcher.
     private func enter(_ newMode: SearchMode) {
-        cancelWork()
+        searchCoordinator.cancelWork()
         mode = newMode
         query = ""
         resetResults {
@@ -543,10 +399,10 @@ final class LauncherModel {
         apps.onRecentsChanged = { [weak self] in
             guard let self, isPresented, mode == .applications,
                   query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
-            preservesSelectionOnPublish = true
+            searchCoordinator.preservesSelectionOnPublish = true
             apps.showRecents()
             // Nothing is published when no index exists yet, and the flag must not outlive this refresh.
-            preservesSelectionOnPublish = false
+            searchCoordinator.preservesSelectionOnPublish = false
         }
     }
 
@@ -567,39 +423,11 @@ final class LauncherModel {
     /// listed, because reordering must not change what Return acts on; a new query starts at the top.
     private func resultsPublished(in publishedMode: SearchMode, previousCount: Int) {
         guard publishedMode == mode, !isResettingResults else { return }
-
-        let preserving = preservesSelectionOnPublish
-        preservesSelectionOnPublish = false
-        if preserving {
-            if previousCount == 0 {
-                setSelection(resultCount == 0 ? nil : 0)
-            } else if let selectedRowID, let index = rowIDs.firstIndex(of: selectedRowID) {
-                setSelection(index)
-            } else {
-                setSelection(nil)
-            }
-        } else {
-            setSelection(resultCount == 0 ? nil : 0)
-        }
-    }
-
-    private func observeBackgroundUpdates() {
-        let center = NotificationCenter.default
-        // Delivered on the main queue, which the compiler cannot see through the Sendable blocks.
-        observers = [
-            center.addObserver(forName: ClipboardManager.historyDidUpdate, object: nil, queue: .main) { [weak self] _ in
-                MainActor.assumeIsolated { self?.refreshPreservingSelection(in: .clipboard) }
-            },
-            center.addObserver(forName: ApplicationIndexer.didUpdate, object: nil, queue: .main) { [weak self] _ in
-                MainActor.assumeIsolated { self?.refreshPreservingSelection(in: .applications) }
-            },
-            center.addObserver(forName: ClipboardManager.readAccessDidChange, object: nil, queue: .main) { [weak self] notification in
-                let senderID = (notification.object as AnyObject?).map(ObjectIdentifier.init)
-                MainActor.assumeIsolated {
-                    guard let self, let manager = self.clips.manager, senderID == ObjectIdentifier(manager) else { return }
-                    self.clips.refreshCaptureState()
-                }
-            },
-        ]
+        setSelection(searchCoordinator.nextSelectionAfterPublish(
+            previousCount: previousCount,
+            resultCount: resultCount,
+            selectedRowID: selectedRowID,
+            rowIDs: rowIDs
+        ))
     }
 }

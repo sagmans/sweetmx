@@ -1,4 +1,36 @@
+// Shared launcher mode, status, highlight run, and row value snapshots.
+//
+// Isolated from `LauncherModel` so submodels (`AppSearchModel`, `ClipboardModel`,
+// `UninstallSession`) and SwiftUI rows consume leaf value types without cycling back to the
+// root launcher model.
+
 import Foundation
+
+/// Which result set the launcher shows.
+nonisolated enum SearchMode: Sendable {
+    case applications
+    case clipboard
+}
+
+/// Why the launcher session ended, letting the shell decide whether to restore focus to an in-process panel.
+nonisolated enum LauncherDismissReason: Equatable, Sendable {
+    case cancelled
+    case completed
+}
+
+/// One line of feedback for the footer. The severity lets a view style guidance differently from a failure.
+nonisolated enum LauncherStatus: Equatable, Sendable {
+    case info(String)
+    case warning(String)
+    case error(String)
+
+    /// Text to display, whatever the severity.
+    var message: String {
+        switch self {
+        case let .info(message), let .warning(message), let .error(message): message
+        }
+    }
+}
 
 /// One contiguous highlighted span of a row's text. Views render these instead of
 /// re-deriving ranges from raw indices, so every row type highlights the same way.

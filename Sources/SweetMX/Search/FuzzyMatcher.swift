@@ -1,5 +1,9 @@
-import AppKit
-import Synchronization
+// Foundation-only case/diacritic folding and fzf-style fuzzy matching shared by app and clip search.
+//
+// Isolated from `SearchService` so `ApplicationIndexer`, `ClipSearchIndex`, and `ClipRowBuilder`
+// share one scoring algorithm without pulling in `SearchService` or creating an indexer cycle.
+
+import Foundation
 
 /// Result containing both score and matched character indices.
 nonisolated struct FuzzyMatchResult: Sendable {
@@ -63,6 +67,23 @@ nonisolated enum FuzzyText: Sendable {
 
 /// Use the same scoring for ASCII bytes and folded Unicode characters.
 nonisolated enum FuzzyMatcher {
+    private enum ASCII {
+        static let upperA: UInt8 = 65
+        static let upperZ: UInt8 = 90
+        static let caseDelta: UInt8 = 32
+        static let space: UInt8 = 32
+        static let hyphen: UInt8 = 45
+        static let underscore: UInt8 = 95
+    }
+
+    private enum Weight {
+        static let substringBase = 1_000_000
+        static let characterMatch = 10
+        static let consecutiveStep = 5
+        static let startOfString = 20
+        static let wordBoundary = 15
+    }
+
     /// fzf-style fuzzy matching score.
     /// Returns `0` if `query` is not a subsequence of `candidate`.
     static func score(query: String, candidate: String) -> Int {
@@ -130,11 +151,11 @@ nonisolated enum FuzzyMatcher {
     static let unicodeWordBoundaries: [Character] = [" ", "-", "_"]
 
     fileprivate static func asciiLowercase(_ byte: UInt8) -> UInt8 {
-        (byte >= 65 && byte <= 90) ? byte + 32 : byte
+        (byte >= ASCII.upperA && byte <= ASCII.upperZ) ? byte + ASCII.caseDelta : byte
     }
 
     private static func asciiWordBoundary(_ byte: UInt8) -> Bool {
-        byte == 32 || byte == 45 || byte == 95
+        byte == ASCII.space || byte == ASCII.hyphen || byte == ASCII.underscore
     }
 
     /// Internal so clip search can match its compact cached folds with exactly this scoring.
@@ -180,55 +201,38 @@ nonisolated enum FuzzyMatcher {
         let queryCount = query.count
         let searchLimit = candidate.count - queryCount
 
-        // Scan for the first occurrence of the query as a contiguous substring
         outer: for startIdx in 0 ... searchLimit {
-            // Check if all query bytes match starting at startIdx
             for qIdx in 0 ..< queryCount {
-                let qChar = normalize(query[qIdx])
-                let cChar = normalize(candidate[startIdx + qIdx])
-                if qChar != cChar {
+                if normalize(query[qIdx]) != normalize(candidate[startIdx + qIdx]) {
                     continue outer
                 }
             }
 
-            // Found exact substring match at startIdx
-            // Build contiguous indices
             var matchedIndices: [Int] = []
             matchedIndices.reserveCapacity(queryCount)
             for i in 0 ..< queryCount {
                 matchedIndices.append(startIdx + i)
             }
 
-            // Calculate score for the contiguous match
-            // Use a large base score to ensure substring matches outrank fuzzy-only matches
-            let substringBaseScore = 1_000_000
-
-            // Add standard scoring bonuses
-            var bonusScore = 10 * queryCount // Base per-character score
-
-            // Consecutive bonus: all characters are consecutive
-            // Formula: 5 * (1 + 2 + ... + (n-1)) = 5 * (n-1)*n/2
+            // Large base score ensures contiguous substring matches always outrank scattered matches.
+            var bonusScore = Weight.characterMatch * queryCount
             if queryCount > 1 {
-                bonusScore += 5 * (queryCount - 1) * queryCount / 2
+                bonusScore += Weight.consecutiveStep * (queryCount - 1) * queryCount / 2
             }
-
-            // Start of string bonus
             if startIdx == 0 {
-                bonusScore += 20
+                bonusScore += Weight.startOfString
             }
-
-            // Word boundary bonus (after space, dash, underscore)
             if startIdx > 0, isBoundary(candidate[startIdx - 1]) {
-                bonusScore += 15
+                bonusScore += Weight.wordBoundary
             }
 
-            return FuzzyMatchResult(score: substringBaseScore + bonusScore, matchedIndices: matchedIndices)
+            return FuzzyMatchResult(score: Weight.substringBase + bonusScore, matchedIndices: matchedIndices)
         }
 
         return nil
     }
 
-    /// Greedy subsequence matching (original algorithm).
+    /// Greedy subsequence matching fallback when no contiguous substring exists.
     private static func fuzzySubsequenceMatch<Unit: Equatable>(
         query: ContiguousArray<Unit>,
         candidate: ContiguousArray<Unit>,
@@ -246,28 +250,22 @@ nonisolated enum FuzzyMatcher {
         matchedIndices.reserveCapacity(queryCount)
 
         while queryIdx < queryCount, candidateIdx < candidateCount {
-            let qChar = normalize(query[queryIdx])
-            let cChar = normalize(candidate[candidateIdx])
-
-            if qChar == cChar {
+            if normalize(query[queryIdx]) == normalize(candidate[candidateIdx]) {
                 matchedIndices.append(candidateIdx)
-                score += 10
+                score += Weight.characterMatch
 
                 if previousCharWasMatch {
                     consecutiveMatches += 1
-                    score += 5 * consecutiveMatches
+                    score += Weight.consecutiveStep * consecutiveMatches
                 } else {
                     consecutiveMatches = 0
                 }
 
-                // Start of string bonus
                 if candidateIdx == 0 {
-                    score += 20
+                    score += Weight.startOfString
                 }
-
-                // Word boundary bonus (after space, dash, underscore)
                 if candidateIdx > 0, isBoundary(candidate[candidateIdx - 1]) {
-                    score += 15
+                    score += Weight.wordBoundary
                 }
 
                 queryIdx += 1
@@ -279,151 +277,10 @@ nonisolated enum FuzzyMatcher {
             candidateIdx += 1
         }
 
-        // Check if all query characters were matched
         if queryIdx < queryCount {
             return FuzzyMatchResult(score: 0, matchedIndices: [])
         }
 
         return FuzzyMatchResult(score: score, matchedIndices: matchedIndices)
-    }
-}
-
-/// Represents a search result with a relevance score and match indices
-nonisolated struct SearchResult: Sendable {
-    let application: ApplicationInfo
-    let score: Int
-    /// Character indices in application.name that matched the query.
-    let matchedIndices: [Int]
-}
-
-/// Searches run off the main actor so typing never waits on matching; the lock exists because the
-/// refinement cache is shared by every in-flight search and a superseded one may still be unwinding
-/// while its replacement starts.
-final nonisolated class SearchService: @unchecked Sendable {
-    private let indexer: ApplicationIndexer
-    private let lock = NSLock()
-    private var cachedQuery: FuzzyText?
-    private var cachedCandidates: [ApplicationInfo] = []
-    private var cachedIndexerRevision: UInt64?
-    /// Bumped by `resetCache()` without the lock. The main actor calls the reset, and taking the lock
-    /// there would wait for a cancelled background search to reach its next cancellation check.
-    private let resetGeneration = Atomic<UInt64>(0)
-    /// The reset generation the cache was filled under; a different current value means it is stale.
-    private var cachedResetGeneration: UInt64 = 0
-
-    init(indexer: ApplicationIndexer) {
-        self.indexer = indexer
-    }
-
-    /// Pairs the apps with the index revision, so callers that derive data from the list (the
-    /// empty-query rows) know when their copy went stale.
-    func applicationSnapshot() -> (applications: [ApplicationInfo], revision: UInt64) {
-        indexer.snapshot
-    }
-
-    /// Marks the cache stale for the next search instead of clearing it in place, so the caller never
-    /// waits on a search that holds the lock.
-    func resetCache() {
-        resetGeneration.add(1, ordering: .releasing)
-    }
-
-    /// The cache is only valid inside `lock`; this unlocked variant lets a search that already holds
-    /// the lock reset it without deadlocking on the non-recursive mutex.
-    private func clearCache() {
-        cachedQuery = nil
-        cachedCandidates = []
-        cachedIndexerRevision = nil
-    }
-
-    /// Search applications using fuzzy matching
-    /// - Parameter query: The search query
-    /// - Returns: Sorted search results by relevance score (higher is better)
-    func search(_ query: String) -> [SearchResult] {
-        search(query) { false }
-    }
-
-    func search(_ query: String, isCancelled: () -> Bool) -> [SearchResult] {
-        let signpost = PerformanceSignposts.begin(PerformanceSignposts.Name.appSearch)
-        defer { signpost.end() }
-        return lock.withLock { searchLocked(query, isCancelled: isCancelled) }
-    }
-
-    private func searchLocked(_ query: String, isCancelled: () -> Bool) -> [SearchResult] {
-        let generation = resetGeneration.load(ordering: .acquiring)
-        if generation != cachedResetGeneration {
-            clearCache()
-            cachedResetGeneration = generation
-        }
-        let trimmedQuery = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmedQuery.isEmpty else {
-            clearCache()
-            return []
-        }
-
-        if isCancelled() {
-            return []
-        }
-
-        let query = FuzzyText(trimmedQuery)
-        let snapshot = indexer.snapshot
-        let candidates: [ApplicationInfo]
-
-        // A rename or move can change the candidate set without changing its size.
-        if snapshot.revision != cachedIndexerRevision {
-            cachedQuery = nil
-            cachedCandidates = []
-            cachedIndexerRevision = snapshot.revision
-        }
-
-        // Use cached candidates if query is a refinement (prefix match)
-        if let cachedQuery, !cachedCandidates.isEmpty, query.hasPrefix(cachedQuery) {
-            candidates = cachedCandidates
-        } else {
-            candidates = snapshot.applications
-        }
-
-        if isCancelled() {
-            return []
-        }
-
-        var results: [SearchResult] = []
-        results.reserveCapacity(min(candidates.count, 50))
-
-        for app in candidates {
-            if isCancelled() {
-                return []
-            }
-
-            let displayMatch = FuzzyMatcher.matchWithIndices(query: query, candidate: app.searchableName)
-            let filenameScore = app.searchableFilename.map {
-                FuzzyMatcher.matchWithIndices(query: query, candidate: $0).score
-            } ?? 0
-            let score = max(displayMatch.score, filenameScore)
-
-            if score > 0 {
-                // Filename offsets do not address the localized string shown in the results list.
-                results.append(SearchResult(application: app, score: score, matchedIndices: displayMatch.matchedIndices))
-            }
-        }
-
-        if isCancelled() {
-            return []
-        }
-
-        results.sort {
-            if $0.score != $1.score {
-                return $0.score > $1.score
-            }
-            return $0.application.isOrderedBefore($1.application)
-        }
-
-        // A reset during this search means the session it belonged to is over; its results must not
-        // seed the next session's refinements.
-        if resetGeneration.load(ordering: .acquiring) == generation {
-            cachedQuery = query
-            cachedCandidates = results.map(\.application)
-        }
-
-        return results
     }
 }

@@ -28,9 +28,13 @@ struct UninstallDependencies {
         UninstallTargetResolver(fileSystem: fileSystem, codeIdentity: codeIdentity, ownBundleID: ownBundleID)
     }
 
-    /// Production seams around the workspace and file system the launcher already owns; `apps` gives
-    /// the live index once the app delegate supplies it.
-    static func live(workspace: WorkspaceProtocol, fileSystem: FileSystemProtocol, apps: AppSearchModel) -> UninstallDependencies {
+    /// Production seams around the workspace and file system the launcher already owns; `installedApps`
+    /// supplies the live app index lazily without coupling `Uninstall/` to `Models/`.
+    static func live(
+        workspace: WorkspaceProtocol,
+        fileSystem: FileSystemProtocol,
+        installedApps: @escaping () -> [ApplicationInfo]?
+    ) -> UninstallDependencies {
         UninstallDependencies(
             fileSystem: fileSystem,
             workspace: workspace,
@@ -38,7 +42,7 @@ struct UninstallDependencies {
             finder: SystemFinderTrash(),
             ownBundleID: Bundle.main.bundleIdentifier,
             finderHandOffEnabled: UninstallPolicy.finderHandOffEnabled,
-            installedApps: { [weak apps] in apps?.searchService?.applicationSnapshot().applications },
+            installedApps: installedApps,
             locale: .autoupdatingCurrent
         )
     }
