@@ -11,7 +11,8 @@ BUNDLE_ID := com.sagmans.sweetmx
 # Former bundle IDs, newest first, for one-time migration; keep in step with
 # `legacySources` in LegacyDataMigration.swift so `make install` blocks overlap.
 LEGACY_BUNDLE_IDS := com.assagman.bitekey com.assagman.applebox
-BUILD_DIR := .build/release
+BUILD_ROOT := .build
+BUILD_DIR := $(BUILD_ROOT)/release
 APP_BUNDLE := $(BUILD_DIR)/$(APP_NAME).app
 VERSION ?= $(shell /usr/libexec/PlistBuddy -c "Print CFBundleVersion" Resources/Info.plist 2>/dev/null || echo "0.0.0")
 ENTITLEMENTS := Resources/SweetMX.entitlements
@@ -26,7 +27,7 @@ LOCAL_INSTALLER := scripts/install-local.swift
 # paths so it locates the repository root from its compile-time path.
 ICON_GENERATOR := scripts/icons
 ICON_SOURCES := $(abspath $(wildcard $(ICON_GENERATOR)/*.swift))
-ICON_BUILD_DIR := .build/icons
+ICON_BUILD_DIR := $(BUILD_ROOT)/icons
 ICON_BINARY := $(ICON_BUILD_DIR)/render-icons
 # Local builds sign with a stable self-signed identity so macOS retains privacy
 # grants across rebuilds; read only inside `bundle` so lint/test skip Keychain.
@@ -42,7 +43,7 @@ PROFILE_SCRIPT := scripts/profile-app.swift
 # `Sources` spans every target so style, SAST, and duplication cover new targets.
 SWIFT_STYLE_PATHS := Package.swift Sources Tests $(PROFILE_SCRIPT) $(LOCAL_INSTALLER) $(ICON_GENERATOR)
 # Dedicated benchmark scratch avoids forcing full rebuilds of plain `.build/release`.
-BENCHMARK_SCRATCH := .build/benchmark
+BENCHMARK_SCRATCH := $(BUILD_ROOT)/benchmark
 BENCHMARK_FLAGS := -c release -Xswiftc -enable-testing --scratch-path $(BENCHMARK_SCRATCH)
 BENCHMARK_FILTER := SweetMXBenchmarks
 BENCHMARK_RESULTS := $(BENCHMARK_SCRATCH)/results.json
@@ -63,7 +64,7 @@ WM_SCENARIOS = WM_SCENARIO_TIMEOUT=$(WM_SCENARIO_TIMEOUT) WM_FUZZ_TIMEOUT=$(WM_F
 DATA_FOLDER_NAME := $(APP_NAME)
 PROFILE_SECONDS := 10
 TRACE_SECONDS := 30
-TRACE_DIR := .build/profiles
+TRACE_DIR := $(BUILD_ROOT)/profiles
 TRACE_TEMPLATE := Time Profiler
 SWIFT_SCAN_TIMEOUT := 120
 # Includes Resources to catch entitlements or Info.plist keys weakening ATS/runtime.
@@ -350,6 +351,6 @@ version-bump:
 clean: stop
 	@echo "$(BLUE)Cleaning build artifacts...$(NC)"
 	@swift package clean 2>/dev/null || true
-	@rm -rf .build .swiftpm build DerivedData *.xcodeproj xcuserdata *.dSYM *.dSYM.zip
+	@rm -rf "$(BUILD_ROOT)" .swiftpm build DerivedData *.xcodeproj xcuserdata *.dSYM *.dSYM.zip
 	@find . -name ".DS_Store" -delete 2>/dev/null || true
 	@echo "$(GREEN)Cleaned$(NC)"

@@ -84,7 +84,7 @@ make check-notarize ID=b9976e01-0b7d-4f0a-9a61-79d65ef0731a
 xcrun notarytool log <ID> --keychain-profile "SweetMX-Notarize"
 ```
 
-Each submission records Apple's JSON answer in `.build/release/notarize/`
+Each submission records Apple's JSON answer in `.build/packaging/notarize/`
 (`app.json` for the app, `dmg.json` for the disk image) outside `dist/`.
 
 ### Common Notarization Issues
@@ -123,11 +123,11 @@ Build definitions are split across two Make files (both pinned by
 `$(APP_TICKET)`. Packaging reuses an existing notarized bundle only when every
 file in `RELEASE_INPUTS` (`Makefile`, `release.mk`, `scripts/bundle-app.sh`,
 `Package.swift`, `Package.resolved`, `Sources`, `Resources`, `scripts/icons`)
-matches `.build/release-inputs.sha256`. Running `make bundle`,
+matches `.build/packaging/release-inputs.sha256`. Running `make bundle`,
 `make run`, `make install`, `make sign`, or `make notary-check` rebuilds the
 bundle and removes the ticket, so the next package target notarizes again.
-Packages are staged in `.build/release/package-work/` and moved into
-`.build/release/dist/` only when complete.
+Packages are staged in `.build/packaging/package-work/` and moved into
+`.build/packaging/dist/` only when complete.
 
 ---
 
@@ -237,7 +237,7 @@ git push origin --delete v1.2.0
 ### Homebrew Still Installs the Old Version
 
 Re-publish the cask for the released version. If it reports `"released image
-differs"`, remove the stale local `.dmg` in `.build/release/dist/` first:
+differs"`, remove the stale local `.dmg` in `.build/packaging/dist/` first:
 
 ```bash
 make cask VERSION=1.2.0

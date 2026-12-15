@@ -8,8 +8,11 @@
 
 # --- Release Configuration ---
 
+# Dedicated packaging root outside $(BUILD_DIR) so SwiftPM's `.build/release`
+# symlink replacement on clean release builds cannot wipe release state.
+RELEASE_WORK_DIR := $(BUILD_ROOT)/packaging
 # Finished release artifacts only; work happens in PACKAGE_WORK_DIR first.
-DIST_DIR := $(BUILD_DIR)/dist
+DIST_DIR := $(RELEASE_WORK_DIR)/dist
 ZIP_NAME := $(APP_NAME)-v$(VERSION)-macOS.zip
 DMG_NAME := $(APP_NAME)-v$(VERSION)-macOS.dmg
 # Real files, not phony targets, so repeated dist/release never resubmits to Apple.
@@ -38,10 +41,10 @@ RELEASE_PREFLIGHT = RELEASE_TOOLS="$(RELEASE_TOOLS)" TEAM_ID="$(TEAM_ID)" \
 	bash "$(RELEASE_PREFLIGHT_SCRIPT)"
 DMG_PACKAGER := scripts/package-dmg.sh
 # Staging area moved to DIST_DIR only once artifacts are sealed and stapled.
-PACKAGE_WORK_DIR := $(BUILD_DIR)/package-work
+PACKAGE_WORK_DIR := $(RELEASE_WORK_DIR)/package-work
 SUBMISSION_ZIP := $(PACKAGE_WORK_DIR)/$(APP_NAME)-notarize.zip
 # Records Apple's JSON response per attempt outside DIST_DIR.
-NOTARIZE_ANSWER_DIR := $(BUILD_DIR)/notarize
+NOTARIZE_ANSWER_DIR := $(RELEASE_WORK_DIR)/notarize
 APP_NOTARIZE_ANSWER := $(NOTARIZE_ANSWER_DIR)/app.json
 DMG_NOTARIZE_ANSWER := $(NOTARIZE_ANSWER_DIR)/dmg.json
 # Ticket file `stapler` writes into the bundle; removed on every `make bundle`.
@@ -52,8 +55,7 @@ REQUIRE_APP_TICKET = { codesign --verify --strict --deep "$(APP_BUNDLE)" && \
 	echo "$(RED)ERROR: $(APP_BUNDLE) is not the app Apple notarized; run 'make notarize'$(NC)" >&2; exit 1; }
 # Everything that can change bundle bytes; keep in step with build, bundle, sign.
 RELEASE_INPUTS := Makefile $(RELEASE_MAKEFILE) $(BUNDLE_SCRIPT) Package.swift Package.resolved Sources Resources $(ICON_GENERATOR)
-# Kept outside $(BUILD_DIR) because SwiftPM replaces .build/release with a symlink on clean release builds.
-RELEASE_INPUTS_STAMP := .build/release-inputs.sha256
+RELEASE_INPUTS_STAMP := $(RELEASE_WORK_DIR)/release-inputs.sha256
 RELEASE_INPUTS_CHECK := bash scripts/release-inputs.sh
 # Exit status from scripts/release-inputs.sh `current` when inputs drifted.
 RELEASE_INPUTS_CHANGED := 3
@@ -70,7 +72,7 @@ HOMEBREW_CASK_SCRIPT = CASK_VERSION="$(VERSION)" CASK_TEMPLATE="$(HOMEBREW_CASK_
 	CASK_LOCAL_DMG="$(DMG_PATH)" \
 	CASK_TAP_REPO="$(HOMEBREW_TAP_REPO)" \
 	bash scripts/publish-homebrew-cask.sh
-CASK_RENDER_DIR := $(BUILD_DIR)/cask
+CASK_RENDER_DIR := $(RELEASE_WORK_DIR)/cask
 
 # Kept here so release help stays in step with targets defined in this file.
 HELP_RELEASE = \

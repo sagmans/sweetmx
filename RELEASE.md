@@ -172,7 +172,7 @@ make dist
 ```
 
 Reuses the stapled app from step 4 to create the `.zip` and signs, notarizes,
-and staples the `.dmg` into `.build/release/dist/`.
+and staples the `.dmg` into `.build/packaging/dist/`.
 
 ### 6. Tag, Upload, and Publish the Cask
 
@@ -204,7 +204,7 @@ Users install SweetMX via `brew install --cask sagmans/tap/sweetmx` from
 
 1. Download the released `.dmg` from GitHub.
 2. Verify its Developer ID signature and stapled notarization ticket.
-3. Compute its SHA-256 (matching `.build/release/dist/` if present locally).
+3. Compute its SHA-256 (matching `.build/packaging/dist/` if present locally).
 4. Render `packaging/homebrew/sweetmx.rb.template` with version and checksum.
 5. Sign, commit, and push the update to the tap (requires SSH push access in
    `ssh-agent` and a local signing key).
@@ -253,7 +253,7 @@ Signing & Notarization:
 [ ] Disk image signed, submitted, Accepted, and ticket stapled
 
 Packaging & Publication:
-[ ] .zip and .dmg created in .build/release/dist/
+[ ] .zip and .dmg created in .build/packaging/dist/
 [ ] Signed git tag created and pushed; GitHub release assets uploaded
 [ ] Homebrew cask published to sagmans/homebrew-tap
 
