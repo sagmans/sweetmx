@@ -20,12 +20,12 @@ enum SnapshotTestHarness {
         }
     }
 
-    private enum EnvironmentKey {
+    private nonisolated enum EnvironmentKey {
         static let ci = "CI"
         static let recordSnapshots = "RECORD_SNAPSHOTS"
     }
 
-    private enum EnvironmentValue {
+    private nonisolated enum EnvironmentValue {
         static let ciEnabled = "true"
         static let recordValues: Set<String> = ["1", "true"]
     }
@@ -52,7 +52,7 @@ enum SnapshotTestHarness {
     }
 
     /// Skips snapshot suites in CI where font metrics and display rendering differ from dev Macs.
-    static func skipIfCI() throws {
+    nonisolated static func skipIfCI() throws {
         try XCTSkipIf(
             ProcessInfo.processInfo.environment[EnvironmentKey.ci] == EnvironmentValue.ciEnabled,
             "Snapshot tests are skipped in CI due to environment-specific rendering differences."
