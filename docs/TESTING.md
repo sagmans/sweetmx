@@ -44,7 +44,8 @@ oracles, live desktop checks, and real-app Quick Scratchpad dogfooding:
 ```text
 SweetMX/
 ├── Sources/SweetMX/
-│   ├── App/                 # main, AppDelegate, AppStatusMenuController, AppTelemetry, hotkeys
+│   ├── main.swift           # Executable entry point
+│   ├── App/                 # AppDelegate, AppStatusMenuController, AppTelemetry, hotkeys, relaunch/login
 │   ├── Clipboard/           # ClipboardLimits, ClipboardItem, ClipboardHistoryStore, ClipboardManager, replay
 │   ├── Search/              # FuzzyMatcher, ApplicationIndexer, SearchService, scan roots, recents
 │   ├── Settings/            # AppSettingsSnapshot, AppSettingsReconciler, AppSettingsStore, migration
@@ -117,6 +118,7 @@ swift test --enable-code-coverage
 | `ClipboardManagerTests.swift` | `ClipboardManager` | Capture pace, deduplication, limits, privacy filters |
 | `ClipboardManagerPersistenceAndSearchTests.swift` | `ClipboardHistoryStore` | Atomic persistence, image payloads, archive migration, search |
 | `LegacyDataMigrationTests.swift` | `LegacyDataMigration` | One-time migration from Bitekey and AppleBox |
+| `AppSettingsStoreTests.swift` | `AppSettingsStore`, `AppSettingsReconciler` | Schema validation, defaults sync, launch-arg overrides, corrupt/unsafe file FSM |
 | `MarkdownSyntaxEditingTests.swift` | `MarkdownSyntax`, `MarkdownEditing`, `MarkdownTaskTree` | CommonMark fences, inline links, checkbox edits, subtree clear |
 | `FocusTrackerTests.swift` | `FocusTracker`, `CloseFallbackLedger` | Grace deadlines, activation bounce suppression, close recovery |
 | `TouchGestureTests.swift` | `Touch`, `TouchMonitor`, `SystemGestureConflict` | Fail-closed loader fallback, latch rules, conflict detection |

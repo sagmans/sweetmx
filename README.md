@@ -258,10 +258,10 @@ disk use of the running app. See [docs/PERFORMANCE.md](docs/PERFORMANCE.md).
 
 ## Project Structure
 
-- `Sources/SweetMX/` - Domain-grouped app target:
-  - `App/` - Entry point (`main.swift`), `AppDelegate.swift`,
-    `AppStatusMenuController.swift`, `AppTelemetry.swift`, global hotkeys, and
-    relaunch/login helpers
+- `Sources/SweetMX/` - Domain-grouped app target (`main.swift` entry point at
+  root):
+  - `App/` - `AppDelegate.swift`, `AppStatusMenuController.swift`,
+    `AppTelemetry.swift`, global hotkeys, and relaunch/login helpers
   - `Clipboard/` - `@MainActor` `ClipboardManager.swift`, `ClipboardHistoryStore.swift`,
     clip models, image storage, search index, and replay
   - `Search/` - `FuzzyMatcher.swift`, `ApplicationIndexer.swift`,

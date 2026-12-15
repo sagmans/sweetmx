@@ -35,7 +35,7 @@ shared window manager code in `WMCore` so `make duplication` stays clean.
 `Sources/SweetMX/` is grouped by domain so every target maintains an acyclic
 intra-target file dependency graph:
 
-- `App/` — entry point (`main.swift`), `AppDelegate.swift`,
+- Root (`main.swift`) and `App/` — `AppDelegate.swift`,
   `AppStatusMenuController.swift`, `AppTelemetry.swift`, hotkeys, relaunch, and
   login item menu.
 - `Clipboard/` — strict DAG: `ClipboardLimits` -> `ClipboardImageStore` ->
