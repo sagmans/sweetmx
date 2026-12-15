@@ -233,12 +233,15 @@ final class LegacyDataMigrationTests: XCTestCase {
         XCTAssertNil(fileSystem.existingFiles[newFolder.path])
     }
 
-    func testCopyThatIsNotDirectoryIsRemovedAndFails() {
-        // The wrapper reports the copy as a non-directory, standing in for a copy that yielded a file or link.
+    func testCopyThatIsNotDirectoryIsRemovedAndFails() throws {
+        // The hook marks the copied temp path as a non-directory, standing in for a copy that yielded a file or link.
         addLegacyFolder()
-        let migration = LegacyDataMigration(fileSystem: NonDirectoryCopyFileSystem(base: fileSystem), preferences: preferences, legacyPreferences: [legacyPreferences])
+        let fs = try XCTUnwrap(fileSystem)
+        fs.onCopyItem = { _, destination in
+            fs.itemKinds[destination.path] = .other
+        }
 
-        guard case .failed = migration.run().folder else { return XCTFail("expected failed") }
+        guard case .failed = makeMigration().run().folder else { return XCTFail("expected failed") }
         XCTAssertEqual(fileSystem.moveItemCalls.count, 0)
         XCTAssertTrue(fileSystem.removeItemCalls.contains { $0.lastPathComponent.hasPrefix(LegacyDataMigration.tempPrefix) })
     }
@@ -297,120 +300,5 @@ final class LegacyDataMigrationTests: XCTestCase {
         guard case .failed = report.folder else { return XCTFail("expected failed") }
         XCTAssertEqual(report.preferences, .done)
         XCTAssertEqual(preferences.string(forKey: Fixture.shortcutKey), Fixture.legacyShortcut)
-    }
-}
-
-/// Wraps the mock so a copy leaves the temp path present but not a real directory, which is how a
-/// copy that produced a file or link would look to the post-copy check.
-private final nonisolated class NonDirectoryCopyFileSystem: FileSystemProtocol, @unchecked Sendable {
-    private let base: MockFileSystem
-
-    init(base: MockFileSystem) {
-        self.base = base
-    }
-
-    var homeDirectoryForCurrentUser: URL {
-        base.homeDirectoryForCurrentUser
-    }
-
-    func displayName(atPath path: String) -> String {
-        base.displayName(atPath: path)
-    }
-
-    func urls(for directory: FileManager.SearchPathDirectory, in mask: FileManager.SearchPathDomainMask) -> [URL] {
-        base.urls(for: directory, in: mask)
-    }
-
-    func fileExists(atPath path: String) -> Bool {
-        base.fileExists(atPath: path)
-    }
-
-    func fileExists(atPath path: String, isDirectory: UnsafeMutablePointer<ObjCBool>?) -> Bool {
-        base.fileExists(atPath: path, isDirectory: isDirectory)
-    }
-
-    func contentsOfDirectory(at url: URL, includingPropertiesForKeys keys: [URLResourceKey]?, options mask: FileManager.DirectoryEnumerationOptions, limit: Int) throws -> [URL] {
-        try base.contentsOfDirectory(at: url, includingPropertiesForKeys: keys, options: mask, limit: limit)
-    }
-
-    func isApplicationSearchFolder(at url: URL) -> Bool {
-        base.isApplicationSearchFolder(at: url)
-    }
-
-    func isApplicationBundle(at url: URL) -> Bool {
-        base.isApplicationBundle(at: url)
-    }
-
-    func createDirectory(at url: URL, withIntermediateDirectories createIntermediates: Bool, attributes: [FileAttributeKey: Any]?) throws {
-        try base.createDirectory(at: url, withIntermediateDirectories: createIntermediates, attributes: attributes)
-    }
-
-    func contents(atPath path: String) -> Data? {
-        base.contents(atPath: path)
-    }
-
-    func createFile(atPath path: String, contents data: Data?, attributes attr: [FileAttributeKey: Any]?) -> Bool {
-        base.createFile(atPath: path, contents: data, attributes: attr)
-    }
-
-    func write(_ data: Data, to url: URL, options: Data.WritingOptions) throws {
-        try base.write(data, to: url, options: options)
-    }
-
-    func readPrivateFile(at url: URL, maximumBytes: Int) throws -> Data? {
-        try base.readPrivateFile(at: url, maximumBytes: maximumBytes)
-    }
-
-    func writePrivateFile(_ data: Data, to url: URL) throws {
-        try base.writePrivateFile(data, to: url)
-    }
-
-    func removePrivateFile(at url: URL) throws {
-        try base.removePrivateFile(at: url)
-    }
-
-    func itemKind(at url: URL) throws -> FileItemKind {
-        try base.itemKind(at: url)
-    }
-
-    func moveItem(at source: URL, to destination: URL) throws {
-        try base.moveItem(at: source, to: destination)
-    }
-
-    func removeItem(at url: URL) throws {
-        try base.removeItem(at: url)
-    }
-
-    func trashItem(at url: URL) throws -> URL? {
-        try base.trashItem(at: url)
-    }
-
-    func isWritableDirectory(at url: URL) -> Bool {
-        base.isWritableDirectory(at: url)
-    }
-
-    func isSymbolicLink(at url: URL) -> Bool {
-        base.isSymbolicLink(at: url)
-    }
-
-    func resolvingSymlinks(_ url: URL) -> URL {
-        base.resolvingSymlinks(url)
-    }
-
-    func isSameItem(_ first: URL, as second: URL) -> Bool {
-        base.isSameItem(first, as: second)
-    }
-
-    func readData(at url: URL, maxBytes: Int) -> Data? {
-        base.readData(at: url, maxBytes: maxBytes)
-    }
-
-    func allocatedSize(at url: URL, limit: Int) -> Int64? {
-        base.allocatedSize(at: url, limit: limit)
-    }
-
-    func copyItem(at source: URL, to destination: URL) throws {
-        try base.copyItem(at: source, to: destination)
-        base.itemKinds[destination.path] = .other
     }
 }
