@@ -105,9 +105,9 @@
             ) { variant in
                 await harness.loadDocument(doc, selection: NSRange(location: 0, length: 0))
                 let zones = [
-                    harness.makeContrastZone(name: "heading", forUTF16Line: 0, isDark: variant.dark),
-                    harness.makeContrastZone(name: "body", forUTF16Line: 2, isDark: variant.dark),
-                    harness.makeContrastZone(name: "code", forUTF16Line: 7, isDark: variant.dark),
+                    ScratchpadDogfoodMetrics.makeContrastZone(name: "heading", forUTF16Line: 0, in: harness.textView, isDark: variant.dark),
+                    ScratchpadDogfoodMetrics.makeContrastZone(name: "body", forUTF16Line: 2, in: harness.textView, isDark: variant.dark),
+                    ScratchpadDogfoodMetrics.makeContrastZone(name: "code", forUTF16Line: 7, in: harness.textView, isDark: variant.dark),
                 ].compactMap(\.self)
                 let shot = await harness.captureScreenshot(named: "\(id)_\(variant.tag)", contrastZones: zones)
                 return (shot.path.map { [$0] } ?? [], shot.metrics)

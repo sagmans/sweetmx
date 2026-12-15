@@ -1,52 +1,16 @@
 // Real-app interaction driver for Quick Scratchpad dogfood scenarios.
 //
 // Drives `ScratchpadController`, `ScratchpadPanel`, `ScratchpadTextView`, and `ScratchpadStore`
-// through real AppKit input events, appearance toggles, panel resizes, scrolling, and Retina capture.
+// through real AppKit input events, appearance toggles, panel resizes, scrolling, private
+// pasteboards, and Retina captures. Scenario runner templates live in
+// `ScratchpadDogfoodScenarioRunner.swift`.
 
 #if DEBUG
     import AppKit
     import Foundation
 
-    /// Shared scenario execution harness operating on the live isolated `ScratchpadPanel`.
+    /// Live AppKit window, input, scroll, and capture driver operating on the isolated `ScratchpadPanel`.
     final class ScratchpadDogfoodHarness {
-        struct VariantMetadata {
-            let appearance: String
-            let backdrop: String
-            let panelSize: String
-        }
-
-        /// One panel configuration inside a multi-variant dogfood scenario.
-        struct ScenarioVariant {
-            let tag: String
-            let size: CGSize
-            let dark: Bool
-            let backdrop: ScratchpadDogfoodBackdrop?
-
-            init(
-                tag: String,
-                size: CGSize = ScratchpadDogfoodThreshold.defaultPanelSize,
-                dark: Bool = true,
-                backdrop: ScratchpadDogfoodBackdrop? = nil
-            ) {
-                self.tag = tag
-                self.size = size
-                self.dark = dark
-                self.backdrop = backdrop
-            }
-
-            var resolvedBackdrop: ScratchpadDogfoodBackdrop {
-                backdrop ?? (dark ? .cleanDark : .cleanLight)
-            }
-
-            var appearanceLabel: String {
-                dark ? "dark" : "light"
-            }
-
-            var sizeLabel: String {
-                "\(Int(size.width))x\(Int(size.height))"
-            }
-        }
-
         let configuration: ScratchpadDogfoodConfiguration
         let controller: ScratchpadController
         let preferences: UserDefaults
@@ -56,7 +20,9 @@
         let capture: ScratchpadDogfoodCapture
 
         private(set) var scenarioReports: [DogfoodScenarioJSON] = []
-        private var lastMetadata = VariantMetadata(appearance: "dark", backdrop: "cleanDark", panelSize: "440x520")
+        private(set) var lastPanelSize: CGSize = ScratchpadDogfoodThreshold.defaultPanelSize
+        private(set) var lastDarkAppearance = true
+        private(set) var lastBackdrop: ScratchpadDogfoodBackdrop = .cleanDark
 
         init(
             configuration: ScratchpadDogfoodConfiguration,
@@ -73,6 +39,11 @@
             self.backdropWindow = backdropWindow
             self.backdropView = backdropView
             capture = ScratchpadDogfoodCapture(outputDir: configuration.outputDir)
+        }
+
+        /// Appends one completed scenario report recorded by `ScratchpadDogfoodScenarioRunner`.
+        func appendScenarioReport(_ report: DogfoodScenarioJSON) {
+            scenarioReports.append(report)
         }
 
         var panel: ScratchpadPanel {
@@ -98,21 +69,16 @@
             return tv
         }
 
-        func shouldRun(_ scenarioID: String) -> Bool {
-            configuration.matches(scenarioID: scenarioID)
-        }
-
+        /// Positions the panel and controlled Liquid Glass backdrop for the requested size and appearance.
         func configure(
             size: CGSize = ScratchpadDogfoodThreshold.defaultPanelSize,
             dark: Bool = true,
             backdrop: ScratchpadDogfoodBackdrop? = nil
         ) async {
             let resolvedBackdrop = backdrop ?? (dark ? .cleanDark : .cleanLight)
-            lastMetadata = VariantMetadata(
-                appearance: dark ? "dark" : "light",
-                backdrop: resolvedBackdrop.rawValue,
-                panelSize: "\(Int(size.width))x\(Int(size.height))"
-            )
+            lastPanelSize = size
+            lastDarkAppearance = dark
+            lastBackdrop = resolvedBackdrop
 
             controller.show()
             let activePanel = panel
@@ -137,6 +103,7 @@
             await settleLayout()
         }
 
+        /// Loads Markdown text directly into the editor, positions the selection, and settles layout.
         func loadDocument(_ markdown: String, selection: NSRange? = nil) async {
             let tv = textView
             tv.loadDocumentText(markdown, moveCaretToEnd: false)
@@ -327,181 +294,6 @@
             ]
             metrics.append(contentsOf: result.contrastMetrics)
             return (result.relativePath, metrics)
-        }
-
-        func recordScenario(
-            id: String,
-            group: String,
-            title: String,
-            metadata: VariantMetadata? = nil,
-            screenshots: [String],
-            metrics: [DogfoodMetricJSON]
-        ) {
-            let resolved = metadata ?? lastMetadata
-            let allPassed = !metrics.isEmpty && metrics.allSatisfy(\.passed)
-            scenarioReports.append(DogfoodScenarioJSON(
-                id: id,
-                group: group,
-                title: title,
-                appearance: resolved.appearance,
-                backdrop: resolved.backdrop,
-                panelSize: resolved.panelSize,
-                passed: allPassed,
-                screenshots: screenshots,
-                metrics: metrics
-            ))
-        }
-
-        /// Runs a filtered scenario after configuring the panel and records its collected evidence.
-        func runScenario(
-            id: String,
-            group: String,
-            title: String,
-            size: CGSize = ScratchpadDogfoodThreshold.defaultPanelSize,
-            dark: Bool = true,
-            backdrop: ScratchpadDogfoodBackdrop? = nil,
-            body: () async -> (screenshots: [String], metrics: [DogfoodMetricJSON])
-        ) async {
-            guard shouldRun(id) else { return }
-            await configure(size: size, dark: dark, backdrop: backdrop)
-            let result = await body()
-            recordScenario(id: id, group: group, title: title, screenshots: result.screenshots, metrics: result.metrics)
-        }
-
-        /// Runs a document-centric scenario with one Retina screenshot and caller-provided metrics.
-        func runDocumentScenario(
-            id: String,
-            group: String,
-            title: String,
-            doc: String,
-            size: CGSize = ScratchpadDogfoodThreshold.defaultPanelSize,
-            dark: Bool = true,
-            selection: NSRange = NSRange(location: 0, length: 0),
-            contrastLines: [(name: String, line: Int)] = [],
-            evaluate: () -> [DogfoodMetricJSON]
-        ) async {
-            await runScenario(id: id, group: group, title: title, size: size, dark: dark) {
-                await loadDocument(doc, selection: selection)
-                let zones = contrastLines.compactMap { makeContrastZone(name: $0.name, forUTF16Line: $0.line, isDark: dark) }
-                let shot = await captureScreenshot(named: id, contrastZones: zones)
-                var metrics = evaluate()
-                metrics.append(contentsOf: shot.metrics)
-                return (shot.path.map { [$0] } ?? [], metrics)
-            }
-        }
-
-        /// Runs a filtered multi-variant scenario, synthesizing metadata and prefixing per-variant metrics.
-        func runVariantScenario(
-            id: String,
-            group: String,
-            title: String,
-            variants: [ScenarioVariant],
-            postCapture: (() async -> [DogfoodMetricJSON])? = nil,
-            body: (ScenarioVariant) async -> (screenshots: [String], metrics: [DogfoodMetricJSON])
-        ) async {
-            guard shouldRun(id) else { return }
-            var shots: [String] = []
-            var metrics: [DogfoodMetricJSON] = []
-            let shouldPrefix = variants.count > 1
-            for variant in variants {
-                await configure(size: variant.size, dark: variant.dark, backdrop: variant.backdrop)
-                let result = await body(variant)
-                shots.append(contentsOf: result.screenshots)
-                if shouldPrefix {
-                    metrics.append(contentsOf: result.metrics.map { $0.prefixed(with: variant.tag) })
-                } else {
-                    metrics.append(contentsOf: result.metrics)
-                }
-            }
-            if let postCapture {
-                await metrics.append(contentsOf: postCapture())
-            }
-            recordScenario(
-                id: id,
-                group: group,
-                title: title,
-                metadata: Self.synthesizeMetadata(from: variants),
-                screenshots: shots,
-                metrics: metrics
-            )
-        }
-
-        /// Runs one document across both Dark and Light appearances and aggregates all metrics.
-        func runDualAppearanceScenario(
-            id: String,
-            group: String,
-            title: String,
-            doc: String,
-            caretAtEnd: Bool = false,
-            contrastLine: Int? = nil,
-            evaluate: (Bool) -> [DogfoodMetricJSON],
-            postCapture: (() async -> [DogfoodMetricJSON])? = nil
-        ) async {
-            let sel = caretAtEnd ? NSRange(location: (doc as NSString).length, length: 0) : NSRange(location: 0, length: 0)
-            let variants = [
-                ScenarioVariant(tag: "dark", dark: true),
-                ScenarioVariant(tag: "light", dark: false),
-            ]
-            await runVariantScenario(id: id, group: group, title: title, variants: variants, postCapture: postCapture) { variant in
-                await loadDocument(doc, selection: sel)
-                let zones = contrastLine.flatMap { makeContrastZone(name: "line", forUTF16Line: $0, isDark: variant.dark) }.map { [$0] } ?? []
-                let shot = await captureScreenshot(named: "\(id)_\(variant.tag)", contrastZones: zones)
-                return (shot.path.map { [$0] } ?? [], evaluate(variant.dark) + shot.metrics)
-            }
-        }
-
-        private static func synthesizeMetadata(from variants: [ScenarioVariant]) -> VariantMetadata {
-            VariantMetadata(
-                appearance: uniqueOrdered(variants.map(\.appearanceLabel)).joined(separator: "+"),
-                backdrop: uniqueOrdered(variants.map(\.resolvedBackdrop.rawValue)).joined(separator: "+"),
-                panelSize: uniqueOrdered(variants.map(\.sizeLabel)).joined(separator: "/")
-            )
-        }
-
-        private static func uniqueOrdered(_ values: [String]) -> [String] {
-            var seen: Set<String> = []
-            return values.filter { seen.insert($0).inserted }
-        }
-
-        func makeContrastZone(
-            name: String,
-            forUTF16Line lineIndex: Int,
-            isDark: Bool,
-            minRatio: Double = ScratchpadDogfoodThreshold.minTextContrastRatio
-        ) -> DogfoodContrastZone? {
-            let tv = textView
-            let snapshot = tv.debugGeometrySnapshot()
-            guard snapshot.parsedLines.indices.contains(lineIndex) else { return nil }
-            let line = snapshot.parsedLines[lineIndex]
-            guard line.range.length > 0,
-                  let layoutManager = tv.layoutManager,
-                  let textContainer = tv.textContainer
-            else { return nil }
-            layoutManager.ensureLayout(for: textContainer)
-            let glyphs = layoutManager.glyphRange(forCharacterRange: line.range, actualCharacterRange: nil)
-            guard glyphs.length > 0 else { return nil }
-            let used = layoutManager.lineFragmentUsedRect(forGlyphAt: glyphs.location, effectiveRange: nil)
-            let origin = tv.textContainerOrigin
-            let t = ScratchpadDogfoodThreshold.self
-            let textRectTV = NSRect(
-                x: origin.x + used.minX,
-                y: origin.y + used.minY,
-                width: min(used.width, t.contrastSampleMaxWidth),
-                height: used.height
-            )
-            let bgRectTV = NSRect(
-                x: max(origin.x + used.maxX + t.contrastBackgroundGapX, tv.bounds.width - t.contrastBackgroundRightMargin),
-                y: origin.y + used.minY + t.contrastBackgroundInsetY,
-                width: t.contrastBackgroundWidth,
-                height: max(t.contrastBackgroundMinHeight, used.height - t.contrastBackgroundInsetY * ScratchpadTokens.Editor.pairFactor)
-            )
-            return DogfoodContrastZone(
-                name: name,
-                textRect: ScratchpadDogfoodMetrics.panelTopLeftRect(fromTextViewRect: textRectTV, in: tv, panel: panel),
-                backgroundRect: ScratchpadDogfoodMetrics.panelTopLeftRect(fromTextViewRect: bgRectTV, in: tv, panel: panel),
-                isDarkAppearance: isDark,
-                minRatio: minRatio
-            )
         }
     }
 #endif

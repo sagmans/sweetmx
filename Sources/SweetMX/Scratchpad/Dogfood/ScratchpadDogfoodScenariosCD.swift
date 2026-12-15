@@ -121,7 +121,9 @@
                 Trailing paragraph directly below the fenced block.
                 """
                 await harness.loadDocument(doc, selection: NSRange(location: 0, length: 0))
-                let zones = [harness.makeContrastZone(name: "code_body", forUTF16Line: 2, isDark: dark)].compactMap(\.self)
+                let zones = [
+                    ScratchpadDogfoodMetrics.makeContrastZone(name: "code_body", forUTF16Line: 2, in: harness.textView, isDark: dark),
+                ].compactMap(\.self)
                 let inactiveShot = await harness.captureScreenshot(named: "\(id)_inactive", contrastZones: zones)
                 var metrics = ScratchpadDogfoodMetrics.measureCodeBlocks(in: harness.textView, expectedCardCount: 1, expectInactiveFencesCollapsed: true) + inactiveShot.metrics
 
