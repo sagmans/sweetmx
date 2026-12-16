@@ -19,8 +19,15 @@
 #
 # Each <input> is a file or a folder. It fails closed: an input that is
 # missing or cannot be read stops the command, and a stamp that is missing
-# counts as "not current".
+# counts as "not current". `record` and `current` also fold the resolved
+# `TEAM_ID` and `DEVELOPER_ID` (from `scripts/release-env.sh`) into the hash
+# without writing either identifier to the stamp file, so changing signing
+# identity invalidates any cached notarized bundle.
 set -euo pipefail
+
+script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
+# shellcheck source-path=SCRIPTDIR source=./release-env.sh
+. "$script_dir/release-env.sh"
 
 readonly PENDING_SUFFIX='.pending'
 # Finder writes this file into folders on its own; it is never an input.
@@ -36,18 +43,21 @@ fail() {
 	exit 1
 }
 
-# One hash over the sorted list of "hash  path" lines, so a renamed, added or
-# deleted file changes it as much as an edited one.
+# One hash over the resolved signing identity plus the sorted list of
+# "hash  path" lines, so a renamed, added, deleted, or re-signed input all
+# invalidate the cached bundle without storing signing identifiers in plaintext.
 fingerprint() {
 	local input
 	for input in "$@"; do
 		[ -e "$input" ] || fail "release input not found: $input"
 	done
-	find "$@" -type f ! -name "$IGNORED_NAME" -print0 |
-		LC_ALL=C sort -z |
-		xargs -0 shasum -a "$HASH_BITS" |
-		shasum -a "$HASH_BITS" |
-		cut -d ' ' -f 1
+	load_release_env TEAM_ID DEVELOPER_ID
+	{
+		printf 'signing-identity\0%s\0%s\0' "$TEAM_ID" "$DEVELOPER_ID"
+		find "$@" -type f ! -name "$IGNORED_NAME" -print0 |
+			LC_ALL=C sort -z |
+			xargs -0 shasum -a "$HASH_BITS"
+	} | shasum -a "$HASH_BITS" | cut -d ' ' -f 1
 }
 
 main() {

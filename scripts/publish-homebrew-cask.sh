@@ -18,12 +18,15 @@
 # Usage:
 #   CASK_VERSION=<x.y.z> CASK_TEMPLATE=<path> CASK_TOKEN=<cask-token> \
 #     CASK_BUNDLE_ID=<bundle-id> CASK_REPO_URL=<https://github.com/owner/repo> \
-#     CASK_TAP_REPO=<owner/homebrew-name> CASK_TEAM_ID=<apple-team-id> \
+#     CASK_TAP_REPO=<owner/homebrew-name> [CASK_TEAM_ID=<apple-team-id>] \
 #     [CASK_LOCAL_DMG=<path>] \
 #     scripts/publish-homebrew-cask.sh render <output-file>
 #   <the same variables> scripts/publish-homebrew-cask.sh publish
 #
-#   <the variables of render, CASK_TEAM_ID not needed> scripts/publish-homebrew-cask.sh check
+#   <the variables of render, TEAM_ID/CASK_TEAM_ID not needed> scripts/publish-homebrew-cask.sh check
+#
+# For `render` and `publish`, `CASK_TEAM_ID` overrides `TEAM_ID`; when unset,
+# `TEAM_ID` is loaded via `scripts/release-env.sh` (environment or `.env`).
 #
 # `check` needs no release: it checks the address in the template, fills the
 # template with a stand-in checksum and runs `brew style` on it, so a template
@@ -36,14 +39,17 @@
 # so the same call works in the release pipeline and later from a clean clone.
 set -euo pipefail
 
-readonly USAGE='usage: CASK_VERSION=<x.y.z> CASK_TEMPLATE=<path> CASK_TOKEN=<token> CASK_BUNDLE_ID=<id> CASK_REPO_URL=<url> CASK_TAP_REPO=<owner/homebrew-name> publish-homebrew-cask.sh check | render <output-file> | publish (render and publish also need CASK_TEAM_ID)'
+script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
+# shellcheck source-path=SCRIPTDIR source=./release-env.sh
+. "$script_dir/release-env.sh"
+
+readonly USAGE='usage: CASK_VERSION=<x.y.z> CASK_TEMPLATE=<path> CASK_TOKEN=<token> CASK_BUNDLE_ID=<id> CASK_REPO_URL=<url> CASK_TAP_REPO=<owner/homebrew-name> publish-homebrew-cask.sh check | render <output-file> | publish (render and publish also need CASK_TEAM_ID or TEAM_ID)'
 readonly VERSION_PATTERN='^[0-9]+\.[0-9]+\.[0-9]+$'
 readonly SHA256_PATTERN='^[0-9a-f]{64}$'
 # The forms that Homebrew and macOS accept; they also keep both values safe
 # as replacement text.
 readonly TOKEN_PATTERN='^[a-z0-9]+(-[a-z0-9]+)*$'
 readonly BUNDLE_ID_PATTERN='^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$'
-readonly TEAM_ID_PATTERN='^[A-Z0-9]{10}$'
 readonly REPO_URL_PATTERN='^https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$'
 # A release asset name: one path part, so the address cannot leave the release.
 readonly ASSET_NAME_PATTERN='^[A-Za-z0-9_.-]+\.dmg$'
@@ -320,7 +326,12 @@ main() {
 		return 0
 	fi
 
-	[[ $team_id =~ $TEAM_ID_PATTERN ]] || fail "CASK_TEAM_ID is not an Apple team ID: '$team_id'"
+	if [ -n "$team_id" ]; then
+		release_env_validate TEAM_ID "$team_id" 'CASK_TEAM_ID'
+	else
+		load_release_env TEAM_ID
+		team_id="$TEAM_ID"
+	fi
 	download_release "$url" "$image"
 	sha256="$(sha256_of "$image")"
 	verify_release "$image" "$url" "$team_id"

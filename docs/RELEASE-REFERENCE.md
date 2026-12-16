@@ -36,7 +36,7 @@ builds (`make sign` / `make ship`) require Developer ID:
 | Property | Local / Ad-Hoc (Not Distributable) | Developer ID (Required for Release) |
 | --- | --- | --- |
 | Signature | `Signature=adhoc` or self-signed | `Authority=Developer ID Application: ...` |
-| Team ID | `not set` | `TeamIdentifier=6C96BU4M82` |
+| Team ID | `not set` | `TeamIdentifier=<TEAM_ID>` |
 | Gatekeeper & Notarization | Blocked; cannot notarize | Approved after notarization |
 
 Check the current bundle signature:
@@ -110,10 +110,11 @@ Build definitions are split across two Make files (both pinned by
 | `release.mk` | Release configuration variables, Developer ID signing, notarization, `.zip`/`.dmg` packaging, Homebrew cask, and `ship` |
 | `scripts/bundle-app.sh` | Builds and seals `SweetMX.app` (path guards, icon catalog compile, stray-executable guard, release-binary check, local signing) and implements `--check` for `make bundle-check`; included in `RELEASE_INPUTS` |
 | `scripts/notary-check.sh` | 9-point Apple notarization readiness verification (`make notary-check`) |
-| `scripts/release-preflight.sh` | 6-point git status, remote tag, tool, cert, profile, and Swift verification (`make preflight`) |
+| `scripts/release-env.sh` | Fail-closed loader and validator for `DEVELOPER_ID` and `TEAM_ID` (sourced by release scripts, with CLI `get` for `make sign`); included in `RELEASE_INPUTS` |
+| `scripts/release-preflight.sh` | 6-point git status, remote tag, tool, cert, profile, app-ticket, and Swift verification (`make preflight`) |
 | `scripts/notarize-artifact.sh` | Unified fail-closed `notarytool submit` + `stapler staple` + `stapler validate` flow for both app and `.dmg` |
 | `scripts/package-dmg.sh` | Stages, creates (`diskutil image`), signs, notarizes, and atomically moves the release `.dmg` |
-| `scripts/release-inputs.sh` | Content-hash fingerprint (`record`, `commit`, `current`) invalidating cached tickets whenever any `RELEASE_INPUTS` file changes |
+| `scripts/release-inputs.sh` | Content-hash fingerprint (`record`, `commit`, `current`) invalidating cached tickets whenever any `RELEASE_INPUTS` file or signing identity changes |
 | `scripts/publish-homebrew-cask.sh` | Renders, `brew style`-checks, verifies against GitHub release `.dmg`, and publishes the cask |
 | `scripts/check-release-binary.sh` | Proves zero `#if DEBUG` control-socket or Scratchpad dogfood symbols/strings ship in Release |
 
@@ -121,12 +122,14 @@ Build definitions are split across two Make files (both pinned by
 
 `$(ZIP_PATH)` and `$(DMG_PATH)` are real file targets depending on
 `$(APP_TICKET)`. Packaging reuses an existing notarized bundle only when every
-file in `RELEASE_INPUTS` (`Makefile`, `release.mk`, `scripts/bundle-app.sh`,
-`Package.swift`, `Package.resolved`, `Sources`, `Resources`, `scripts/icons`)
-matches `.build/packaging/release-inputs.sha256`. Running `make bundle`,
-`make run`, `make install`, `make sign`, or `make notary-check` rebuilds the
-bundle and removes the ticket, so the next package target notarizes again.
-Packages are staged in `.build/packaging/package-work/` and moved into
+file in `RELEASE_INPUTS` (`Makefile`, `release.mk`, `scripts/release-env.sh`,
+`scripts/bundle-app.sh`, `Package.swift`, `Package.resolved`, `Sources`,
+`Resources`, `scripts/icons`) and the resolved `TEAM_ID`/`DEVELOPER_ID` hash
+match `.build/packaging/release-inputs.sha256` (signing identifiers are hashed
+only, never stored in plaintext). Running `make bundle`, `make run`,
+`make install`, `make sign`, or `make notary-check` rebuilds the bundle and
+removes the ticket, so the next package target notarizes again. Packages are
+staged in `.build/packaging/package-work/` and moved into
 `.build/packaging/dist/` only when complete.
 
 ---
@@ -169,8 +172,9 @@ make ship               # Full clean -> preflight -> test -> notarize -> release
 | --- | --- | --- | --- |
 | `VERSION` | `Makefile` | from `Resources/Info.plist` | Release version (override with `VERSION=x.y.z`) |
 | `APP_BUNDLE` | `Makefile` | `.build/release/SweetMX.app` | Target app bundle path (must stay under `.build/*.app`) |
-| `DEVELOPER_ID` | `release.mk` | `Developer ID Application: ...` | Distribution signing identity |
-| `TEAM_ID` | `release.mk` | `6C96BU4M82` | Apple Developer Team ID |
+| `RELEASE_ENV_FILE` | `release.mk` | `.env` | Optional git-ignored dotenv fallback (set empty to require env/CLI only) |
+| `DEVELOPER_ID` | env / `.env` | required for signing | Distribution signing identity (e.g. `Developer ID Application: Name (TEAM_ID)`) |
+| `TEAM_ID` | env / `.env` | required for signing/cask | 10-character Apple Developer Team ID |
 | `NOTARIZE_PROFILE` | `release.mk` | `SweetMX-Notarize` | `notarytool` keychain profile |
 | `NOTARIZE_TIMEOUT` | `release.mk` | `30m` | Wait limit per notarization submission |
 | `NOTES` / `NOTES_FILE` | env / CLI | required for `release`/`ship` | Release notes (`NOTES_FILE` wins if both given) |

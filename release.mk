@@ -20,22 +20,29 @@ ZIP_PATH := $(DIST_DIR)/$(ZIP_NAME)
 DMG_PATH := $(DIST_DIR)/$(DMG_NAME)
 REPO_URL := https://github.com/sagmans/sweetmx
 
-DEVELOPER_ID := Developer ID Application: Ahmet Sercan Sagman (6C96BU4M82)
-TEAM_ID := 6C96BU4M82
-NOTARIZE_PROFILE := SweetMX-Notarize
+# Release signing identifiers come from the environment (or Make CLI overrides),
+# falling back to RELEASE_ENV_FILE (git-ignored `.env` by default) only when a
+# signing, notarization, or publication target actually needs them.
+RELEASE_ENV_FILE ?= .env
+RELEASE_ENV_SCRIPT := scripts/release-env.sh
+DEVELOPER_ID ?=
+TEAM_ID ?=
+NOTARIZE_PROFILE ?= SweetMX-Notarize
+# Pass release identifiers via environment so Make and /bin/sh never expand
+# quotes, backticks, or `$` from env vars or Make CLI overrides.
+export RELEASE_ENV_FILE DEVELOPER_ID TEAM_ID NOTARIZE_PROFILE
 # Shared notarytool submission wait limit across both app and disk image.
 NOTARIZE_TIMEOUT := 30m
 # Bounds credential check in `preflight` so a dead network fails fast.
 NOTARIZE_CREDS_TIMEOUT := 60
 NOTARIZE_CREDS_KILL_AFTER := 5
-NOTARIZE_ENV := NOTARIZE_PROFILE="$(NOTARIZE_PROFILE)" NOTARIZE_TIMEOUT="$(NOTARIZE_TIMEOUT)"
+NOTARIZE_ENV := NOTARIZE_TIMEOUT="$(NOTARIZE_TIMEOUT)"
 NOTARIZE_SCRIPT := scripts/notarize-artifact.sh
 NOTARIZE_ARTIFACT := $(NOTARIZE_ENV) bash $(NOTARIZE_SCRIPT)
 NOTARY_CHECK_SCRIPT := scripts/notary-check.sh
 RELEASE_PREFLIGHT_SCRIPT := scripts/release-preflight.sh
-# Single authority for release tool, certificate, credential, and preflight checks.
-RELEASE_PREFLIGHT = RELEASE_TOOLS="$(RELEASE_TOOLS)" TEAM_ID="$(TEAM_ID)" \
-	DEVELOPER_ID="$(DEVELOPER_ID)" NOTARIZE_PROFILE="$(NOTARIZE_PROFILE)" \
+# Single authority for release tool, certificate, credential, ticket, and preflight checks.
+RELEASE_PREFLIGHT = RELEASE_TOOLS="$(RELEASE_TOOLS)" \
 	NOTARIZE_CREDS_TIMEOUT="$(NOTARIZE_CREDS_TIMEOUT)" \
 	NOTARIZE_CREDS_KILL_AFTER="$(NOTARIZE_CREDS_KILL_AFTER)" \
 	bash "$(RELEASE_PREFLIGHT_SCRIPT)"
@@ -49,12 +56,10 @@ APP_NOTARIZE_ANSWER := $(NOTARIZE_ANSWER_DIR)/app.json
 DMG_NOTARIZE_ANSWER := $(NOTARIZE_ANSWER_DIR)/dmg.json
 # Ticket file `stapler` writes into the bundle; removed on every `make bundle`.
 APP_TICKET := $(APP_BUNDLE)/Contents/CodeResources
-# Refuses packaging if the bundle changed after notarization.
-REQUIRE_APP_TICKET = { codesign --verify --strict --deep "$(APP_BUNDLE)" && \
-	xcrun stapler validate "$(APP_BUNDLE)" >/dev/null; } || { \
-	echo "$(RED)ERROR: $(APP_BUNDLE) is not the app Apple notarized; run 'make notarize'$(NC)" >&2; exit 1; }
+# Refuses packaging if the bundle changed after notarization or belongs to another team.
+REQUIRE_APP_TICKET = $(RELEASE_PREFLIGHT) app-ticket "$(APP_BUNDLE)"
 # Everything that can change bundle bytes; keep in step with build, bundle, sign.
-RELEASE_INPUTS := Makefile $(RELEASE_MAKEFILE) $(BUNDLE_SCRIPT) Package.swift Package.resolved Sources Resources $(ICON_GENERATOR)
+RELEASE_INPUTS := Makefile $(RELEASE_MAKEFILE) $(RELEASE_ENV_SCRIPT) $(BUNDLE_SCRIPT) Package.swift Package.resolved Sources Resources $(ICON_GENERATOR)
 RELEASE_INPUTS_STAMP := $(RELEASE_WORK_DIR)/release-inputs.sha256
 RELEASE_INPUTS_CHECK := bash scripts/release-inputs.sh
 # Exit status from scripts/release-inputs.sh `current` when inputs drifted.
@@ -68,7 +73,7 @@ HOMEBREW_TAP_REPO := $(dir $(HOMEBREW_TAP))homebrew-$(notdir $(HOMEBREW_TAP))
 HOMEBREW_CASK_TEMPLATE := packaging/homebrew/$(HOMEBREW_CASK_TOKEN).rb.template
 HOMEBREW_CASK_SCRIPT = CASK_VERSION="$(VERSION)" CASK_TEMPLATE="$(HOMEBREW_CASK_TEMPLATE)" \
 	CASK_TOKEN="$(HOMEBREW_CASK_TOKEN)" CASK_BUNDLE_ID="$(BUNDLE_ID)" \
-	CASK_REPO_URL="$(REPO_URL)" CASK_TEAM_ID="$(TEAM_ID)" \
+	CASK_REPO_URL="$(REPO_URL)" \
 	CASK_LOCAL_DMG="$(DMG_PATH)" \
 	CASK_TAP_REPO="$(HOMEBREW_TAP_REPO)" \
 	bash scripts/publish-homebrew-cask.sh
@@ -132,9 +137,11 @@ check-notarize-creds:
 # Signs the executable first, then the outer bundle, with identical hardened flags.
 sign: bundle check-cert
 	@echo "$(BLUE)Signing $(APP_BUNDLE)...$(NC)"
-	@set -- --force --options runtime --sign "$(DEVELOPER_ID)" --timestamp; \
+	@set -e; \
+	dev_id="$$(bash "$(RELEASE_ENV_SCRIPT)" get DEVELOPER_ID)"; \
+	set -- --force --options runtime --sign "$$dev_id" --timestamp; \
 	if [ -f "$(ENTITLEMENTS)" ]; then set -- "$$@" --entitlements "$(ENTITLEMENTS)"; fi; \
-	codesign "$$@" "$(APP_BUNDLE)/Contents/MacOS/$(APP_NAME)" && \
+	codesign "$$@" "$(APP_BUNDLE)/Contents/MacOS/$(APP_NAME)"; \
 	codesign "$$@" "$(APP_BUNDLE)"
 	@echo "$(GREEN)Signed: $(APP_BUNDLE)$(NC)"
 	@$(MAKE) verify-sign --no-print-directory
@@ -191,10 +198,10 @@ check-notarize:
 		exit 1; \
 	fi
 	@echo "$(BLUE)Checking notarization status...$(NC)"
-	@xcrun notarytool info "$(ID)" --keychain-profile "$(NOTARIZE_PROFILE)"
+	@xcrun notarytool info "$(ID)" --keychain-profile "$$NOTARIZE_PROFILE"
 	@echo ""
 	@echo "$(BLUE)Fetching detailed log...$(NC)"
-	@xcrun notarytool log "$(ID)" --keychain-profile "$(NOTARIZE_PROFILE)" 2>/dev/null || echo "$(YELLOW)Log not available yet$(NC)"
+	@xcrun notarytool log "$(ID)" --keychain-profile "$$NOTARIZE_PROFILE" 2>/dev/null || echo "$(YELLOW)Log not available yet$(NC)"
 
 notary-check: sign
 	@bash "$(NOTARY_CHECK_SCRIPT)" "$(APP_BUNDLE)"
@@ -212,12 +219,12 @@ $(ZIP_PATH): $(APP_TICKET)
 
 zip: $(ZIP_PATH)
 
-$(DMG_PATH): $(APP_TICKET) $(DMG_PACKAGER) $(NOTARIZE_SCRIPT)
+$(DMG_PATH): $(APP_TICKET) $(DMG_PACKAGER) $(NOTARIZE_SCRIPT) $(RELEASE_ENV_SCRIPT)
 	@$(REQUIRE_APP_TICKET)
 	@echo "$(BLUE)Creating DMG package...$(NC)"
 	@mkdir -p "$(NOTARIZE_ANSWER_DIR)"
 	@$(NOTARIZE_ENV) bash "$(DMG_PACKAGER)" "$(APP_BUNDLE)" Resources/AppIcon.icns \
-		"$(DEVELOPER_ID)" "$(PACKAGE_WORK_DIR)" "$(DMG_NOTARIZE_ANSWER)" "$(DMG_PATH)"
+		"$(PACKAGE_WORK_DIR)" "$(DMG_NOTARIZE_ANSWER)" "$(DMG_PATH)"
 	@echo "$(GREEN)Created: $(DMG_PATH)$(NC)"
 	@ls -lh "$(DMG_PATH)"
 

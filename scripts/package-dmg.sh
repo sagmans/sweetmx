@@ -10,12 +10,13 @@
 #
 # Usage:
 #   NOTARIZE_PROFILE=<keychain-profile> NOTARIZE_TIMEOUT=<duration> \
-#     scripts/package-dmg.sh <app-bundle> <volume-icon> <signing-identity> \
+#     scripts/package-dmg.sh <app-bundle> <volume-icon> \
 #       <work-parent> <answer-file> <output-dmg>
 #
 # <app-bundle> must already carry its notarization ticket; the image only
 # wraps it. <work-parent> is where the private folder is made. <answer-file>
 # and the two environment values go to scripts/notarize-artifact.sh unchanged.
+# `DEVELOPER_ID` is loaded via `scripts/release-env.sh` (environment or `.env`).
 set -euo pipefail
 
 readonly BUNDLE_SUFFIX='.app'
@@ -34,10 +35,12 @@ readonly WORK_TEMPLATE='dmg.XXXXXX'
 readonly STEP_TIMEOUT=300
 # Grace period after that limit before the step is killed, in seconds.
 readonly STEP_KILL_AFTER=10
-readonly USAGE='usage: NOTARIZE_PROFILE=<profile> NOTARIZE_TIMEOUT=<duration> package-dmg.sh <app-bundle> <volume-icon> <signing-identity> <work-parent> <answer-file> <output-dmg>'
+readonly USAGE='usage: NOTARIZE_PROFILE=<profile> NOTARIZE_TIMEOUT=<duration> package-dmg.sh <app-bundle> <volume-icon> <work-parent> <answer-file> <output-dmg>'
 
 script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 readonly NOTARIZE_SCRIPT="$script_dir/notarize-artifact.sh"
+# shellcheck source-path=SCRIPTDIR source=./release-env.sh
+. "$script_dir/release-env.sh"
 
 # Set by main once the private folder exists; the exit trap removes only it.
 work_dir=''
@@ -59,17 +62,17 @@ bounded() {
 }
 
 main() {
-	if [ "$#" -ne 6 ]; then
+	if [ "$#" -ne 5 ]; then
 		fail "$USAGE"
 	fi
-	local app_bundle="$1" volume_icon="$2" signing_identity="$3"
-	local work_parent="$4" answer="$5" output="$6"
+	local app_bundle="$1" volume_icon="$2"
+	local work_parent="$3" answer="$4" output="$5"
 
 	[ -d "$app_bundle" ] || fail "app bundle not found: $app_bundle"
 	[ -f "$volume_icon" ] || fail "volume icon not found: $volume_icon"
-	[ -n "$signing_identity" ] || fail "signing identity is empty"
 	[ -n "$output" ] || fail "output path is empty"
 	command -v timeout >/dev/null 2>&1 || fail "timeout not found (brew install coreutils)"
+	load_release_env DEVELOPER_ID
 
 	local volume_name
 	volume_name="$(basename "$app_bundle" "$BUNDLE_SUFFIX")"
@@ -99,7 +102,7 @@ main() {
 
 	# Gatekeeper judges the disk image on its own signature, so an unsigned
 	# image is reported as "no usable signature" even with a notarized app in it.
-	bounded codesign --force --sign "$signing_identity" --timestamp "$image" ||
+	bounded codesign --force --sign "$DEVELOPER_ID" --timestamp "$image" ||
 		fail "could not sign the disk image"
 
 	# A release image must carry its own ticket.

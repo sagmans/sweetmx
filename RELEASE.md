@@ -109,7 +109,24 @@ your Apple ID):
 5. Archive the `.p8` file in your password manager and delete it from disk.
    Never commit a `.p8` file to the repository.
 
-#### 3. GitHub CLI Authentication
+#### 3. Release Signing Environment
+
+Signing, notarization, and Homebrew cask publication read `DEVELOPER_ID` and
+`TEAM_ID` from your environment, falling back to a git-ignored `.env` file in
+the repository root (parsed safely by `scripts/release-env.sh` without shell
+evaluation):
+
+```bash
+cp .env.example .env
+chmod 600 .env
+```
+
+Edit `.env` with the exact signing identity and 10-character Team ID from step
+1, or export `DEVELOPER_ID` and `TEAM_ID` in your shell or CI workflow (exported
+variables and Make CLI overrides take precedence over `.env`). Never commit
+`.env`.
+
+#### 4. GitHub CLI Authentication
 
 ```bash
 gh auth login

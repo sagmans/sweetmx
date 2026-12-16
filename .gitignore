@@ -100,3 +100,8 @@ prompt.md
 # App Store Connect API keys authenticate notarization. One must never be
 # committed, even when a maintainer downloads it into the clone by mistake.
 *.p8
+
+# Local release signing configuration (Developer ID and Apple Team ID).
+# Kept out of git so personal Apple Developer identifiers are supplied via
+# environment variables or an untracked local file (see .env.example).
+.env

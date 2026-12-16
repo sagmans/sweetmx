@@ -1,15 +1,23 @@
 #!/usr/bin/env bash
 # Single authority for release tool, signing certificate, notarization
-# credential, and full 6-point pre-flight checks. Invoked by release.mk via
-# RELEASE_PREFLIGHT so all configuration stays in release.mk while every check
-# runs under shellcheck and shfmt.
+# credential, app ticket, and full 6-point pre-flight checks. Invoked by
+# release.mk via RELEASE_PREFLIGHT so all configuration stays in release.mk
+# while every check runs under shellcheck and shfmt.
 #
 # Usage:
-#   RELEASE_TOOLS=... TEAM_ID=... DEVELOPER_ID=... NOTARIZE_PROFILE=... \
+#   RELEASE_TOOLS=... NOTARIZE_PROFILE=... \
 #   NOTARIZE_CREDS_TIMEOUT=... NOTARIZE_CREDS_KILL_AFTER=... \
 #     scripts/release-preflight.sh <tools|cert|notarize-creds>
+#     scripts/release-preflight.sh app-ticket <app-bundle>
 #     scripts/release-preflight.sh all <version> <remote-tag-timeout>
+#
+# `cert`, `app-ticket`, and `all` load `TEAM_ID` (and `DEVELOPER_ID` for cert
+# checks) via `scripts/release-env.sh` (environment precedence, `.env` fallback).
 set -euo pipefail
+
+script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
+# shellcheck source-path=SCRIPTDIR source=./release-env.sh
+. "$script_dir/release-env.sh"
 
 # `git ls-remote --exit-code` status for "no such ref".
 readonly GIT_NO_SUCH_REF=2
@@ -50,17 +58,41 @@ check_release_tools() {
 }
 
 check_signing_cert() {
-	require_env TEAM_ID
-	require_env DEVELOPER_ID
-	local identities
+	load_release_env TEAM_ID DEVELOPER_ID
+	local identities matched=''
 	identities="$(security find-identity -v -p codesigning)"
-	if grep -qF -- "$TEAM_ID" <<<"$identities"; then
+	if release_env_is_sha1 "$DEVELOPER_ID"; then
+		local sha1_upper
+		sha1_upper="$(printf '%s' "$DEVELOPER_ID" | LC_ALL=C tr '[:lower:]' '[:upper:]')"
+		matched="$(printf '%s\n' "$identities" | grep -F -- " $sha1_upper \"Developer ID Application: " | grep -F -- "($TEAM_ID)\"" || true)"
+	else
+		matched="$(printf '%s\n' "$identities" | grep -F -- "\"$DEVELOPER_ID\"" | grep -F -- "($TEAM_ID)\"" || true)"
+	fi
+	if [ -n "$matched" ]; then
 		printf '%sOK: Developer ID certificate found%s\n' "$GREEN" "$NC"
-		grep -F -- "$TEAM_ID" <<<"$identities"
+		printf '%s\n' "$matched"
 	else
 		printf '%sERROR: Developer ID certificate not found!%s\n' "$RED" "$NC" >&2
-		printf '%sExpected: %s%s\n' "$YELLOW" "$DEVELOPER_ID" "$NC" >&2
+		printf '%sExpected: %s (team %s)%s\n' "$YELLOW" "$DEVELOPER_ID" "$TEAM_ID" "$NC" >&2
 		printf '\nTo fix:\n  1. Open Keychain Access\n  2. Import your Developer ID certificate\n  3. Or download from Apple Developer portal\n' >&2
+		exit 1
+	fi
+}
+
+# Refuses packaging if the bundle changed after notarization or was signed by a
+# different Apple Developer team than the current release configuration.
+check_app_ticket() {
+	if [ "$#" -ne 1 ]; then
+		printf 'release-preflight: usage: %s app-ticket <app-bundle>\n' "$0" >&2
+		exit 2
+	fi
+	local app_bundle="$1"
+	load_release_env TEAM_ID
+	if ! codesign --verify --strict --deep \
+		-R="anchor apple generic and certificate leaf[subject.OU] = \"$TEAM_ID\"" \
+		"$app_bundle" || ! xcrun stapler validate "$app_bundle" >/dev/null; then
+		printf "%sERROR: %s is not the app Apple notarized for team %s; run 'make notarize'%s\n" \
+			"$RED" "$app_bundle" "$TEAM_ID" "$NC" >&2
 		exit 1
 	fi
 }
@@ -149,7 +181,7 @@ run_all() {
 main() {
 	local cmd="${1:-}"
 	if [ "$#" -lt 1 ]; then
-		printf 'release-preflight: usage: %s <tools|cert|notarize-creds|all> [args...]\n' "$0" >&2
+		printf 'release-preflight: usage: %s <tools|cert|notarize-creds|app-ticket|all> [args...]\n' "$0" >&2
 		exit 2
 	fi
 	shift
@@ -165,6 +197,9 @@ main() {
 	notarize-creds)
 		printf '%sChecking notarization credentials...%s\n' "$BLUE" "$NC"
 		check_notarize_creds
+		;;
+	app-ticket)
+		check_app_ticket "$@"
 		;;
 	all)
 		run_all "$@"
