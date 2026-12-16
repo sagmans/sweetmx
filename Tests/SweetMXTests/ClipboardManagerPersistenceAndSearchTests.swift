@@ -147,7 +147,7 @@ final class ClipboardManagerPersistenceSearchTests: XCTestCase {
     // MARK: - Exact Substring Ranking
 
     func testExactSubstringRankedAboveScatteredMatch() throws {
-        let itemWithExact = ClipboardItem(content: "[13:52:52] [~/source/me/dotf][main] (~6, ?1)")
+        let itemWithExact = ClipboardItem(content: "[13:52:52] [~/work/ember-7k][main] (~6, ?1)")
         // Contains every character of "[main]" but scattered across the string.
         let itemWithScattered = ClipboardItem(content: "[log] message about interesting news]")
         try fixture.seedPersistedHistory([itemWithScattered, itemWithExact])
@@ -166,7 +166,7 @@ final class ClipboardManagerPersistenceSearchTests: XCTestCase {
     }
 
     func testMatchedIndicesPointToCorrectSubstring() throws {
-        try fixture.seedPersistedHistory([ClipboardItem(content: "[13:52:52] [~/source/me/dotf][main] (~6, ?1)")])
+        try fixture.seedPersistedHistory([ClipboardItem(content: "[13:52:52] [~/work/ember-7k][main] (~6, ?1)")])
 
         let manager = fixture.makeManager()
         let results = manager.searchHistoryWithMatches(query: "[main]")

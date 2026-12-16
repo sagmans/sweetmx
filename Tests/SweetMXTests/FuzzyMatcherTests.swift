@@ -8,7 +8,7 @@ final class FuzzyMatcherTests: XCTestCase {
 
     func testExactSubstringPreferredForBracketedQuery() throws {
         // Candidate has multiple '[' characters scattered, plus an exact "[main]" substring
-        let candidate = "[13:52:52] [~/source/me/dotf][main] (~6, ?1)"
+        let candidate = "[13:52:52] [~/work/ember-7k][main] (~6, ?1)"
         let query = "[main]"
 
         let result = FuzzyMatcher.matchWithIndices(query: query, candidate: candidate)
@@ -230,7 +230,7 @@ final class FuzzyMatcherTests: XCTestCase {
 
     func testTerminalPromptWithBranchName() throws {
         // Simulates the exact scenario from the bug report
-        let candidate = "[13:52:52] [~/source/me/dotf][main] (~6, ?1)\n$ chmod +x benchmark.sh"
+        let candidate = "[13:52:52] [~/work/ember-7k][main] (~6, ?1)\n$ chmod +x benchmark.sh"
         let query = "[main]"
 
         let result = FuzzyMatcher.matchWithIndices(query: query, candidate: candidate)
@@ -288,7 +288,7 @@ final class FuzzyMatcherTests: XCTestCase {
     }
 
     func testMatchRunsPointAtFirstBranchOccurrence() throws {
-        let content = "[13:52:52] [~/source/me/dotf][main] (~6, ?1)"
+        let content = "[13:52:52] [~/work/ember-7k][main] (~6, ?1)"
         let result = FuzzyMatcher.matchWithIndices(query: "[main]", candidate: content)
 
         let runs = matchRuns(in: content, indices: result.matchedIndices)

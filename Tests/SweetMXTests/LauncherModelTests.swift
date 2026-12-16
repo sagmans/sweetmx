@@ -296,7 +296,7 @@ final class LauncherModelTests: XCTestCase {
 
     func testExactSubstringHighlightInClipboardSearch() throws {
         try harness.seedClipboardHistory([
-            ClipboardItem(content: "[13:52:52] [~/source/me/dotf][main] (~6, ?1)"),
+            ClipboardItem(content: "[13:52:52] [~/work/ember-7k][main] (~6, ?1)"),
             // Contains every character of "[main]" but scattered, so it must rank below the exact match.
             ClipboardItem(content: "[log] message about interesting news]"),
         ])
