@@ -8,9 +8,11 @@ import AppKit
 /// Polls the system pasteboard on the main actor, enforces privacy exclusions and source validation,
 /// and forwards accepted clips to `ClipboardHistoryStore`.
 final class ClipboardManager {
+    /// Posted only when macOS clipboard read access transitions so launcher status copy updates immediately.
     static let readAccessDidChange = Notification.Name("sweetmx.clipboardReadAccess.didChange")
     /// Posted after history changes so views refresh without polling; shared so poster and observers cannot drift.
     static let historyDidUpdate = ClipboardHistoryStore.historyDidUpdate
+    /// Persists the user's capture pause choice across launches.
     static let capturePausedKey = "ClipboardCapturePaused"
 
     /// Share of the expiry sweep interval the system may delay a sweep by. Reads already hide expired clips,
@@ -51,7 +53,7 @@ final class ClipboardManager {
         }
     }
 
-    /// Keep private, temporary, and generated content out of user copy history.
+    /// Keep private, temporary, and generated content out of user copy history (`nspasteboard.org` conventions).
     private let excludedTypes: Set<NSPasteboard.PasteboardType> = [
         NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType"),
         NSPasteboard.PasteboardType("org.nspasteboard.TransientType"),
@@ -60,6 +62,7 @@ final class ClipboardManager {
 
     /// Thread-safe history store shared with off-main clipboard search tasks.
     let historyStore: ClipboardHistoryStore
+    /// Injected so tests script change counts, types, and read access without touching the system clipboard.
     private let pasteboard: PasteboardProtocol
     /// Reads who has focus when a clip is captured. Injected so tests do not depend on the machine's
     /// frontmost app; the default asks the workspace, which names the app the user copied from because
@@ -70,15 +73,20 @@ final class ClipboardManager {
     /// SweetMX is in front has no meaningful origin, and crediting the launcher would be a false
     /// "Copied from".
     private let ownBundleID: String?
+    /// Optional so isolated tests and non-persisting contexts avoid writing user defaults.
     private let capturePreferences: UserDefaults?
     private(set) var isCapturePaused: Bool
+    /// Cursor of the latest observed pasteboard change, preventing duplicate reads and skipping denied periods.
     private var lastChangeCount = 0
+    /// Cached permission state so transitions trigger one notification and recovery gating stays consistent.
     private(set) var readAccess: ClipboardReadAccess
     /// Picks the poll rate; kept even while paused so resuming starts at the rate the panel needs.
     private var capturePace = CapturePace.hidden
     private var monitoringTimer: Timer?
     private var expiryTimer: Timer?
 
+    /// Starts polling (unless previously paused) and schedules hourly expiry sweeps.
+    /// `loadSynchronously` lets callers defer disk loading off the calling thread when startup latency matters.
     init(
         pasteboard: PasteboardProtocol = SystemPasteboard(),
         fileSystem: FileSystemProtocol = SystemFileManager(),
@@ -205,6 +213,7 @@ final class ClipboardManager {
         scheduleMonitoringTimer()
     }
 
+    /// Coalesces timer wakeups across the idle run loop and keeps polling active during menu tracking.
     private func scheduleMonitoringTimer() {
         // Replaces any running timer, so a pace change or a repeated start never leaves two polling.
         monitoringTimer?.invalidate()
@@ -212,7 +221,6 @@ final class ClipboardManager {
             // The timer runs on the main run loop, which the compiler cannot see through the Sendable block.
             MainActor.assumeIsolated { self?.checkForChanges() }
         }
-        // Coalesce idle wakeups while still capturing copies made during menu tracking.
         timer.tolerance = capturePace.tolerance
         RunLoop.main.add(timer, forMode: .common)
         monitoringTimer = timer
@@ -224,8 +232,8 @@ final class ClipboardManager {
     }
 
     private func readSupportedClipboardItem(types: [NSPasteboard.PasteboardType]) -> ClipboardItem? {
-        // Check the raw image size before hashing it.
         let source = captureSource(types: types)
+        // Prefer PNG over TIFF when both exist, and check raw size before SHA-256 hashing inside `ClipboardItem`.
         if let image = pasteboard.data(forType: .png) ?? pasteboard.data(forType: .tiff) {
             guard image.count <= ClipboardHistoryLimits.imageBytes else { return nil }
             return ClipboardItem(imageData: image, sourceBundleID: source)
@@ -255,6 +263,7 @@ final class ClipboardManager {
         return value
     }
 
+    /// Posts `readAccessDidChange` only when permission actually transitions so observers avoid redundant refreshes.
     private func refreshReadAccess() {
         let access = pasteboard.readAccess
         guard access != readAccess else { return }

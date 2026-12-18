@@ -1,3 +1,8 @@
+// One-shot clipboard replay coordinating pasteboard ownership, target focus checks, and paste feedback.
+//
+// Routes replays either directly into an active non-activating `InProcessPasteTarget` (such as
+// Quick Scratchpad) or through a delayed, verified `CGEvent` paste to the captured external app.
+
 import AppKit
 import OSLog
 
@@ -12,15 +17,18 @@ protocol InProcessPasteTarget: AnyObject {
     func restoreKeyFocus()
 }
 
-/// Keep ownership of the clipboard and the intended app tied to a single replay.
+/// Ties pasteboard ownership and the intended recipient to a single replay so a delayed paste never
+/// lands in a different app or overwrites a newer clipboard copy.
 final class ClipboardReplay {
     /// Posted when Return-paste is blocked by the missing permission, so the menu bar can keep
     /// pointing at the relaunch after the short toast is gone.
     static let pastePermissionNeeded = Notification.Name("sweetmx.clipboardReplay.pastePermissionNeeded")
 
+    /// System seams injected so tests verify replay guards without changing focus or posting real keys.
     private let workspace: WorkspaceProtocol
     private let pasteboard: PasteboardProtocol
     private let eventSource: EventSourceProtocol
+    /// Lets AppKit finish dismissing the launcher and returning focus before verifying the target and posting `⌘V`.
     private let pasteDelay = DispatchTimeInterval.milliseconds(100)
     private let manualPasteMessage = "Copied. Press ⌘V to paste."
     /// Names the parent pane only: the permission sits under "Accessibility" on macOS 26 and under
@@ -35,9 +43,13 @@ final class ClipboardReplay {
         category: "clipboardReplay"
     )
 
+    /// External app that held focus when the launcher opened; cleared on `end()` or in-process capture.
     private var origin: NSRunningApplication?
+    /// Active non-activating SweetMX surface receiving direct text insertions instead of `CGEvent` pastes.
     private var activeInProcessTarget: (any InProcessPasteTarget)?
+    /// Delayed external paste work item so a new `begin()` cancels an un-fired paste.
     private var pendingPaste: DispatchWorkItem?
+    /// Created lazily so replays that never display status text avoid AppKit toast setup.
     private var feedback: ClipboardPasteFeedback?
 
     init(workspace: WorkspaceProtocol, pasteboard: PasteboardProtocol, eventSource: EventSourceProtocol) {
@@ -60,11 +72,15 @@ final class ClipboardReplay {
         }
     }
 
+    /// Clears captured targets on dismiss without cancelling `pendingPaste`, which intentionally fires
+    /// after `dismiss()` returns focus to the external target captured in `replay`.
     func end() {
         origin = nil
         activeInProcessTarget = nil
     }
 
+    /// Writes the selected clip and either pastes directly into the captured in-process target or
+    /// schedules a verified `⌘V` to `origin` after `dismiss()` returns focus.
     func replay(_ item: ClipboardItem, pasteAutomatically: Bool = true, dismiss: () -> Void) {
         if let inProcessTarget = activeInProcessTarget {
             replayInProcess(item, to: inProcessTarget, pasteAutomatically: pasteAutomatically, dismiss: dismiss)
@@ -90,7 +106,8 @@ final class ClipboardReplay {
     }
 
     /// Handles clipboard replay while an in-process panel (Quick Scratchpad) owns key focus,
-    /// inserting text directly and falling back to copy-only + toast without ever posting `⌘V`.
+    /// inserting text directly without touching the clipboard unless insertion fails, and falling
+    /// back to copy-only + toast for read-only surfaces or images without ever posting `⌘V`.
     private func replayInProcess(
         _ item: ClipboardItem,
         to target: any InProcessPasteTarget,
@@ -115,6 +132,8 @@ final class ClipboardReplay {
         showFeedback(copiedMessage, kind: .confirmation)
     }
 
+    /// Materializes text or stored image bytes (surfacing missing/tampered image files here) and
+    /// writes them with the original `sourceBundleID`, returning the new pasteboard change count.
     private func writeReplayToPasteboard(_ item: ClipboardItem) -> Int? {
         let representation: (data: Data, type: NSPasteboard.PasteboardType)?
         do {
@@ -141,6 +160,8 @@ final class ClipboardReplay {
         return ownership
     }
 
+    /// Posts `⌘V` only when pasteboard ownership is unchanged, keyboard-event permission is granted,
+    /// and the original external app is still alive, non-self, and frontmost.
     private func requestPaste(to target: NSRunningApplication?, ownership: Int) {
         pendingPaste = nil
         let canPost = eventSource.canPostPaste

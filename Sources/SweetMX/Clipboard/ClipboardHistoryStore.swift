@@ -7,8 +7,11 @@
 import Foundation
 import OSLog
 
+/// Internal storage failures distinguishing a fail-closed unavailable store from an oversized archive.
 private nonisolated enum ClipboardStorageError: Error {
+    /// Storage directory could not be prepared or writes are blocked after an unreadable archive load.
     case unavailable
+    /// Encoded archive exceeded `ClipboardHistoryLimits.archiveReadLimit` and must not be written.
     case archiveTooLarge
 }
 
@@ -20,11 +23,12 @@ private nonisolated enum ClipboardStorageError: Error {
 final nonisolated class ClipboardHistoryStore: @unchecked Sendable {
     /// Posted after history changes so views refresh without polling; shared so poster and observers cannot drift.
     static let historyDidUpdate = Notification.Name("sweetmx.clipboardHistory.didUpdate")
+    /// Owner-only POSIX permissions so other local users cannot list or read archived clipboard data.
     private static let privateDirectoryMode = 0o700
     /// How long a save waits for more copies. A burst of copies then costs one write, and quitting
     /// flushes the wait, so only a crash inside this window can lose the newest copies.
     private static let saveCoalescingDelay: DispatchTimeInterval = .milliseconds(500)
-    /// File name for the private JSON history archive.
+    /// Stable filename kept fixed across upgrades so existing user archives remain readable.
     private static let fileName = "clipboard_history.json"
 
     private let logger = Logger(
@@ -32,15 +36,21 @@ final nonisolated class ClipboardHistoryStore: @unchecked Sendable {
         category: "clipboard"
     )
     private let fileSystem: FileSystemProtocol
+    /// `nil` when Application Support cannot be resolved, failing closed by disabling writes.
     private let storageURL: URL?
+    /// `nil` alongside `storageURL` when no private app-data directory is available.
     private let imageStore: ClipboardImageStore?
 
+    /// Serializes reads and mutations of `history` off the main actor.
     private let historyQueue = DispatchQueue(label: "sweetmx.clipboard.history", qos: .userInitiated)
     private var history: [ClipboardItem] = []
     /// Search state outlives one keystroke, so it lives with the history it indexes.
     private let searchIndex = ClipSearchIndex()
 
+    /// Serializes all archive reads, writes, sweeps, and removals so earlier snapshots cannot overwrite newer ones.
     private let persistenceQueue = DispatchQueue(label: "sweetmx.clipboard.persistence", qos: .utility)
+    /// Fail-closed latch cleared on setup or load failure so later copies never clobber an unreadable archive;
+    /// re-enabled only after an explicitly confirmed clear-all succeeds.
     private var storageWritesAllowed = true
     /// The save waiting out `saveCoalescingDelay`; while it is set, later changes ride along with it.
     private var pendingSave: DispatchWorkItem?
@@ -48,6 +58,8 @@ final nonisolated class ClipboardHistoryStore: @unchecked Sendable {
     /// files of clips it no longer archives.
     private var persistedImageIDs = Set<UUID>()
 
+    /// Creates the store and loads persisted history either inline (for deterministic callers and tests)
+    /// or asynchronously on `persistenceQueue`.
     init(fileSystem: FileSystemProtocol, loadSynchronously: Bool) {
         self.fileSystem = fileSystem
         let folder = fileSystem.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?
@@ -69,13 +81,14 @@ final nonisolated class ClipboardHistoryStore: @unchecked Sendable {
 
     // MARK: - Queries & Mutations
 
-    /// Returns all unexpired clips in newest-first order.
+    /// Returns all unexpired clips in newest-first order, hiding expired entries even before the hourly sweep removes them.
     func getHistory() -> [ClipboardItem] {
         let earliest = ClipboardHistoryLimits.cutoff()
         return historyQueue.sync { history.filter { $0.timestamp >= earliest } }
     }
 
-    /// Checks for consecutive duplicates and records `item` atomically on `historyQueue`.
+    /// Records `item` atomically on `historyQueue`, skipping only consecutive duplicates so alternating
+    /// copies keep each clip's position instead of discarding older entries.
     func record(_ item: ClipboardItem) {
         let didInsert = historyQueue.sync {
             if let latest = history.first, latest.timestamp >= ClipboardHistoryLimits.cutoff(), latest.hasSamePayload(as: item) {
@@ -136,6 +149,7 @@ final nonisolated class ClipboardHistoryStore: @unchecked Sendable {
                 postHistoryUpdated { completion(true) }
             } catch {
                 logStorageFailure(error, operation: "remove")
+                // `DispatchQueue.main` is main-actor isolated even though Swift cannot infer it through the closure.
                 DispatchQueue.main.async { MainActor.assumeIsolated { completion(false) } }
             }
         }
@@ -147,6 +161,7 @@ final nonisolated class ClipboardHistoryStore: @unchecked Sendable {
     }
 
     /// Searches history returning full match results (score + indices) to avoid duplicate fuzzy matching.
+    /// Empty or whitespace-only queries bypass `ClipSearchIndex` and return snapshot order with zero scores.
     /// `isCancelled` lets a newer keystroke stop this search: the result is then empty, and the caller
     /// is expected to discard it.
     func searchHistoryWithMatches(query: String, isCancelled: () -> Bool = { false }) -> [ClipboardSearchMatch] {
@@ -171,6 +186,8 @@ final nonisolated class ClipboardHistoryStore: @unchecked Sendable {
 
     // MARK: - Persistence Internals
 
+    /// Triggers immediate index eviction for departed clips, then runs optional main-actor state updates
+    /// before posting `historyDidUpdate` so observers see consistent selection and removal state.
     private func postHistoryUpdated(beforeNotification: (@MainActor @Sendable () -> Void)? = nil) {
         searchIndex.historyDidChange { [weak self] in self?.getHistory() ?? [] }
         DispatchQueue.main.async {
@@ -274,6 +291,8 @@ final nonisolated class ClipboardHistoryStore: @unchecked Sendable {
         }
     }
 
+    /// Loads persisted history off-thread and prepends any clips captured during startup ahead of it,
+    /// deduplicating only across the boundary between startup captures and the newest archived clip.
     private func loadHistoryAsync() {
         persistenceQueue.async { [weak self] in
             guard let self else { return }
@@ -291,6 +310,7 @@ final nonisolated class ClipboardHistoryStore: @unchecked Sendable {
         }
     }
 
+    /// Loads persisted history synchronously on `persistenceQueue` for callers requiring populated state after `init`.
     private func loadHistorySync() {
         let (loaded, pruned) = persistenceQueue.sync { loadHistoryFromDisk() }
         historyQueue.sync {
@@ -310,6 +330,7 @@ final nonisolated class ClipboardHistoryStore: @unchecked Sendable {
 
         do {
             guard let data = try fileSystem.readPrivateFile(at: storageURL, maximumBytes: ClipboardHistoryLimits.archiveReadLimit) else {
+                // Sweep orphaned image files left behind if the archive itself was deleted.
                 removeUnreferencedImages(keeping: [])
                 return ([], false)
             }
@@ -326,6 +347,7 @@ final nonisolated class ClipboardHistoryStore: @unchecked Sendable {
         }
     }
 
+    /// Ensures the owner-only storage directory exists, disabling writes instead of crashing if setup fails.
     private func prepareStorage() {
         guard let folder = storageURL?.deletingLastPathComponent() else {
             logger.error("Clipboard storage directory is unavailable")
@@ -341,6 +363,7 @@ final nonisolated class ClipboardHistoryStore: @unchecked Sendable {
         }
     }
 
+    /// Logs only operation name, error domain, and numeric code so clip contents and paths never enter OSLog.
     private func logStorageFailure(_ error: Error, operation: String) {
         let failure = error as NSError
         logger.error("Clipboard history \(operation, privacy: .public) failed: \(failure.domain, privacy: .public) \(failure.code, privacy: .public)")

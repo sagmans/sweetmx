@@ -1,3 +1,8 @@
+// Cached per-clip folded text index and prefix-refinement tracker for responsive clipboard search.
+//
+// Pre-folds clips into compact tables where possible and narrows prefix refinements off the main
+// actor with cooperative cancellation between clips so typing stays fast across large histories.
+
 import Foundation
 
 /// Keeps clipboard search per keystroke proportional to the query, not to the size of the history.
@@ -23,10 +28,12 @@ final nonisolated class ClipSearchIndex: @unchecked Sendable {
     /// added, removed, or expired clip changes which clips are candidates even for the same query.
     private struct Refinement {
         let query: FuzzyText
+        /// Exact clip ID order and membership when `matchedIDs` was computed.
         let historyIDs: [UUID]
         let matchedIDs: Set<UUID>
     }
 
+    /// Guards `folded`, `foldedBytes`, and `refinement` across concurrent searches and background eviction.
     private let lock = NSLock()
     /// Eviction runs here so history changes, which are often on the main actor, never wait for a
     /// search that holds `lock`. Same priority as searches, because a search on the main actor can
@@ -34,7 +41,9 @@ final nonisolated class ClipSearchIndex: @unchecked Sendable {
     private let evictionQueue = DispatchQueue(label: "sweetmx.clipboard.search-eviction", qos: .userInitiated)
     /// Keyed by clip identity, not content, so a repeated copy that leaves history frees its entry.
     private var folded: [UUID: ClipFold] = [:]
+    /// Running heap estimate checked against `foldCacheByteBudget` before caching a new fold.
     private var foldedBytes = 0
+    /// Most recent completed search result eligible to narrow a prefix-extending query.
     private var refinement: Refinement?
 
     /// Ranks `history` (most recent first) against a non-empty, trimmed query.
@@ -98,6 +107,8 @@ final nonisolated class ClipSearchIndex: @unchecked Sendable {
         return scored.map(\.match)
     }
 
+    /// Returns cached fold or builds one; folds exceeding `foldCacheByteBudget` are returned uncached
+    /// so active entries stay warm without unbounded memory growth.
     private func foldedText(for item: ClipboardItem) -> ClipFold {
         if let cached = folded[item.id] {
             return cached
@@ -110,6 +121,7 @@ final nonisolated class ClipSearchIndex: @unchecked Sendable {
         return fold
     }
 
+    /// Drops folds and refinements for clips no longer in `ids`, skipping rebuild when nothing left.
     private func evict(keeping ids: Set<UUID>) {
         guard folded.keys.contains(where: { !ids.contains($0) }) else { return }
         folded = folded.filter { ids.contains($0.key) }
@@ -132,6 +144,7 @@ private nonisolated enum ClipFold: Sendable {
     /// The matcher's own form: ASCII text (already one byte per character), or non-ASCII text that
     /// does not fit the compact form.
     case full(FuzzyText)
+    /// Compact 16-bit code / 32-bit offset form for Unicode clips fitting within those integer bounds.
     case interned(InternedFold)
 
     /// Memory cost of a `Character` in `FuzzyText.unicode` plus its `Int` source offset.
@@ -182,7 +195,8 @@ private nonisolated struct InternedFold: Sendable {
     private let sourceOffsets: ContiguousArray<Offset>?
 
     /// Fails when the clip has more distinct characters or characters than the compact types hold, so
-    /// the caller keeps the full form instead of matching a truncated one.
+    /// the caller keeps the full form instead of matching a truncated one. `offsets` is non-decreasing,
+    /// so checking `offsets.last` bounds every entry.
     init?(_ characters: ContiguousArray<Character>, offsets: ContiguousArray<Int>) {
         guard characters.count <= Int(Offset.max), (offsets.last ?? 0) <= Int(Offset.max) else { return nil }
         var table: [Character: Code] = [:]

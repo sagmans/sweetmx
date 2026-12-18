@@ -6,7 +6,8 @@
 import AppKit
 import ImageIO
 
-/// Content type for clipboard items.
+/// Distinguishes searchable UTF-8 text clips from image clips whose bytes live in `ClipboardImageStore`
+/// and must be replayed in their original encoding.
 nonisolated enum ClipboardContentType: String, Codable, Sendable {
     case text
     case image
@@ -14,11 +15,13 @@ nonisolated enum ClipboardContentType: String, Codable, Sendable {
 
 /// Scope of a user-confirmed clipboard history removal operation.
 nonisolated enum ClipboardHistoryRemoval: Sendable {
+    /// Removes a single clip by identity so concurrent copies remain untouched.
     case item(UUID)
+    /// Clears all clips, authorizes replacing an unreadable archive, and sweeps orphan image files.
     case all
 }
 
-/// Result of a clipboard search with score and matched character indices.
+/// Pairs a matching clip with its score and character indices so UI rows highlight without re-matching.
 nonisolated struct ClipboardSearchMatch: Sendable {
     let item: ClipboardItem
     let score: Int
@@ -30,8 +33,11 @@ nonisolated struct ClipboardItem: Decodable, Sendable {
     /// Distinguish repeated copies, and name the clip's image file in `ClipboardImageStore`, so it is
     /// archived and survives a restart. Archives written before it existed get a fresh id on load.
     let id: UUID
+    /// UTF-8 text payload, or the `"[Image]"` placeholder for image clips so rows and search have text.
     let content: String
+    /// Capture time evaluated against `ClipboardHistoryLimits.cutoff(at:)` for expiration.
     let timestamp: Date
+    /// Selects text vs image storage, equality, and replay behavior.
     let contentType: ClipboardContentType
     /// The original image bytes, so replay does not change the image encoding. Held as a file reference
     /// once saved, not as bytes, because history keeps every image for the whole run.
@@ -47,6 +53,7 @@ nonisolated struct ClipboardItem: Decodable, Sendable {
         case content, timestamp, contentType, imageData, sourceBundleID
     }
 
+    /// Creates a newly captured text clip with a fresh identity and current timestamp.
     init(content: String, sourceBundleID: String? = nil) {
         id = UUID()
         self.content = content
@@ -56,6 +63,7 @@ nonisolated struct ClipboardItem: Decodable, Sendable {
         self.sourceBundleID = sourceBundleID
     }
 
+    /// Creates a newly captured image clip, hashing `imageData` into an in-memory payload until saved.
     init(imageData: Data, sourceBundleID: String? = nil) {
         id = UUID()
         content = "[Image]"
@@ -81,8 +89,9 @@ nonisolated struct ClipboardItem: Decodable, Sendable {
         return ClipboardItem(id: id, content: content, timestamp: timestamp, contentType: contentType, image: image.storedCopy(in: store, id: id), sourceBundleID: sourceBundleID)
     }
 
-    /// Decoded by hand so an archive written before `sourceBundleID` existed still loads; a missing key
-    /// must mean "unknown source", never a failed load that would drop the user's whole history.
+    /// Decoded by hand so legacy record shapes without `sourceBundleID` still load; a missing key
+    /// must mean "unknown source", never a failed load that drops history. Production archive decoding
+    /// uses `ClipboardHistoryArchive` (`[StoredClip]`); this path remains for legacy-format decoding.
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         id = UUID()

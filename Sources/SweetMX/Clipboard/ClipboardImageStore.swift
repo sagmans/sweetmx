@@ -9,14 +9,15 @@ import Foundation
 /// Raised when an image clip's file no longer holds the bytes that were captured, so a decode or replay
 /// never shows or pastes content the user did not copy.
 nonisolated enum ClipboardImagePayloadError: Error {
+    /// Stored file size or SHA-256 digest no longer matched the bytes recorded at capture time.
     case contentChanged(expectedBytes: Int, actualBytes: Int)
 }
 
 /// Keeps each image clip's bytes in its own private file, named by the clip id, so a history save
 /// rewrites only small metadata and an unchanged image is never written twice. All access goes through
 /// the private-file primitives, so these files keep the archive's owner-only, no-follow guarantees.
-/// It is the single place that knows where image bytes live, so a later change that loads them on
-/// demand instead of keeping them in memory only has to call `read` at another time.
+/// It is the single place that knows where image bytes live; `ClipboardImagePayload` reads them on
+/// demand through `read(_:)` instead of keeping bytes resident in memory.
 nonisolated struct ClipboardImageStore: Sendable {
     /// Folder next to the history archive. A separate folder keeps the sweep away from other app files.
     static let directoryName = "clipboard_images"
@@ -29,6 +30,7 @@ nonisolated struct ClipboardImageStore: Sendable {
     private let directory: URL
     private let fileSystem: FileSystemProtocol
 
+    /// Injected so tests isolate image files from Application Support.
     init(directory: URL, fileSystem: FileSystemProtocol) {
         self.directory = directory
         self.fileSystem = fileSystem
@@ -50,6 +52,7 @@ nonisolated struct ClipboardImageStore: Sendable {
         return try fileSystem.readPrivateFile(at: url(for: id), maximumBytes: ClipboardHistoryLimits.imageBytes)
     }
 
+    /// Deletes the image file for `id`; a missing directory is a no-op matching `read` and `removeAll`.
     func remove(_ id: UUID) throws {
         guard directoryExists else { return }
         try fileSystem.removePrivateFile(at: url(for: id))
@@ -109,6 +112,7 @@ nonisolated struct ClipboardImagePayload: Sendable {
     /// and a read checks the file against it.
     private let digest: Data
 
+    /// Holds freshly captured bytes in memory until persistence writes them, computing the digest once up front.
     init(bytes: Data) {
         storage = .inMemory(bytes)
         byteCount = bytes.count
@@ -171,6 +175,7 @@ nonisolated struct ClipboardImagePayload: Sendable {
         return "\(failure.domain) \(failure.code)"
     }
 
+    /// SHA-256 keeps duplicate and tamper checks reliable without retaining raw image bytes in memory.
     private static func digest(of bytes: Data) -> Data {
         Data(SHA256.hash(data: bytes))
     }
