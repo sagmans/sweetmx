@@ -178,6 +178,7 @@
         static func attributeFingerprint(of textView: ScratchpadTextView) -> String {
             guard let storage = textView.textStorage else { return "" }
             var parts: [String] = []
+            // Bind the effective appearance so dynamic NSColors resolve identically to rendered frames.
             textView.effectiveAppearance.performAsCurrentDrawingAppearance {
                 storage.enumerateAttributes(in: NSRange(location: 0, length: storage.length)) { attrs, range, _ in
                     let font = attrs[.font] as? NSFont
@@ -192,11 +193,13 @@
             return parts.joined(separator: "\n")
         }
 
+        /// Formats an `NSColor` as fixed-precision sRGB components for appearance-stable diffs.
         private static func resolvedSRGBDescription(_ color: NSColor?) -> String {
             guard let rgb = color?.usingColorSpace(.sRGB) else { return "nil" }
             return String(format: "%.2f,%.2f,%.2f,%.2f", rgb.redComponent, rgb.greenComponent, rgb.blueComponent, rgb.alphaComponent)
         }
 
+        /// Serializes the paragraph metrics affecting line height, indentation, and card spacing.
         private static func paragraphStyleDescription(_ style: NSParagraphStyle?) -> String {
             guard let style else { return "nil" }
             return String(

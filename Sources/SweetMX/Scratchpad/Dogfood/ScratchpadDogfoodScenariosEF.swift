@@ -16,6 +16,7 @@
             static let scrollLineCount = 119
             static let scrollTaskStride = 5
             static let mixedCardCount = 2
+            /// Skips `"# "` so heading font and top-alignment probes measure the visible title glyph.
             static let headingPrefixUTF16 = 2
         }
 
@@ -58,6 +59,7 @@
                 let bodyTopY = ScratchpadDogfoodMetrics.firstLineVisualTextRect(in: harness.textView, atUTF16: 0)?.minY ?? 0
                 await harness.loadDocument(doc, selection: NSRange(location: endLoc, length: 0))
                 let h1TopY = ScratchpadDogfoodMetrics.firstLineVisualTextRect(in: harness.textView, atUTF16: SampleConst.headingPrefixUTF16)?.minY ?? 0
+                // Confirms TextKit 1 suppresses `paragraphSpacingBefore` on paragraph 0.
                 let h1ExtraTop = max(0, h1TopY - bodyTopY)
                 let storage = harness.textView.textStorage
                 let h1Size = (storage?.attribute(.font, at: SampleConst.headingPrefixUTF16, effectiveRange: nil) as? NSFont)?.pointSize ?? 0
@@ -403,6 +405,7 @@
             return (shot.path, [.flag("banner.unsafe_and_retry_recovers", passed: ok)] + shot.metrics)
         }
 
+        /// Writes a fixture file and explicit POSIX mode directly on disk to trigger recovery states in F05.
         private static func writeFixture(_ data: Data, to url: URL, mode: mode_t) -> Bool {
             do {
                 try data.write(to: url)

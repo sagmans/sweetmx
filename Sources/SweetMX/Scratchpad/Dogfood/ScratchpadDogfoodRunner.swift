@@ -14,10 +14,13 @@
 
         private static let logger = Logger(subsystem: LogSubsystem.name, category: "scratchpad-dogfood-runner")
 
+        /// Logs why dogfood startup failed closed before `main.swift` exits non-zero.
         static func logConfigurationError(_ reason: String) {
             logger.error("Quick Scratchpad dogfood configuration rejected: \(reason, privacy: .public)")
         }
 
+        /// Runs matching Groups A–F, persists reports, and returns `false` if zero scenarios matched
+        /// or report writing failed so empty filters can never pass silently.
         static func run(harness: ScratchpadDogfoodHarness) async -> Bool {
             await ScratchpadDogfoodScenariosAB.runAll(on: harness)
             await ScratchpadDogfoodScenariosCD.runAll(on: harness)
@@ -46,6 +49,7 @@
             return wroteReport && !scenarios.isEmpty && passedScenarios == scenarios.count
         }
 
+        /// Atomically writes `report.json` and `summary.txt` with `0600` permissions via `PrivateFileStore`.
         private static func writeReport(_ report: DogfoodReportJSON, to outputDir: URL) -> Bool {
             let encoder = JSONEncoder()
             encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
@@ -80,6 +84,7 @@
             }
         }
 
+        /// Formats a scannable PASS/FAIL digest listing only failed metric lines under each scenario.
         private static func renderSummary(_ report: DogfoodReportJSON) -> String {
             var lines: [String] = [
                 "Quick Scratchpad Dogfood Report (\(report.timestamp))",

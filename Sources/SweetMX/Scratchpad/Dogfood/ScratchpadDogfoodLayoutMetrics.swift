@@ -75,6 +75,7 @@
             return metrics
         }
 
+        /// Checks a horizontal chrome bar; callers must list `itemIDs` strictly left-to-right for overlap math.
         private static func checkBarRow(
             barName: String,
             barFrame: CGRect?,
@@ -116,6 +117,7 @@
             return checks
         }
 
+        /// Measures overflow outside `bar` and adjacent horizontal overlap assuming left-to-right order.
         private static func measureRowBounds(
             frames: [CGRect],
             inside bar: CGRect
@@ -179,6 +181,7 @@
             }
         }
 
+        /// Aggregates optical offset, vertical spread, and checkbox-to-body gap; empty sets fail via sentinel.
         private static func summarizeCheckboxMetrics(
             offsets: [CGFloat],
             gaps: [CGFloat],
@@ -250,6 +253,7 @@
             }
         }
 
+        /// Extracts indentation range and body start offset for list kinds supporting hanging indents.
         private static func listBodyStart(for kind: MarkdownSyntax.LineKind) -> (indentRange: NSRange, bodyStart: Int)? {
             switch kind {
             case let .task(task):

@@ -12,9 +12,13 @@
     /// Visual backdrop rendered directly behind `ScratchpadPanel` so macOS 26 Liquid Glass composites
     /// deterministically without exposing any live desktop or user windows in dogfood screenshots.
     enum ScratchpadDogfoodBackdrop: String {
+        /// Calm dark gradient mimicking a quiet dark wallpaper.
         case cleanDark
+        /// Calm light gradient mimicking a quiet light wallpaper.
         case cleanLight
+        /// Saturated stripes and text stressing dark-mode Liquid Glass legibility.
         case busyDark
+        /// Saturated stripes and text stressing light-mode Liquid Glass legibility.
         case busyLight
     }
 
@@ -115,6 +119,7 @@
             super.init()
         }
 
+        /// Boots an ephemeral defaults suite and Retina-preferred backdrop, then exits with suite status.
         func applicationDidFinishLaunching(_: Notification) {
             logger.info("Starting isolated Quick Scratchpad dogfood run")
             ScratchpadDogfoodFrameRegistry.shared.isEnabled = true
@@ -125,6 +130,7 @@
                 Darwin.exit(EXIT_FAILURE)
             }
 
+            // Prefer a Retina screen so `@2x` pixel-resolution checks match physical backing scale.
             let targetScreen = NSScreen.screens.first { $0.backingScaleFactor >= ScratchpadDogfoodThreshold.backingScaleMinimum }
                 ?? NSScreen.main
                 ?? NSScreen.screens.first
@@ -160,6 +166,7 @@
                 let passed = await ScratchpadDogfoodRunner.run(harness: harness)
                 controller.panel?.orderOut(nil)
                 backdrop.window.orderOut(nil)
+                // Clean up the ephemeral defaults domain before terminating so zero plist residue remains.
                 ephemeralDefaults.removePersistentDomain(forName: suiteName)
                 Darwin.exit(passed ? EXIT_SUCCESS : EXIT_FAILURE)
             }

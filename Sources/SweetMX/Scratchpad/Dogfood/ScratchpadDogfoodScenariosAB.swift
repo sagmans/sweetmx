@@ -44,6 +44,7 @@
                 } ?? []
                 let shot = await harness.captureScreenshot(named: id, contrastZones: placeholderZone)
 
+                // Type a glyph only after capturing the true empty placeholder screenshot.
                 await harness.typeText("W")
                 let firstGlyph = ScratchpadDogfoodMetrics.firstLineVisualTextRect(in: harness.textView, atUTF16: 0).map {
                     ScratchpadDogfoodMetrics.panelTopLeftRect(fromTextViewRect: $0, in: harness.textView, panel: harness.panel)
@@ -292,6 +293,7 @@
                 """
                 await harness.loadDocument(doc, selection: NSRange(location: 0, length: 0))
                 let beforeSummary = harness.controller.model.taskSummary
+                // Drives the same model path wired to the footer `Clear Done` button.
                 harness.controller.model.clearDoneTasks()
                 await harness.settleLayout()
                 let expectedAfter = "- [x] Parent kept because child is open\n  - [ ] Open subtask keeps parent\n- [ ] Remaining open task"

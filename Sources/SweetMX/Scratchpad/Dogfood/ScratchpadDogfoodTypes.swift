@@ -12,6 +12,7 @@
 
     /// Thresholds, panel sizes, and sampling constants governing Quick Scratchpad dogfood scenarios.
     enum ScratchpadDogfoodThreshold {
+        /// Group/world-readable mode injected by F05 to prove `.refusedUnsafe` locks out loose permissions.
         static let unsafeFileMode: mode_t = 0o644
         static let maxReportBytes = 16 * 1024 * 1024
         static let maxScreenshotBytes = 32 * 1024 * 1024
@@ -27,6 +28,7 @@
         static let retinaPixelTolerance = 2
         static let clickReleaseDelaySeconds: TimeInterval = 0.005
         static let metricRoundingScale: Double = 1000
+        /// Fallback value guaranteeing `atMost` checks fail loudly when a geometry probe returns no rect.
         static let sentinelFailureValue: CGFloat = 99
         static let visibleAlphaFloor: CGFloat = 0.05
         static let activeFenceMinFontSize: CGFloat = 10.0
@@ -83,15 +85,21 @@
 
     /// Launch decision returned by `ScratchpadDogfoodConfiguration.fromEnvironment()` so `main.swift` owns process exit.
     enum ScratchpadDogfoodLaunch: Sendable {
+        /// Environment variable is unset; proceed with normal SweetMX launch.
         case inactive
+        /// Directories passed owner-only `0700` and live-data exclusion checks.
         case run(ScratchpadDogfoodConfiguration)
+        /// Environment variable was set but failed validation; fail closed and exit non-zero.
         case invalid(String)
     }
 
     /// Validated directory configuration parsed from environment variables for an isolated dogfood run.
     struct ScratchpadDogfoodConfiguration: Sendable {
+        /// Isolated `0700` directory holding the ephemeral `scratchpad.md`.
         let workDir: URL
+        /// Verified `0700` destination receiving `report.json`, `summary.txt`, and `screenshots/`.
         let outputDir: URL
+        /// Case-insensitive scenario ID prefixes from `SWEETMX_SCRATCHPAD_DOGFOOD_FILTER` (empty runs all).
         let filterPrefixes: [String]
 
         /// Parses dogfood environment variables and fails closed unless both directories are owned `0700`
@@ -162,8 +170,10 @@
     /// Live registry capturing SwiftUI chrome frames in the root panel coordinate space when dogfood mode is active.
     final class ScratchpadDogfoodFrameRegistry {
         static let shared = ScratchpadDogfoodFrameRegistry()
+        /// Shared coordinate space anchored on `ScratchpadView` so all chrome probes share one origin.
         nonisolated static let coordinateSpaceName = "ScratchpadDogfoodRootSpace"
 
+        /// Stays `false` during normal DEBUG launches so frame probes become pass-throughs.
         var isEnabled = false
         private var frames: [String: CGRect] = [:]
 
@@ -203,6 +213,7 @@
 
     // MARK: - Structured JSON Report Schema
 
+    /// Single pass/fail quantitative measurement serialized into `report.json`.
     struct DogfoodMetricJSON: Codable, Sendable {
         let name: String
         let passed: Bool
@@ -211,6 +222,7 @@
         let unit: String
         let detail: String
 
+        /// Stores `value` rounded to 3 decimal places for readable reports; callers evaluate `passed` first.
         init(name: String, passed: Bool, value: Double, threshold: String, unit: String, detail: String = "") {
             let scale = ScratchpadDogfoodThreshold.metricRoundingScale
             self.name = name
@@ -236,10 +248,12 @@
             )
         }
 
+        /// Records a boolean assertion as `1`/`0` so all report entries share one numeric schema.
         static func flag(_ name: String, passed: Bool, detail: String = "") -> DogfoodMetricJSON {
             DogfoodMetricJSON(name: name, passed: passed, value: passed ? 1 : 0, threshold: "== 1", unit: "bool", detail: detail)
         }
 
+        /// Records an exact integer expectation unless `passed` supplies a stricter combined predicate.
         static func equal(
             _ name: String,
             value: Int,
@@ -258,6 +272,7 @@
             )
         }
 
+        /// Records an upper-bound threshold check (defaults to `value <= limit`).
         static func atMost(
             _ name: String,
             value: CGFloat,
@@ -276,6 +291,7 @@
             )
         }
 
+        /// Records a lower-bound threshold check (defaults to `value >= minimum`).
         static func atLeast(
             _ name: String,
             value: CGFloat,
@@ -294,6 +310,7 @@
             )
         }
 
+        /// Records a bounded interval metric where the caller evaluates the full min/max condition.
         static func inRange(
             _ name: String,
             value: CGFloat,
@@ -314,6 +331,7 @@
         }
     }
 
+    /// Per-scenario record bundling metadata, relative screenshot paths, and metric results.
     struct DogfoodScenarioJSON: Codable, Sendable {
         let id: String
         let group: String
@@ -326,6 +344,7 @@
         let metrics: [DogfoodMetricJSON]
     }
 
+    /// Roll-up scenario and metric pass/fail totals printed at the top of `summary.txt`.
     struct DogfoodSummaryJSON: Codable, Sendable {
         let totalScenarios: Int
         let passedScenarios: Int
@@ -335,6 +354,7 @@
         let failedMetrics: Int
     }
 
+    /// Root document written atomically as `report.json` in the verified `0700` output directory.
     struct DogfoodReportJSON: Codable, Sendable {
         let timestamp: String
         let backingScaleFactor: Double

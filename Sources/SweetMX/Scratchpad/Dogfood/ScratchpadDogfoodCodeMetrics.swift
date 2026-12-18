@@ -31,6 +31,7 @@
             }
         }
 
+        /// Flags any inactive fence delimiter that stays visibly sized/opaque or leaves a tall ghost row.
         private static func measureInactiveFenceCollapse(
             snapshot: ScratchpadViewportRenderer.DebugGeometrySnapshot,
             layoutManager: NSLayoutManager,
@@ -119,6 +120,7 @@
             return minGap < .greatestFiniteMagnitude ? minGap : nil
         }
 
+        /// Walks past blank lines to find the nearest prose line, stopping immediately at adjacent code blocks.
         private static func neighboringNonCodeLineBounds(
             startingAt startIndex: Int,
             step: Int,
@@ -214,6 +216,7 @@
             return result
         }
 
+        /// Resolves visual bounds for a code card line, falling back to `extraLineFragmentRect` at EOF.
         private static func codeBodyLineBounds(
             _ line: MarkdownSyntax.LineInfo,
             layoutManager: NSLayoutManager,

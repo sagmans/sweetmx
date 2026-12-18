@@ -60,7 +60,7 @@
             configuration.matches(scenarioID: scenarioID)
         }
 
-        /// Appends a pass/fail `DogfoodScenarioJSON` summary derived from all collected metrics.
+        /// Appends a pass/fail `DogfoodScenarioJSON` summary; requires non-empty metrics to prevent vacuous passes.
         func recordScenario(
             id: String,
             group: String,
@@ -186,6 +186,7 @@
             }
         }
 
+        /// Merges distinct variant descriptors in declaration order for multi-variant scenario headers.
         private static func synthesizeMetadata(from variants: [ScenarioVariant]) -> VariantMetadata {
             VariantMetadata(
                 appearance: uniqueOrdered(variants.map(\.appearanceLabel)).joined(separator: "+"),
@@ -194,6 +195,7 @@
             )
         }
 
+        /// Deduplicates strings while preserving first-seen order.
         private static func uniqueOrdered(_ values: [String]) -> [String] {
             var seen: Set<String> = []
             return values.filter { seen.insert($0).inserted }

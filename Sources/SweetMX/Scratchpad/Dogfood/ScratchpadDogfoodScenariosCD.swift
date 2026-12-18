@@ -152,6 +152,7 @@
             }
         }
 
+        /// Fixture parameters for declarative Group D fenced-code scenarios.
         private struct FenceDocSpec {
             let id: String
             let title: String
@@ -329,6 +330,8 @@
                 let bottomCards = harness.textView.debugGeometrySnapshot().codeBlockCards.count
                 let bottomShot = await harness.captureScreenshot(named: "\(id)_bottom")
 
+                // Exercise the pasteboard write boundary directly against an isolated pasteboard to confirm
+                // raw Markdown export with zero RTF leakage without touching `NSPasteboard.general`.
                 let plainOK = await harness.withIsolatedPasteboard { pboard in
                     await harness.setSelection(NSRange(location: 0, length: (doc as NSString).length))
                     let wrote = harness.textView.writeSelection(to: pboard, types: harness.textView.writablePasteboardTypes)
@@ -365,6 +368,7 @@
             }
         }
 
+        /// Compares live incremental storage attributes against a forced full restyle under the same appearance.
         private static func verifyIncrementalParity(on harness: ScratchpadDogfoodHarness) async -> Bool {
             let incrementalFP = ScratchpadDogfoodMetrics.attributeFingerprint(of: harness.textView)
             _ = harness.textView.debugForceFullRestyle()

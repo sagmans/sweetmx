@@ -39,7 +39,9 @@
             static let bytesPerPixel = 4
             static let bitsPerComponent = 8
             static let maxChannel: Double = 255.0
+            /// Samples the extreme 2% foreground luminance tail so anti-aliased edges never skew contrast.
             static let foregroundPercentile: Double = 0.02
+            /// WCAG 2.0 sRGB linearization threshold (IEC 61966-2-1 uses `0.04045`).
             static let srgbThreshold: Double = 0.03928
             static let srgbLowDivisor: Double = 12.92
             static let srgbOffset: Double = 0.055
@@ -148,6 +150,7 @@
             )
         }
 
+        /// Converts Cocoa bottom-left panel bounds into top-left display-relative CoreGraphics coordinates.
         private func resolveSourceRect(
             for panel: NSWindow,
             margin: CGFloat,
@@ -179,6 +182,7 @@
             return (sourceRect, panelOriginOffset)
         }
 
+        /// Caches `SCDisplay` and target `SCWindow` lookups to avoid repeated ScreenCaptureKit enumerations.
         private func resolveDisplayAndWindows(
             displayID: CGDirectDisplayID,
             windowIDs: [CGWindowID]
@@ -204,6 +208,7 @@
             return (display, matched)
         }
 
+        /// Encodes a PNG in memory and writes it atomically with `0600` permissions via `PrivateFileStore`.
         private func writePNG(_ image: CGImage, to url: URL) -> Bool {
             let encoded = NSMutableData()
             guard let destination = CGImageDestinationCreateWithData(
@@ -222,6 +227,7 @@
             ) == .written
         }
 
+        /// Computes WCAG 2.1 ratios using median background luminance and extreme foreground percentiles.
         private func evaluateContrastZones(
             _ zones: [DogfoodContrastZone],
             in image: CGImage,
@@ -281,6 +287,7 @@
             let bytes: [UInt8]
         }
 
+        /// Converts the capture into 8-bit sRGB RGBA so Display P3 frames match sRGB luminance formulas.
         private func extractSRGBPixels(from image: CGImage) -> RGBABuffer? {
             let width = image.width
             let height = image.height

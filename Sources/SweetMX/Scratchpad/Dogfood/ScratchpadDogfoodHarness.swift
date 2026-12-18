@@ -46,6 +46,7 @@
             scenarioReports.append(report)
         }
 
+        /// Returns the live panel, aborting loudly if lazy creation fails so metrics never run vacuously.
         var panel: ScratchpadPanel {
             if let existing = controller.panel {
                 return existing
@@ -57,6 +58,7 @@
             return created
         }
 
+        /// Returns the mounted editor view, forcing one layout pass on first creation.
         var textView: ScratchpadTextView {
             _ = panel
             if let tv = controller.debugTextView {
@@ -218,6 +220,7 @@
             await settleLayout()
         }
 
+        /// Resets cursor to arrow first so passing proves `mouseMoved` actively set `.pointingHand`.
         func hoverTextView(at viewPoint: NSPoint) -> NSCursor {
             let tv = textView
             let winPoint = tv.convert(viewPoint, to: nil)
@@ -252,6 +255,7 @@
             await settleLayout()
         }
 
+        /// Runs multiple layout, TextKit, and display passes so SwiftUI probes and Liquid Glass stabilize.
         func settleLayout() async {
             let activePanel = panel
             for _ in 0 ..< ScratchpadDogfoodThreshold.settleIterations {
@@ -265,6 +269,7 @@
             }
         }
 
+        /// Settles layout, captures a `@2x` composited frame, and verifies pixel scale within tolerance.
         func captureScreenshot(
             named name: String,
             contrastZones: [DogfoodContrastZone] = []
