@@ -8,13 +8,16 @@ import Foundation
 nonisolated extension MarkdownSyntax {
     /// Aggregate task counts for the header badge and `Clear Done` visibility.
     struct TaskSummary: Equatable, Sendable {
+        /// Total checked `- [x]` / `* [x]` tasks, including preserved parents of open subtasks.
         let completed: Int
+        /// Total parsed task lines outside fenced code blocks.
         let total: Int
         /// Checked tasks that can be deleted without discarding any unchecked indented subtask.
         let clearable: Int
     }
 
-    /// Counts completed, total, and safely clearable completed tasks across pre-parsed lines in one O(L) pass.
+    /// Counts completed, total, and safely clearable completed tasks across pre-parsed lines in one O(L) pass,
+    /// letting restyling reuse its already-copied UTF-16 buffer and parse result.
     static func taskSummary(units: [UInt16], lines: [LineInfo]) -> TaskSummary {
         var clearable = 0
         let counts = scanTaskSubtrees(units: units, lines: lines) { _ in
@@ -35,6 +38,7 @@ nonisolated extension MarkdownSyntax {
     static func clearCompletedTasks(in text: String) -> (text: String, removedCount: Int) {
         let units = Array(text.utf16)
         let lines = parse(units: units, includeInline: false)
+        // Difference array records nested clearable ranges in O(1) each without per-line index sets.
         var removalDelta = [Int](repeating: 0, count: lines.count + 1)
         var removedTasks = 0
         scanTaskSubtrees(units: units, lines: lines) { range in
@@ -55,10 +59,12 @@ nonisolated extension MarkdownSyntax {
     private struct TaskSubtreeFrame {
         let startIndex: Int
         let indent: Int
+        /// Excludes trailing blank lines so deleting a task never swallows following section separators.
         var lastNonBlank: Int
         var hasUnchecked: Bool
     }
 
+    /// Returns `true`/`false` for task lines or `nil` for non-task lines to unify stack handling.
     private static func taskCheckedState(_ kind: LineKind) -> Bool? {
         if case let .task(task) = kind {
             return task.checked
@@ -66,6 +72,8 @@ nonisolated extension MarkdownSyntax {
         return nil
     }
 
+    /// Closes the deepest frame, propagating its span and unchecked status upward so a checked
+    /// ancestor is preserved whenever any nested descendant remains open.
     private static func popTaskFrame(
         _ stack: inout [TaskSubtreeFrame],
         onClearableRange: (Range<Int>) -> Void
@@ -83,6 +91,7 @@ nonisolated extension MarkdownSyntax {
         }
     }
 
+    /// Closes ancestors at equal or deeper indent before attaching the current line to the active parent.
     private static func advanceTaskStack(
         at index: Int,
         indent: Int,
@@ -132,6 +141,7 @@ nonisolated extension MarkdownSyntax {
                 }
                 continue
             }
+            // Blank lines neither break an active task's subtree nor advance `lastNonBlank`.
             if taskState == nil, isBlank(units, range: line.range) {
                 continue
             }
@@ -145,6 +155,8 @@ nonisolated extension MarkdownSyntax {
         return (total, completed)
     }
 
+    /// Drops orphan leading, trailing, and duplicate blank lines introduced solely by deletions
+    /// while leaving untouched spacing elsewhere intact.
     private static func keptLineIndicesAfterRemoval(
         units: [UInt16],
         lines: [LineInfo],
@@ -181,6 +193,7 @@ nonisolated extension MarkdownSyntax {
         return kept
     }
 
+    /// Reassembles surviving line content ranges joined by `\n` (normalizing any `\r\n` endings).
     private static func rebuildText(units: [UInt16], lines: [LineInfo], keptIndices: [Int]) -> String {
         guard !keptIndices.isEmpty else { return "" }
         var output: [UInt16] = []

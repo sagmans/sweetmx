@@ -13,17 +13,21 @@ import SwiftUI
 final class ScratchpadController: NSObject, NSWindowDelegate, InProcessPasteTarget {
     private static let logCategory = "scratchpad-shell"
 
+    /// Observable document and banner state shared with `ScratchpadView`.
     let model: ScratchpadModel
     private let preferences: UserDefaults
+    /// Injectable display resolver defaulting to the screen under the pointer.
     private let screenProvider: @MainActor () -> NSScreen?
     private let logger = Logger(subsystem: LogSubsystem.name, category: ScratchpadController.logCategory)
 
+    /// Lazily instantiated floating panel retained across hide/show cycles.
     private(set) var panel: ScratchpadPanel?
     private weak var textView: ScratchpadTextView?
     private var didStartInitialLoad = false
     private var closeTask: Task<Void, Never>?
     private var frameSaveTask: Task<Void, Never>?
     private var sleepObserver: NSObjectProtocol?
+    /// Suppresses `windowDidMove`/`windowDidResize` saves during programmatic positioning on `show()`.
     private var isApplyingProgrammaticFrame = false
 
     /// True when the scratchpad panel currently holds key focus and should receive clipboard replays.
@@ -82,6 +86,7 @@ final class ScratchpadController: NSObject, NSWindowDelegate, InProcessPasteTarg
         }
 
         let activePanel = ensurePanel()
+        // Re-enable input in case `show()` cancels an in-flight close fade.
         activePanel.ignoresMouseEvents = false
         activePanel.dropsKeyEvents = false
 
@@ -109,6 +114,7 @@ final class ScratchpadController: NSObject, NSWindowDelegate, InProcessPasteTarg
         let duration = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
             ? DesignTokens.Motion.reducedFade
             : DesignTokens.Motion.closeDuration
+        // Ignore pointer/key input while fading out so closing panels never swallow typing or clicks.
         activePanel.ignoresMouseEvents = true
         activePanel.dropsKeyEvents = true
         closeTask = Task { [weak self, weak activePanel] in
@@ -164,6 +170,7 @@ final class ScratchpadController: NSObject, NSWindowDelegate, InProcessPasteTarg
             self?.textView = editor
         }
         let host = NSHostingView(rootView: rootView)
+        // Let the resizable NSPanel govern frame bounds instead of SwiftUI intrinsic sizing feedback.
         host.sizingOptions = []
         created.contentView = host
         created.setAccessibilityIdentifier(ScratchpadTokens.Identifier.window)
@@ -229,6 +236,7 @@ final class ScratchpadController: NSObject, NSWindowDelegate, InProcessPasteTarg
         return ScratchpadFrame.decode(from: data)
     }
 
+    /// Flushes dirty notes and pending frame geometry before macOS sleeps (`queue: .main` matches isolation).
     private func observeSystemSleep() {
         sleepObserver = NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.willSleepNotification,
@@ -270,6 +278,8 @@ final class ScratchpadController: NSObject, NSWindowDelegate, InProcessPasteTarg
     }
 
     /// Converts an absolute window frame inside `visibleArea` into a normalized `ScratchpadFrame`.
+    ///
+    /// Falls back to default anchors when the panel fills an axis to avoid dividing by zero.
     static func normalizedFrame(for frame: NSRect, in visibleArea: NSRect) -> ScratchpadFrame {
         let limits = ScratchpadFrame.Limit.self
         let width = min(max(Double(frame.width), limits.widthRange.lowerBound), limits.widthRange.upperBound)

@@ -104,6 +104,7 @@ final class ScratchpadViewportRenderer {
 
     // MARK: - Viewport Cache Coordination
 
+    /// Recomputes viewport rects only when invalidated, resized horizontally, or scrolled (idle on cursor blinks).
     private func ensureGeometry(in textView: NSTextView) {
         let viewport = textView.visibleRect
         guard geometryDirty || textView.bounds.width != lastLayoutWidth || viewport != lastViewportRect else {
@@ -159,6 +160,7 @@ final class ScratchpadViewportRenderer {
         }
     }
 
+    /// Draws a rounded checkmark polyline in flipped (top-down Y) coordinates descending to `mid` then rising.
     private func drawCheckmark(in box: NSRect, color: NSColor) {
         let check = NSBezierPath()
         check.move(to: NSPoint(

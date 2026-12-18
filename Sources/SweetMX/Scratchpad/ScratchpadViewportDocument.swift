@@ -9,8 +9,11 @@ import Foundation
 
 /// Cached geometry for one rendered task checkbox in editor text-view coordinates.
 struct ScratchpadCheckboxTarget {
+    /// Document line index passed to `MarkdownSyntax.toggleTaskAtLine` on click.
     let lineIndex: Int
+    /// Visual rounded-square rect snapped to half-point Retina boundaries.
     let boxRect: NSRect
+    /// Expanded pointer target around `boxRect` for forgiving clicks and hover cursors.
     let hitRect: NSRect
     let checked: Bool
 }
@@ -19,20 +22,25 @@ struct ScratchpadCheckboxTarget {
 struct ScratchpadVisibleCodeSpan {
     let startLine: Int
     let endLine: Int
+    /// True when the caret sits on the opening fence, suppressing the top-right language badge.
     let openActive: Bool
 }
 
 /// Derived styling role for a single line inside a fenced code block.
 enum ScratchpadCodeLineRole {
+    /// Inactive fence delimiter line shrunk to sub-millipoint height.
     case collapsed
+    /// Visible fence or body line paired with its positional card spacing role.
     case visible(ScratchpadStylePalette.CodeBodyRole)
 }
 
 /// Distinct fenced code block span tracked per parse so adjacent blocks never merge cards.
 struct ScratchpadFencedCodeBlock {
     let openLine: Int
+    /// Closing fence line index, or `nil` for an unclosed fence extending to EOF.
     let closeLine: Int?
     let endLine: Int
+    /// Trimmed info-string language label shown in the top-right badge when collapsed.
     let language: String
     /// True only when at least one body line has backed UTF-16 storage (`fullRange.length > 0`),
     /// preventing an unclosed opening fence followed only by a trailing newline from collapsing.
@@ -145,6 +153,7 @@ struct ScratchpadViewportDocument {
     let parsedLines: [MarkdownSyntax.LineInfo]
     let codeBlocks: [ScratchpadFencedCodeBlock]
     let activeLines: ClosedRange<Int>?
+    /// Fast-path gates letting plain notes skip viewport layout work for absent constructs.
     let hasTasks: Bool
     let hasBlockquotes: Bool
     let hasInlineCode: Bool

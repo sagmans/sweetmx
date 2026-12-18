@@ -212,6 +212,7 @@ enum ScratchpadTokens {
         static let codeLanguageBadgePaddingY: CGFloat = 2
         static let codeLanguageBadgeInsetX: CGFloat = 8
         static let codeLanguageBadgeInsetY: CGFloat = 5
+        /// Minimum horizontal clearance between first-line code glyphs and the top-right language badge.
         static let codeLanguageBadgeMinClearance: CGFloat = 10
         static let codeLanguageBadgeCornerRadius: CGFloat = 4
         static let inlineCodePillPaddingX: CGFloat = 1.8
@@ -221,12 +222,15 @@ enum ScratchpadTokens {
         static let checkboxSide: CGFloat = 14.5
         static let checkboxCornerRadius: CGFloat = 4
         static let checkboxLineWidth: CGFloat = 1.35
+        /// Expands clickable checkbox hit targets beyond `checkboxSide` for forgiving pointer clicks.
         static let checkboxHitPadding: CGFloat = 5
         static let checkboxOffsetX: CGFloat = 0.5
+        /// Snaps overlay edges and checkboxes to half-point (`1 px` on `@2x` Retina) boundaries.
         static let retinaSnapScale: CGFloat = 2
         static let halfFactor: CGFloat = 0.5
         static let pairFactor: CGFloat = 2
         static let checkmarkStrokeWidth: CGFloat = 1.8
+        /// Checkmark vertices in flipped (top-down Y) checkbox fractions dipping at `midYFraction`.
         static let checkmarkStartXFraction: CGFloat = 0.24
         static let checkmarkStartYFraction: CGFloat = 0.52
         static let checkmarkMidXFraction: CGFloat = 0.43

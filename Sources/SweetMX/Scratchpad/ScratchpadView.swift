@@ -15,6 +15,7 @@ struct ScratchpadView: View {
     @Environment(\.colorSchemeContrast) private var colorContrast
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
+    /// Escalates hairline opacity under Increase Contrast for clear panel edges over busy backdrops.
     private var hairlineOpacity: Double {
         DesignTokens.contrast(
             DesignTokens.Palette.accentHairlineOpacity,
@@ -23,6 +24,7 @@ struct ScratchpadView: View {
         )
     }
 
+    /// Escalates readability scrim opacity under Increase Contrast so Liquid Glass text clears AA contrast.
     private var surfaceScrimOpacity: Double {
         DesignTokens.contrast(
             ScratchpadTokens.Palette.surfaceScrimOpacity,
@@ -223,6 +225,7 @@ private struct WindowDragHandle: NSViewRepresentable {
     func updateNSView(_: DragSurfaceView, context _: Context) {}
 
     final class DragSurfaceView: NSView {
+        /// Lets users drag the non-activating floating panel on the first press without focusing it first.
         override func acceptsFirstMouse(for _: NSEvent?) -> Bool {
             true
         }

@@ -21,25 +21,36 @@ extension NSRange {
 nonisolated enum MarkdownSyntax {
     /// Parsed UTF-16 ranges and completion status for one Markdown task line (`- [ ] ` / `- [x] `).
     struct TaskLine: Sendable {
+        /// Leading horizontal whitespace preceding the task marker.
         let indentRange: NSRange
+        /// Full task prefix including its trailing space (`- [ ] `), replaced as a slot by the vector checkbox.
         let markerRange: NSRange
+        /// Single-code-unit cell holding ` `, `x`, or `X` so toggling mutates only one UTF-16 unit.
         let checkboxRange: NSRange
+        /// Current completion state parsed from `checkboxRange`.
         let checked: Bool
+        /// Task text after `markerRange`, excluding any trailing line ending.
         let bodyRange: NSRange
     }
 
-    /// Closed set of Markdown unordered bullet markers supported by Quick Scratchpad.
+    /// Unordered bullet markers supported by Scratchpad (`+` is bullet-only; tasks accept `-` and `*`).
     enum BulletMarker: Hashable, Sendable {
+        /// Leading `- ` bullet marker.
         case dash
+        /// Leading `* ` bullet marker.
         case asterisk
+        /// Leading `+ ` bullet marker.
         case plus
     }
 
     /// Role and metadata for a fenced code delimiter line (` ```swift ` or closing ` ``` `).
     enum CodeFence: Equatable, Sendable {
+        /// Opening fence carrying its run length and trimmed info-string range (empty when untagged).
         case opening(backtickCount: Int, languageRange: NSRange)
+        /// Closing fence whose backtick run matched or exceeded the active opening fence.
         case closing(backtickCount: Int)
 
+        /// Distinguishes opening fences from closing fences when deciding card headers and neighbors.
         var isOpening: Bool {
             if case .opening = self {
                 return true
@@ -47,6 +58,7 @@ nonisolated enum MarkdownSyntax {
             return false
         }
 
+        /// Backtick run length tracked for CommonMark nested-fence matching and diff parity.
         var backtickCount: Int {
             switch self {
             case let .opening(count, _), let .closing(count): count
@@ -56,15 +68,24 @@ nonisolated enum MarkdownSyntax {
 
     /// Classification of a single document line, carrying UTF-16 ranges for its syntax markers.
     enum LineKind: Sendable {
+        /// Plain text line without a recognized block prefix.
         case paragraph
+        /// ATX heading capped at `Token.maxHeadingLevel`; `markerRange` includes the separating space.
         case heading(level: Int, markerRange: NSRange)
+        /// Checkbox list item (`- [ ] ` / `* [x] `).
         case task(TaskLine)
+        /// Unordered list item; `markerRange` includes the trailing space for hanging-indent measurement.
         case bullet(indentRange: NSRange, markerRange: NSRange, marker: BulletMarker)
+        /// Numbered list item; `markerRange` covers digits plus `. ` for continuation and indent sizing.
         case ordered(indentRange: NSRange, markerRange: NSRange, number: Int)
+        /// Quote line at column 0; `markerRange` includes the trailing space when present (`> ` vs `>`).
         case blockquote(markerRange: NSRange)
+        /// Opening or closing backtick fence line.
         case codeFence(CodeFence)
+        /// Raw body line inside an active fenced code block (never parsed for inline syntax).
         case codeBlockLine
 
+        /// Enables fast blockquote-bar checks without pattern matching at call sites.
         var isBlockquote: Bool {
             if case .blockquote = self {
                 return true
@@ -75,18 +96,27 @@ nonisolated enum MarkdownSyntax {
 
     /// Inline formatting constructs recognized outside fenced code blocks and inline code.
     enum InlineKind: Equatable, Sendable {
+        /// Double-delimiter strong emphasis (`**...**` or `__...__`).
         case bold
+        /// Single-delimiter emphasis (`*...*` or `_..._`).
         case italic
+        /// Double-tilde strikethrough (`~~...~~`).
         case strikethrough
+        /// Backtick-delimited inline code span styled inside a rounded pill.
         case inlineCode
+        /// Markdown or bare URL link; `url` is `nil` when rejected by `safeHTTPURL` so it stays unlinked.
         case link(url: URL?)
     }
 
     /// One inline formatted span inside a parsed line, separating display content from syntax delimiters.
     struct InlineSpan: Sendable {
+        /// Inline construct governing attribute styling.
         let kind: InlineKind
+        /// Complete UTF-16 span including delimiters so scanning advances past it without nesting.
         let fullRange: NSRange
+        /// Visible display text range excluding delimiters (equals `fullRange` for bare URLs).
         let contentRange: NSRange
+        /// Delimiter ranges hidden on inactive lines; empty for bare URLs and rejected unsafe links.
         let syntaxRanges: [NSRange]
     }
 
@@ -96,13 +126,17 @@ nonisolated enum MarkdownSyntax {
         let range: NSRange
         /// Line range including its trailing line ending, if present.
         let fullRange: NSRange
+        /// Block-level classification driving paragraph style and overlay geometry.
         let kind: LineKind
+        /// Non-overlapping inline spans; empty on code lines or when `includeInline` is `false`.
         let inlineSpans: [InlineSpan]
     }
 
     /// Raw UTF-16 bounds of one line before block classification; shared across parser and editing transforms.
     struct RawLine: Sendable {
+        /// Line content range excluding `\r`/`\n`.
         let range: NSRange
+        /// Line range including its trailing line ending, if present.
         let fullRange: NSRange
     }
 
@@ -147,14 +181,18 @@ nonisolated enum MarkdownSyntax {
         static let lowerX: UInt16 = 0x78
         static let lowerZ: UInt16 = 0x7A
         static let tilde: UInt16 = 0x7E
+        /// Bit toggling ASCII upper/lowercase without locale rules (avoids Turkish `I`/`i` drift).
         static let asciiCaseBit: UInt16 = 0x20
     }
 
     /// Structural Markdown tokens, marker lengths, and strict URL scheme allowlist constants.
     enum Token {
+        /// Limits styled headings to `#`–`###` so deeper hashes stay literal body text.
         static let maxHeadingLevel = 3
         static let minFenceBackticks = 3
+        /// Spaces inserted or removed per `Tab` / `Shift+Tab` editing step.
         static let indentWidth = 2
+        /// Visual column modulus for tabs, kept aligned with TextKit's `defaultTabInterval`.
         static let tabIndentWidth = 2
         static let indentUnit = "  "
         static let uncheckedPrefix = "- [ ] "
@@ -163,6 +201,7 @@ nonisolated enum MarkdownSyntax {
         static let orderedSeparator = ". "
         static let spaceString = " "
         static let newlineString = "\n"
+        /// UTF-16 length and character offsets matching `"- [ ] "` / `"- [x] "`.
         static let taskMarkerLength = 6
         static let taskBracketOpenOffset = 2
         static let taskCheckOffset = 3
@@ -170,6 +209,7 @@ nonisolated enum MarkdownSyntax {
         static let taskTrailingSpaceOffset = 5
         static let singleMarkerLength = 1
         static let doubleMarkerLength = 2
+        /// Allowlist blocking executable, local-file, and non-network schemes (`javascript:`, `file:`, `data:`).
         static let allowedSchemes: Set<String> = ["http", "https"]
         static let httpPrefix: [UInt16] = [
             CodeUnit.lowerH, CodeUnit.lowerT, CodeUnit.lowerT, CodeUnit.lowerP,
@@ -183,7 +223,8 @@ nonisolated enum MarkdownSyntax {
 
     // MARK: - Link Validation & Line Indexing
 
-    /// Validates that `url` uses an explicit `http` or `https` scheme with a non-empty host.
+    /// Validates that `url` uses an explicit `http` or `https` scheme with a non-empty host,
+    /// rejecting scheme-relative, empty-host, local-file, and executable URLs.
     static func safeHTTPURL(_ url: URL) -> URL? {
         guard let scheme = url.scheme?.lowercased(),
               Token.allowedSchemes.contains(scheme),
@@ -209,6 +250,9 @@ nonisolated enum MarkdownSyntax {
     }
 
     /// Returns the inclusive range of sorted line indices touched by `selection`.
+    ///
+    /// Subtracts one from non-empty selection ends so selecting a full line through its trailing
+    /// newline stays on that line instead of spilling onto the next one.
     static func lineRange(count: Int, selection: NSRange, lineEnd: (Int) -> Int) -> ClosedRange<Int> {
         let start = firstLineIndex(count: count, location: selection.location, lineEnd: lineEnd)
         guard selection.length > 0 else { return start ... start }
@@ -218,6 +262,9 @@ nonisolated enum MarkdownSyntax {
     }
 
     /// Splits a UTF-16 buffer into line spans tracking both content-only and newline-inclusive bounds.
+    ///
+    /// Always appends a trailing line span so empty input and trailing newlines match TextKit's
+    /// live final insertion line.
     static func splitLines(_ units: [UInt16]) -> [RawLine] {
         var result: [RawLine] = []
         var lineStart = 0
@@ -241,6 +288,8 @@ nonisolated enum MarkdownSyntax {
     }
 
     /// Binary-searches sorted line endpoints for the first line whose end covers `location`.
+    ///
+    /// - Returns: `0` when `count` is zero or `location` is negative, or `count - 1` past the last line.
     static func firstLineIndex(count: Int, location: Int, lineEnd: (Int) -> Int) -> Int {
         guard count > 0 else { return 0 }
         let clamped = max(0, location)
@@ -319,7 +368,7 @@ nonisolated enum MarkdownSyntax {
         skipIndentation(units, from: range.location, limit: NSMaxRange(range)) == NSMaxRange(range)
     }
 
-    /// Decodes a validated UTF-16 subrange into a `String`.
+    /// Decodes a validated UTF-16 subrange into a `String`, returning empty for reversed/empty ranges.
     static func sliceString(_ units: [UInt16], range: NSRange) -> String {
         let start = range.location
         let end = NSMaxRange(range)
@@ -327,7 +376,7 @@ nonisolated enum MarkdownSyntax {
         return String(decoding: units[start ..< end], as: UTF16.self)
     }
 
-    /// Checks exact UTF-16 pattern equality at `offset` within `units`.
+    /// Checks exact UTF-16 pattern equality at `offset` without allocating intermediate slices.
     static func matches(_ units: [UInt16], at offset: Int, pattern: [UInt16]) -> Bool {
         guard offset >= 0, offset + pattern.count <= units.count else { return false }
         for index in pattern.indices where units[offset + index] != pattern[index] {

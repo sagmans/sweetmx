@@ -82,6 +82,7 @@ struct ScratchpadViewportLayout {
            range.upperBound + 1 == lastIndex,
            lines[lastIndex].fullRange.length == 0
         {
+            // Zero-length trailing EOF lines (such as an unclosed empty code line) exist only in `extraLineFragmentRect`.
             let extraRect = layoutManager.extraLineFragmentRect
             if !extraRect.isNull, !extraRect.isEmpty, extraRect.intersects(containerRect) {
                 return range.lowerBound ... lastIndex
@@ -217,6 +218,7 @@ struct ScratchpadViewportLayout {
         let radius = ScratchpadTokens.Editor.codeBlockCornerRadius
         let topY: CGFloat
         if continuesAbove {
+            // Extend past viewport edge by `radius + innerPadY` so scrolled cards never display fake rounded caps.
             topY = viewport.minY - radius - innerPadY
         } else if let bounds = codeLineVisualBounds(at: span.startLine) {
             topY = Self.snapToRetinaHalfPoint(bounds.top - innerPadY)
@@ -252,6 +254,7 @@ struct ScratchpadViewportLayout {
             let lastLoc = layoutManager.location(forGlyphAt: lastGlyph)
             return (
                 top: origin.y + firstFrag.minY + firstLoc.y - codeFont.ascender,
+                // `NSFont.descender` is negative, so subtracting moves downward in flipped Y coordinates.
                 bottom: origin.y + lastFrag.minY + lastLoc.y - codeFont.descender
             )
         }
@@ -305,6 +308,7 @@ struct ScratchpadViewportLayout {
 
         let topY: CGFloat
         if continuesAbove {
+            // Extend off-viewport by `barWidth` so rounded bar ends stay clipped during scrolling.
             topY = viewport.minY - barWidth
         } else if let firstRect = lineFragmentSpanRect(at: start) {
             topY = firstRect.minY + insetY
@@ -351,6 +355,7 @@ struct ScratchpadViewportLayout {
                     let loc = layoutManager.location(forGlyphAt: subRange.location)
                     let baselineY = origin.y + lineRect.minY + loc.y
                     let pillTop = Self.snapToRetinaHalfPoint(baselineY - codeFont.ascender - padY)
+                    // `descender` is negative in AppKit, so subtraction extends below the baseline.
                     let pillBottom = Self.snapToRetinaHalfPoint(baselineY - codeFont.descender + padY)
                     let pillRect = NSRect(
                         x: Self.snapToRetinaHalfPoint(origin.x + raw.minX - padX),
@@ -375,6 +380,7 @@ struct ScratchpadViewportLayout {
         return glyphRange.length > 0 ? glyphRange : nil
     }
 
+    /// Excludes trailing inter-line/paragraph gap from the bottom of a blockquote bar when newline-terminated.
     private func trailingParagraphSpacing(for line: MarkdownSyntax.LineInfo, style: NSParagraphStyle) -> CGFloat {
         line.fullRange.length > line.range.length ? (style.lineSpacing + style.paragraphSpacing) : 0
     }
@@ -393,6 +399,7 @@ struct ScratchpadViewportLayout {
         return unionRect.offsetBy(dx: origin.x, dy: origin.y)
     }
 
+    /// Snaps coordinates to half-point (`1 px` on `@2x` Retina) boundaries to prevent blurry hairlines.
     private static func snapToRetinaHalfPoint(_ value: CGFloat) -> CGFloat {
         let scale = ScratchpadTokens.Editor.retinaSnapScale
         return (value * scale).rounded() / scale

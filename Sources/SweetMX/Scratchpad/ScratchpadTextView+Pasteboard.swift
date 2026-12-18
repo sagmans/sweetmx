@@ -42,6 +42,7 @@ extension ScratchpadTextView {
         return pboard.setString(plainText, forType: .string)
     }
 
+    /// Single-type counterpart enforcing `.string`-only writes for drag/service callers.
     override func writeSelection(to pboard: NSPasteboard, type: NSPasteboard.PasteboardType) -> Bool {
         guard type == .string, let plainText = selectedPlainText() else {
             return false

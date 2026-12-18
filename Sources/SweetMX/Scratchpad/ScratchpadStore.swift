@@ -12,11 +12,15 @@ import WMPlatform
 
 /// Durable, fail-closed storage controller for Quick Scratchpad's single Markdown file.
 final class ScratchpadStore {
+    /// File name stored inside `AppDataLocation.directoryURL`.
     nonisolated static let fileName = "scratchpad.md"
     nonisolated static let bytesPerKiB = 1024
+    /// Maximum persisted note size in KiB before writes pause while in-memory editing continues.
     nonisolated static let maxKiB = 512
     nonisolated static let maxBytes = maxKiB * bytesPerKiB
+    /// Prefix for atomic sibling temp files cleaned up by `PrivateFileStore`.
     nonisolated static let tempPrefix = ".scratchpad-"
+    /// Coalesces rapid typing bursts before touching `ioQueue` or disk.
     nonisolated static let autosaveDelay: Duration = .milliseconds(200)
 
     private nonisolated static let ioQueueLabel = "com.sagmans.sweetmx.scratchpad.io"
@@ -24,10 +28,15 @@ final class ScratchpadStore {
 
     /// Fail-closed persistence state driving editability and recovery banners.
     enum LoadState: Equatable, Sendable {
+        /// Initial asynchronous read is still in flight; editing stays disabled to avoid losing disk text.
         case loading
+        /// Normal read-write mode within the 512 KiB persistence cap.
         case active
+        /// Buffer exceeds `maxBytes`; in-memory editing stays open while disk writes pause.
         case overLimit
+        /// Disk file contains invalid UTF-8; locked read-only with `Retry` and `Start Fresh`.
         case corrupt
+        /// Path failed symlink, hardlink, ownership, permission, or disk-size checks; `Retry` only.
         case refusedUnsafe
 
         /// Whether edits are permitted in memory in this state (even while over-limit writes pause).
@@ -48,16 +57,21 @@ final class ScratchpadStore {
 
     /// Serial-queue-confined record of the most recent completed write so `flushSynchronously`
     /// can adopt an already in-flight result without double-writing or missing a failure.
+    ///
+    /// `@unchecked Sendable` is safe because `latest` is read and mutated exclusively on `ioQueue`.
     private final nonisolated class CompletedWriteBox: @unchecked Sendable {
         var latest: (writeGeneration: UInt64, outcome: PrivateFileStore.WriteOutcome)?
     }
 
+    /// Target path for `scratchpad.md` (injectable for isolated tests and debug dogfood runs).
     let fileURL: URL
     private let ioQueue = DispatchQueue(label: ScratchpadStore.ioQueueLabel, qos: .utility)
     private let completedWrite = CompletedWriteBox()
     private let logger = Logger(subsystem: LogSubsystem.name, category: ScratchpadStore.logCategory)
 
+    /// Current fail-closed persistence state.
     private(set) var loadState: LoadState = .loading
+    /// Latest text loaded from disk or committed in memory.
     private(set) var latestText = ""
     private var autosaveTask: Task<Void, Never>?
     /// Monotonic epoch bumped whenever disk state is loaded, retried, or reset so stale callbacks drop.
@@ -68,8 +82,11 @@ final class ScratchpadStore {
     private var persistedRevision: UInt64 = 0
     /// Metadata for the latest async write executing on `ioQueue`, cleared once its outcome lands.
     private var inFlightWrite: WriteToken?
+    /// Monotonic write sequence number distinguishing overlapping async and synchronous writes.
     private var writeGeneration: UInt64 = 0
+    /// Highest `writeGeneration` already handled so a delayed async callback never overwrites a newer flush.
     private var lastAppliedWriteGeneration: UInt64 = 0
+    /// Outstanding async writes on `ioQueue`, allowing `flushSynchronously` to drain only when needed.
     private var inFlightWriteCount = 0
 
     /// Called whenever disk state or loaded text changes outside direct user keystrokes.
@@ -113,6 +130,8 @@ final class ScratchpadStore {
 
     /// Re-reads `scratchpad.md` synchronously when in a non-active state (or clean) to recover
     /// from external fixes such as `chmod 600` or trimming an oversized file on disk.
+    ///
+    /// Skips disk reads when editable with unsaved in-memory changes so typing is never clobbered.
     @discardableResult
     func retryLoad() -> LoadState {
         guard !hasUnsavedChanges || !loadState.isEditable else {
@@ -210,6 +229,7 @@ final class ScratchpadStore {
                 let completed = ioQueue.sync { box.latest }
                 if let completed, completed.writeGeneration == token.writeGeneration {
                     handleWriteOutcome(completed.outcome, token: token, operation: "scratchpad-flush")
+                    // Adopt `.written` or `.unsafe` without double-writing; only `.failed` retries synchronously.
                     if completed.outcome != .failed {
                         return
                     }
@@ -227,6 +247,7 @@ final class ScratchpadStore {
             return
         }
 
+        // Drains any pending async write without starting a new write when nothing is dirty.
         if inFlightWriteCount > 0 {
             ioQueue.sync {}
         }
@@ -284,6 +305,7 @@ final class ScratchpadStore {
         }
     }
 
+    /// Applies a write outcome once per generation; `.unsafe` cancels future autosaves and locks read-only.
     private func handleWriteOutcome(_ outcome: PrivateFileStore.WriteOutcome, token: WriteToken, operation: String) {
         if inFlightWrite?.writeGeneration == token.writeGeneration {
             inFlightWrite = nil
@@ -309,6 +331,7 @@ final class ScratchpadStore {
         }
     }
 
+    /// Commits a disk read result as a clean baseline so `hasUnsavedChanges` resets to `false`.
     private func applyDecodedOutcome(_ outcome: PrivateFileStore.DecodedOutcome<String>) {
         contentRevision &+= 1
         persistedRevision = contentRevision

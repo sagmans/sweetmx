@@ -13,10 +13,12 @@ final class ScratchpadPanel: NSPanel {
     /// Drops stray key events during the brief close fade so closed panels never consume typing.
     var dropsKeyEvents = false
 
+    /// Allows keyboard input and typing inside the `.nonactivatingPanel` window.
     override var canBecomeKey: Bool {
         true
     }
 
+    /// Prevents the floating scratchpad from stealing main-window status from the active app.
     override var canBecomeMain: Bool {
         false
     }
@@ -35,6 +37,7 @@ final class ScratchpadPanel: NSPanel {
         backgroundColor = .clear
         hasShadow = true
         hidesOnDeactivate = false
+        // Retained by `ScratchpadController` across hide/show cycles without recreating AppKit state.
         isReleasedWhenClosed = false
         minSize = ScratchpadTokens.Layout.minSize
         maxSize = ScratchpadTokens.Layout.maxSize

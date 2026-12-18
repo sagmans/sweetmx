@@ -18,7 +18,9 @@ nonisolated extension MarkdownSyntax {
         let unit: UInt16
         let kind: InlineKind
         let width: Int
+        /// Enabled only for `_` so identifiers like `foo_bar_baz` never trigger italic emphasis.
         let wordBoundary: Bool
+        /// Unique bit in `InlineScanState.exhaustedDelimiters` marking rules with no valid closer left.
         let exhaustedBit: UInt8
 
         static let boldAsterisk = DelimiterRule(unit: CodeUnit.asterisk, kind: .bold, width: Token.doubleMarkerLength, wordBoundary: false, exhaustedBit: 1 << 0)
@@ -31,11 +33,16 @@ nonisolated extension MarkdownSyntax {
     /// Per-line exhaustion flags and lazy paren table keeping all inline scanners strictly O(N).
     private struct InlineScanState {
         var exhaustedDelimiters: UInt8 = 0
+        /// Lazily built once per line when a Markdown link candidate appears.
         var matchingCloseParen: [Int: Int]?
+        /// Upper bound of the last rejected bare URL run, preventing quadratic rescanning on `http://http://...`.
         var bareURLRejectedUntil = 0
     }
 
     /// Scans one line body's UTF-16 range for emphasis, inline code, strikethrough, and safe links.
+    ///
+    /// Produces a flat non-overlapping span list (matched spans consume their full range without
+    /// recursively scanning inside).
     static func scanInlineSpans(_ units: [UInt16], in range: NSRange) -> [InlineSpan] {
         let start = range.location
         let end = NSMaxRange(range)
@@ -56,6 +63,7 @@ nonisolated extension MarkdownSyntax {
         return spans
     }
 
+    /// Dispatches candidate inline constructs in precedence order (double delimiters before single).
     private static func scanSpanAt(
         _ units: [UInt16],
         index: Int,
@@ -82,6 +90,7 @@ nonisolated extension MarkdownSyntax {
         }
     }
 
+    /// Matches single-backtick inline code; adjacent backticks reject in O(1) so empty pairs stay literal.
     private static func scanInlineCode(_ units: [UInt16], index: Int, end: Int) -> InlineSpan? {
         var cursor = index + Token.singleMarkerLength
         while cursor < end, units[cursor] != CodeUnit.backtick {
@@ -99,6 +108,7 @@ nonisolated extension MarkdownSyntax {
         )
     }
 
+    /// Matches `[label](url)` links, aborting on nested `[` to stay linear and keeping unsafe link syntax visible.
     private static func scanMarkdownLink(
         _ units: [UInt16],
         index: Int,
@@ -147,6 +157,7 @@ nonisolated extension MarkdownSyntax {
             var stack: [Int] = []
             for offset in window.start ..< window.end {
                 let unit = units[offset]
+                // Reset on horizontal space so an unclosed prose `(` cannot steal a later link's closing `)`.
                 if isHorizontalSpace(unit) {
                     stack.removeAll(keepingCapacity: true)
                 } else if unit == CodeUnit.openParen {
@@ -160,6 +171,8 @@ nonisolated extension MarkdownSyntax {
         return state.matchingCloseParen?[openParenIndex]
     }
 
+    /// Matches a symmetric emphasis or strikethrough pair, setting its exhaustion bit only after a
+    /// full suffix search finds no valid closer (early opener rejections leave the rule active).
     private static func scanDelimited(
         _ units: [UInt16],
         index: Int,
@@ -173,6 +186,7 @@ nonisolated extension MarkdownSyntax {
               index + width * 2 < window.end,
               !isHorizontalSpace(units[index + width])
         else { return nil }
+        // Single-width rules skip doubled runs so `**` / `__` never falsely open italic spans.
         if width == Token.singleMarkerLength, units[index + Token.singleMarkerLength] == rule.unit {
             return nil
         }
@@ -201,6 +215,7 @@ nonisolated extension MarkdownSyntax {
         return nil
     }
 
+    /// Checks exact delimiter-run membership within `limit` without advancing scanner state.
     private static func hasDelimiterRun(_ units: [UInt16], at offset: Int, width: Int, unit: UInt16, limit: Int) -> Bool {
         guard offset + width <= limit else { return false }
         for step in 0 ..< width where units[offset + step] != unit {
@@ -209,6 +224,7 @@ nonisolated extension MarkdownSyntax {
         return true
     }
 
+    /// Validates a closing delimiter against interior whitespace, doubled-run ambiguity, and word boundaries.
     private static func isClosingDelimiter(_ units: [UInt16], at cursor: Int, openEnd: Int, window: ScanWindow, rule: DelimiterRule) -> Bool {
         guard cursor > openEnd,
               hasDelimiterRun(units, at: cursor, width: rule.width, unit: rule.unit, limit: window.end),
@@ -223,6 +239,8 @@ nonisolated extension MarkdownSyntax {
         return true
     }
 
+    /// Matches bare `http://` / `https://` URLs while advancing a rejection watermark so malformed
+    /// chains like `http://http://...` are never rescanned quadratically.
     private static func scanBareURL(
         _ units: [UInt16],
         index: Int,
@@ -251,6 +269,7 @@ nonisolated extension MarkdownSyntax {
         return InlineSpan(kind: .link(url: url), fullRange: range, contentRange: range, syntaxRanges: [])
     }
 
+    /// Scans a bare URL body while keeping IPv6 bracketed hosts and balanced parentheses intact.
     private static func scanBareURLRawEnd(_ units: [UInt16], from start: Int, limit: Int) -> Int {
         var cursor = start
         var openParens = 0
@@ -274,6 +293,7 @@ nonisolated extension MarkdownSyntax {
         return cursor
     }
 
+    /// Requires a line-start, space, `(`, or `<` boundary so identifiers like `foohttps://` stay plain text.
     private static func bareURLPrefixLength(_ units: [UInt16], index: Int, window: ScanWindow) -> Int? {
         if index > window.start {
             let previous = units[index - 1]
@@ -290,6 +310,7 @@ nonisolated extension MarkdownSyntax {
         return nil
     }
 
+    /// Sentence punctuation trimmed off bare URL tails before `safeHTTPURL` validation.
     private static func isTrailingURLPunctuation(_ unit: UInt16) -> Bool {
         switch unit {
         case CodeUnit.dot, CodeUnit.comma, CodeUnit.semicolon,
@@ -300,6 +321,7 @@ nonisolated extension MarkdownSyntax {
         }
     }
 
+    /// Delimiters terminating bare URL bodies outside bracketed IPv6 host literals.
     private static func isBareURLStopUnit(_ unit: UInt16) -> Bool {
         switch unit {
         case CodeUnit.space, CodeUnit.tab, CodeUnit.newline, CodeUnit.carriageReturn,
@@ -311,6 +333,7 @@ nonisolated extension MarkdownSyntax {
         }
     }
 
+    /// Compares ASCII scheme prefixes via bit folding so locale rules never alter `http`/`https` matching.
     private static func matchesCaseInsensitiveASCII(_ units: [UInt16], at offset: Int, limit: Int, pattern: [UInt16]) -> Bool {
         guard offset >= 0, offset + pattern.count <= limit else { return false }
         for index in pattern.indices {

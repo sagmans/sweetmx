@@ -12,11 +12,13 @@ nonisolated extension MarkdownSyntax {
     /// Replacing only the modified range (rather than the entire buffer) keeps `NSUndoManager`
     /// snapshots small and avoids unnecessary TextKit layout invalidation on large notes.
     struct TextEdit: Sendable {
+        /// Pre-edit UTF-16 range to replace.
         let range: NSRange
+        /// New text substituted into `range`.
         let replacement: String
         /// Resulting selection in post-edit UTF-16 coordinates, or `nil` to preserve the caller's selection.
         let selection: NSRange?
-        /// Whether applying this edit should scroll the resulting selection into view.
+        /// Disabled on mouse checkbox clicks so toggling never jumps the user's scroll position.
         let scrollsToSelection: Bool
 
         init(range: NSRange, replacement: String, selection: NSRange?, scrollsToSelection: Bool = true) {
@@ -29,7 +31,8 @@ nonisolated extension MarkdownSyntax {
 
     // MARK: - Public Editing Transforms
 
-    /// Produces a minimal 1-code-unit patch toggling a task checkbox at `lineIndex`.
+    /// Produces a minimal 1-code-unit patch toggling a task checkbox at `lineIndex` without
+    /// moving the caret or scrolling the viewport (designed for pointer clicks).
     static func toggleTaskAtLine(in text: String, lineIndex: Int) -> TextEdit? {
         let units = Array(text.utf16)
         let lines = parse(units: units, includeInline: false)
@@ -45,6 +48,9 @@ nonisolated extension MarkdownSyntax {
     }
 
     /// Toggles a task checkbox on the caret's line, or converts a bullet/paragraph line into a task.
+    ///
+    /// Leaves headings, ordered lists, blockquotes, and fenced code untouched so `⌘⏎` never corrupts
+    /// structured blocks.
     static func toggleCheckbox(in text: String, atUTF16Location location: Int) -> TextEdit? {
         let units = Array(text.utf16)
         let clamped = min(max(0, location), units.count)
@@ -113,6 +119,9 @@ nonisolated extension MarkdownSyntax {
     }
 
     /// Continues a task, bullet, or ordered list on Return, or clears an empty list prefix cleanly.
+    ///
+    /// Leaves Return untouched when text is selected or the caret sits inside the marker prefix so
+    /// splitting before the item body keeps normal editing semantics.
     static func continueListOnReturn(in text: String, selection: NSRange) -> TextEdit? {
         guard selection.length == 0 else { return nil }
         let units = Array(text.utf16)
@@ -187,7 +196,8 @@ nonisolated extension MarkdownSyntax {
             output.append(contentsOf: units[cursor ..< spanEnd])
         }
 
-        // Clamp start and end against their own post-edit line starts so outdenting never overshoots into a surrogate pair.
+        // Clamp start and end to their post-edit line starts so outdenting never pulls the selection
+        // backward onto the preceding line.
         let firstLineStart = rawLines[rangeIndices.lowerBound].range.location
         let newStart = max(firstLineStart, clamped.location + firstLineDelta)
         let newLength: Int
@@ -208,6 +218,9 @@ nonisolated extension MarkdownSyntax {
     }
 
     /// Toggles an inline syntax wrapper (`**`, `*`, `` ` ``, `~~`) around `selection` as one minimal patch.
+    ///
+    /// Checks outer markers immediately framing `selection` before inner markers inside it so
+    /// repeated shortcuts reverse cleanly even when the selection covers only the content.
     static func wrapInline(in text: String, selection: NSRange, marker: String) -> TextEdit {
         let units = Array(text.utf16)
         let markerUnits = Array(marker.utf16)
@@ -265,12 +278,14 @@ nonisolated extension MarkdownSyntax {
 
     // MARK: - List & Indentation Helpers
 
+    /// Derived continuation prefix and emptiness check for a list line on Return.
     private struct ListContinuation {
         let markerEnd: Int
         let isEmptyBody: Bool
         let nextPrefix: String
     }
 
+    /// Maps list block kinds to the prefix inserted on Return; caps ordered increments at `Int.max`.
     private static func listContinuation(for kind: LineKind, units: [UInt16], lineEnd: Int) -> ListContinuation? {
         switch kind {
         case let .task(task):
@@ -303,6 +318,7 @@ nonisolated extension MarkdownSyntax {
         }
     }
 
+    /// Removes either a single leading tab or up to `Token.indentWidth` leading spaces per Shift+Tab.
     private static func outdentWidth(_ units: [UInt16], lineStart: Int, lineEnd: Int) -> Int {
         guard lineStart < lineEnd else { return 0 }
         if units[lineStart] == CodeUnit.tab {

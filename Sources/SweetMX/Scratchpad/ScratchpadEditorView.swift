@@ -9,10 +9,15 @@ import SwiftUI
 
 /// Formatting and task shortcuts claimed by Quick Scratchpad's editor.
 enum ScratchpadShortcut {
+    /// Wraps or unwraps `**...**` (`⌘B`).
     case bold
+    /// Wraps or unwraps `*...*` (`⌘I`).
     case italic
+    /// Wraps or unwraps `` `...` `` (`⌘E`).
     case inlineCode
+    /// Wraps or unwraps `~~...~~` (`⌘⇧X`).
     case strikethrough
+    /// Toggles the caret line's task checkbox or converts bullet/paragraph lines (`⌘⏎`).
     case toggleTask
 
     private enum Key {
@@ -26,6 +31,7 @@ enum ScratchpadShortcut {
         static let strikethroughMarker = "~~"
     }
 
+    /// Symmetric Markdown wrapper inserted by formatting chords (`nil` for structural task toggling).
     var inlineMarker: String? {
         switch self {
         case .bold: Key.boldMarker
@@ -106,6 +112,8 @@ struct ScratchpadEditorView: NSViewRepresentable {
         textView.textStorage?.delegate = coordinator
         textView.isEditable = model.isEditable
         textView.isSelectable = true
+        // Kept rich solely so live Markdown font/color/paragraph styling renders in `NSTextStorage`;
+        // `ScratchpadTextView+Pasteboard.swift` still restricts paste, copy, and drag strictly to `.string`.
         textView.isRichText = true
         textView.importsGraphics = false
         textView.allowsImageEditing = false
@@ -113,6 +121,7 @@ struct ScratchpadEditorView: NSViewRepresentable {
         textView.usesRuler = false
         textView.allowsUndo = true
         textView.drawsBackground = false
+        // Disable smart substitutions and auto-links so Markdown syntax stays literal and links stay allowlisted.
         textView.isAutomaticQuoteSubstitutionEnabled = false
         textView.isAutomaticDashSubstitutionEnabled = false
         textView.isAutomaticTextReplacementEnabled = false
@@ -141,8 +150,10 @@ struct ScratchpadEditorView: NSViewRepresentable {
     final class Coordinator: NSObject, NSTextViewDelegate, NSTextStorageDelegate {
         private let model: ScratchpadModel
         weak var textView: ScratchpadTextView?
+        /// Starts at `-1` so initial `externalTextRevision == 0` always loads into the text view.
         private var lastAppliedRevision = -1
         private var didInitialLoad = false
+        /// Suppresses feedback loops into `model.userDidEditText` while applying external disk replacements.
         private var isSyncingFromModel = false
 
         init(model: ScratchpadModel) {
@@ -161,6 +172,8 @@ struct ScratchpadEditorView: NSViewRepresentable {
             sync(model: model)
         }
 
+        /// Forwards edited character spans to the styler; `assumeIsolated` is safe because AppKit
+        /// calls `NSTextStorageDelegate` synchronously on the main actor for window-hosted views.
         nonisolated func textStorage(
             _: NSTextStorage,
             didProcessEditing editedMask: NSTextStorageEditActions,
@@ -193,6 +206,7 @@ struct ScratchpadEditorView: NSViewRepresentable {
             isSyncingFromModel = false
         }
 
+        /// Restyles after settled edits; skips `isUnmarkingText` so IME unmark flushes once afterward.
         func textDidChange(_ notification: Notification) {
             guard !isSyncingFromModel,
                   let view = notification.object as? ScratchpadTextView,

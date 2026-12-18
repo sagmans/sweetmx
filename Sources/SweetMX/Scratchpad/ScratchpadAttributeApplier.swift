@@ -42,6 +42,7 @@ enum ScratchpadAttributeApplier {
         let styles = context.styles
 
         guard line.range.length > 0 else {
+            // Empty lines inside fenced code still carry newline-backed card spacing.
             if fullRange.length > 0, case .codeBlockLine = line.kind {
                 applyFencedCodeLineStyle(at: index, context: context, isFence: false, to: storage)
             }
@@ -64,6 +65,7 @@ enum ScratchpadAttributeApplier {
             applyListHangingIndent(kind: .bullet(marker), indentRange: indentRange, fullRange: fullRange, to: storage, styles: styles)
             storage.addAttribute(.foregroundColor, value: styles.syntaxMutedColor, range: markerRange)
         case let .ordered(indentRange, markerRange, _):
+            // Subtract `". "` (`doubleMarkerLength`) to bucket indent cache by digit count only.
             let digits = max(1, markerRange.length - MarkdownSyntax.Token.doubleMarkerLength)
             applyListHangingIndent(kind: .ordered(digitCount: digits), indentRange: indentRange, fullRange: fullRange, to: storage, styles: styles)
             storage.addAttributes(styles.orderedMarkerAttributes, range: markerRange)
@@ -115,6 +117,7 @@ enum ScratchpadAttributeApplier {
 
     // MARK: - Block & Inline Helpers
 
+    /// Applies fixed-pitch indent-space font (capped to `maxHangingIndentSpaces`) and cached hanging indent.
     private static func applyListHangingIndent(
         kind: ScratchpadStylePalette.ListKind,
         indentRange: NSRange,
@@ -166,6 +169,7 @@ enum ScratchpadAttributeApplier {
         }
     }
 
+    /// Applies inline emphasis, pill styling, or allowlisted link attributes; completed tasks keep dimmed ink.
     private static func applyInlineSpan(
         _ span: MarkdownSyntax.InlineSpan,
         context: InlineStyleContext,
@@ -194,6 +198,7 @@ enum ScratchpadAttributeApplier {
         }
     }
 
+    /// Shows raw delimiters in muted ink on active lines or collapses them on inactive lines.
     private static func styleSyntaxRange(_ range: NSRange, isActive: Bool, to storage: NSTextStorage, styles: ScratchpadStylePalette) {
         guard range.length > 0 else { return }
         if isActive {

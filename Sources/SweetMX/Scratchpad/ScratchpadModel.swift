@@ -13,18 +13,25 @@ import Observation
 final class ScratchpadModel {
     /// Severity of a non-blocking status banner above the scratchpad editor.
     enum BannerSeverity: Equatable, Sendable {
+        /// Recoverable in-memory limit pause (`overLimit`) where editing stays unlocked.
         case warning
+        /// Read-only disk lock (`corrupt` or `refusedUnsafe`) requiring user recovery.
         case error
     }
 
     /// Non-blocking inline recovery or limit banner derived from `loadState`.
     struct Banner: Sendable {
+        /// Controls banner tint and SF Symbol selection.
         let severity: BannerSeverity
+        /// User-facing explanation of why persistence paused or locked read-only.
         let message: String
+        /// Enables retrying disk reads after external repairs.
         let canRetry: Bool
+        /// Exposed strictly for `.corrupt` files, never `.refusedUnsafe` paths.
         let canStartFresh: Bool
     }
 
+    /// Backing fail-closed persistence controller for `scratchpad.md`.
     let store: ScratchpadStore
 
     /// Current Markdown document text mirrored in the editor. Ignored by `@Observable` so normal
@@ -135,6 +142,7 @@ final class ScratchpadModel {
         store.flushSynchronously()
     }
 
+    /// Mirrors store state transitions, bumping `externalTextRevision` only when disk replaces text.
     private func handleStoreChange(text updatedText: String, state: ScratchpadStore.LoadState, replacedText: Bool) {
         if loadState != state {
             loadState = state
@@ -146,6 +154,7 @@ final class ScratchpadModel {
         }
     }
 
+    /// Updates observed flags only when values actually change to avoid redundant SwiftUI invalidation.
     private func updateDerivedFlags(text updatedText: String, summary nextSummary: MarkdownSyntax.TaskSummary) {
         let nextEmpty = updatedText.isEmpty
         if nextEmpty != isEmpty {

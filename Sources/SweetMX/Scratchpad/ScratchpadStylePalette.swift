@@ -10,17 +10,24 @@ import AppKit
 final class ScratchpadStylePalette {
     /// List families whose exact measured hanging indents are cached by clamped visual indent width.
     enum ListKind: Hashable {
+        /// Task checkbox line sharing the hidden `- [ ] ` prefix advance width.
         case task
+        /// Unordered bullet (`-`, `*`, `+`) with distinct glyph widths.
         case bullet(MarkdownSyntax.BulletMarker)
+        /// Numbered list bucketed by digit count (`1` through `maxOrderedDigitBucket`).
         case ordered(digitCount: Int)
     }
 
     /// Positional variants of fenced code paragraphs providing symmetric card padding and outer
     /// clearance directly on the code block's first and last visible lines.
     enum CodeBodyRole: Hashable {
+        /// Interior line carrying only compact inter-line spacing.
         case middle
+        /// Top visible line carrying `codeBlockFirstLineSpacingBefore` card clearance.
         case first
+        /// Bottom visible line carrying `codeBlockLastLineSpacingAfter` padding and gap.
         case last
+        /// Sole visible line combining both top and bottom card spacing on one paragraph.
         case single
     }
 
@@ -93,6 +100,7 @@ final class ScratchpadStylePalette {
         init(bodyFont: NSFont, indentSpaceFont: NSFont, taskMarkerFont: NSFont, orderedMarkerFont: NSFont) {
             let bodySpace = ScratchpadStylePalette.measureWidth(" ", font: bodyFont)
             indentSpaceAdvance = ScratchpadStylePalette.measureWidth(" ", font: indentSpaceFont)
+            // Matches `styleTaskMarker`: `- [ ]` in `taskMarkerFont` plus trailing space in `bodyFont`.
             taskMarkerAdvance = ScratchpadStylePalette.measureWidth("- [ ]", font: taskMarkerFont) + bodySpace
             dashBulletAdvance = ScratchpadStylePalette.measureWidth("- ", font: bodyFont)
             asteriskBulletAdvance = ScratchpadStylePalette.measureWidth("* ", font: bodyFont)
@@ -256,6 +264,7 @@ final class ScratchpadStylePalette {
         style.paragraphSpacingBefore = spacingBefore
         style.firstLineHeadIndent = ScratchpadTokens.Editor.codeBlockTextIndent
         style.headIndent = ScratchpadTokens.Editor.codeBlockTextIndent
+        // Negative `tailIndent` measures inward from the trailing container edge in AppKit.
         style.tailIndent = -ScratchpadTokens.Editor.codeBlockTextIndent
         return style
     }
@@ -285,10 +294,12 @@ final class ScratchpadStylePalette {
         }
     }
 
+    /// Returns base paragraph and font attributes for a heading level clamped to `1...headings.count`.
     func headingAttributes(level: Int) -> [NSAttributedString.Key: Any] {
         headings[headingIndex(for: level)].attributes
     }
 
+    /// Returns the paragraph style providing top/bottom card clearance for `role`.
     func codeBodyParagraph(for role: CodeBodyRole) -> NSParagraphStyle {
         switch role {
         case .middle: codeMiddleParagraph

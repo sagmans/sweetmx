@@ -28,8 +28,11 @@ final class ScratchpadStyler {
 
     /// Pending restyle state separating synchronous keystrokes from deferred IME edits (`nil` = full restyle).
     private enum RestyleState {
+        /// Parsed lines and storage attributes match the buffer.
         case clean
+        /// Non-IME character edit awaiting `textDidChange`; `nil` forces a full restyle.
         case pending(PendingEdit?)
+        /// Edit occurred mid-IME composition; styling waits until marked text commits or clears.
         case deferredDuringIME(PendingEdit?)
     }
 
@@ -129,6 +132,7 @@ final class ScratchpadStyler {
             return RestyleResult(summary: lastTaskSummary, viewportDocument: nil)
         }
 
+        // Guards re-entrancy because `storage.endEditing()` can trigger AppKit delegate callbacks.
         isApplyingStyles = true
         defer { isApplyingStyles = false }
 
@@ -199,11 +203,13 @@ final class ScratchpadStyler {
             let result = restyleAfterTextChange(in: textView, isComposing: isComposing)
             return SelectionRestyleResult(summary: result.summary, viewportDocument: result.viewportDocument)
         case .pending:
+            // Defer to the imminent `textDidChange` pass that will restyle text and active lines together.
             return SelectionRestyleResult(summary: nil, viewportDocument: nil)
         case .clean:
             break
         }
         let expectedLength = parsedLines.last.map { NSMaxRange($0.fullRange) } ?? 0
+        // Recover cleanly if a programmatic mutation modified storage without passing `recordEditedCharacters`.
         guard !parsedLines.isEmpty, expectedLength == storage.length else {
             let result = restyleAfterTextChange(in: textView, isComposing: isComposing, fullRestyle: true)
             return SelectionRestyleResult(summary: result.summary, viewportDocument: result.viewportDocument)
@@ -216,6 +222,7 @@ final class ScratchpadStyler {
             return SelectionRestyleResult(summary: nil, viewportDocument: nil)
         }
 
+        // Guards re-entrancy because `storage.endEditing()` can trigger AppKit delegate callbacks.
         isApplyingStyles = true
         defer { isApplyingStyles = false }
 
@@ -239,6 +246,7 @@ final class ScratchpadStyler {
 
     // MARK: - Transactions & Incremental Diff
 
+    /// Brackets attribute mutations in one non-undoable batch so live styling never pollutes Undo history.
     private func withRestyleTransaction(
         in textView: NSTextView,
         storage: NSTextStorage,
@@ -276,6 +284,7 @@ final class ScratchpadStyler {
         return indices
     }
 
+    /// Includes the immediate inner body line when a fence line toggles, since its card role changes.
     private func insertWithFenceNeighbor(_ index: Int, into indices: inout Set<Int>) {
         guard parsedLines.indices.contains(index) else { return }
         indices.insert(index)

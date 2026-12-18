@@ -15,6 +15,7 @@ final class ScratchpadTextView: ClipboardSourceTextView {
     private let renderer = ScratchpadViewportRenderer()
     private var hoverTrackingArea: NSTrackingArea?
     private var isUpdatingMarkedText = false
+    /// Distinguishes AppKit's re-entrant `unmarkText()` window from settled composition completion.
     private(set) var isUnmarkingText = false
     /// Invoked when deferred IME styling flushes outside `textDidChange` so `Coordinator` keeps
     /// `ScratchpadModel` and `ScratchpadStore` synchronized with the editor buffer.
@@ -68,6 +69,7 @@ final class ScratchpadTextView: ClipboardSourceTextView {
     // MARK: - Layout, Hover & Link Interaction
 
     override func setFrameSize(_ newSize: NSSize) {
+        // Height-only changes shift `visibleRect` (handled by `ensureGeometry`), not line wrapping.
         let widthChanged = newSize.width != frame.width
         super.setFrameSize(newSize)
         if widthChanged {
@@ -75,6 +77,7 @@ final class ScratchpadTextView: ClipboardSourceTextView {
         }
     }
 
+    /// Uses `.activeAlways` so checkbox pointer-hand hover stays live while the panel is unfocused.
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
         if let hoverTrackingArea {
@@ -103,6 +106,7 @@ final class ScratchpadTextView: ClipboardSourceTextView {
         let point = convert(event.locationInWindow, from: nil)
         if isEditable, renderer.checkboxTarget(in: self, at: point) != nil {
             commitMarkedTextIfNeeded()
+            // Re-query after committing IME text in case composition cleanup shifted line geometry.
             if let target = renderer.checkboxTarget(in: self, at: point) {
                 toggleCheckbox(atLineIndex: target.lineIndex)
                 return
@@ -172,6 +176,8 @@ final class ScratchpadTextView: ClipboardSourceTextView {
     }
 
     /// Outdents touched lines by up to two spaces; skipped while IME composition has marked text.
+    ///
+    /// Absorbs column-0 no-ops rather than forwarding to `super` to avoid unwanted focus traversal.
     override func insertBacktab(_ sender: Any?) {
         guard isEditable, !hasMarkedText() else {
             super.insertBacktab(sender)
@@ -226,6 +232,9 @@ final class ScratchpadTextView: ClipboardSourceTextView {
     }
 
     /// Applies any minimal-range edit through `NSTextView`'s single native undoable editing path.
+    ///
+    /// Brackets the mutation with `shouldChangeText`/`didChangeText` so Undo registration, delegate
+    /// notifications, and live restyling stay unified.
     @discardableResult
     func applyTextEdit(_ edit: MarkdownSyntax.TextEdit, undoActionName: String?) -> Bool {
         guard isEditable else { return false }
@@ -253,7 +262,8 @@ final class ScratchpadTextView: ClipboardSourceTextView {
         return true
     }
 
-    /// Loads external document text (initial load, retry, or `Start Fresh`) without adding an undo step.
+    /// Loads external document text (initial load, retry, or `Start Fresh`) without adding an undo step,
+    /// clearing prior Undo history so `⌘Z` never reverts back to a replaced file version.
     func loadDocumentText(_ newText: String, moveCaretToEnd: Bool) {
         if hasMarkedText() {
             inputContext?.discardMarkedText()
