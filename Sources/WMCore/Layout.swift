@@ -176,6 +176,8 @@ private struct Box {
     static func shares(weights: [Double], needs: [Double], length: Double) -> [Double] {
         let totalNeed = needs.reduce(0, +)
         guard totalNeed.isFinite, length.isFinite, needs.count == weights.count else { return weights }
+        // Returning `weights` when `totalNeed == 0` avoids all-zero shares that would collapse
+        // every child onto one point on degenerate zero-minimum inputs.
         guard totalNeed < length else { return totalNeed > 0 ? needs : weights }
         var pinned = Array(repeating: false, count: weights.count)
         var pinnedNeed = 0.0

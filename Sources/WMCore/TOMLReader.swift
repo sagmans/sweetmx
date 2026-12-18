@@ -63,6 +63,8 @@ enum TOMLReader {
         return TOMLDocument(rootEntries: rootEntries, sections: sections)
     }
 
+    /// Tracks regular `[section]` and `[[section]]` names separately so table kinds never mix while
+    /// repeated `[[rules]]` blocks remain valid.
     private static func recordSectionHeader(
         _ header: (name: String, isArrayTable: Bool),
         line: Int,
@@ -148,6 +150,7 @@ enum TOMLReader {
             throw cursor.error("section name cannot be empty")
         }
         cursor.skipWhitespace()
+        // Dotted headers are rejected so configs cannot introduce implicit nested tables.
         if cursor.peek == TOMLScalar.dot {
             throw cursor.error("dotted section names are not supported")
         }
@@ -168,6 +171,7 @@ enum TOMLReader {
     private static func parseEntry(_ cursor: inout TOMLLineCursor) throws(ConfigError) -> TOMLDocument.Entry {
         let key = try parseKey(&cursor)
         cursor.skipWhitespace()
+        // Dotted keys are rejected to keep every section flat and prevent implicit sub-tables.
         if cursor.peek == TOMLScalar.dot {
             throw cursor.error("dotted keys are not supported")
         }
@@ -183,6 +187,7 @@ enum TOMLReader {
 
     // MARK: - Keys
 
+    /// Parses bare `[A-Za-z0-9_-]` keys or quoted keys (needed for binding chords like `"ctrl+opt+="`).
     private static func parseKey(_ cursor: inout TOMLLineCursor) throws(ConfigError) -> String {
         guard let first = cursor.peek else {
             throw cursor.error("expected a key")
@@ -209,6 +214,7 @@ enum TOMLReader {
 
     // MARK: - Values
 
+    /// Parses a single TOML value; clearing `allowArrays` on recursion keeps arrays single-level.
     private static func parseValue(_ cursor: inout TOMLLineCursor, allowArrays: Bool) throws(ConfigError) -> TOMLDocument.Value {
         guard let first = cursor.peek else {
             throw cursor.error("expected a value")
@@ -230,6 +236,7 @@ enum TOMLReader {
         }
     }
 
+    /// Parses a bounded single-line scalar array, allowing an optional trailing comma per TOML 1.0.
     private static func parseArray(_ cursor: inout TOMLLineCursor) throws(ConfigError) -> [TOMLDocument.Value] {
         cursor.advance()
         var elements: [TOMLDocument.Value] = []

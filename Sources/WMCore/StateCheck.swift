@@ -100,6 +100,7 @@ public extension WMState {
             if evacuatedDisplays[window] != nil {
                 found.append(Violation(rule: .displays, detail: "promoted secondary window \(window.rawValue) also has an evacuated display record"))
             }
+            // Promoted windows may enter native full screen while awaiting the former Main Display.
             let onPrimaryTree = location(of: window)?.display == primaryDisplay
             let onPrimaryFullScreen = fullScreenSlots[window]?.display == primaryDisplay
             if !onPrimaryTree, !onPrimaryFullScreen {
@@ -109,6 +110,8 @@ public extension WMState {
         return found
     }
 
+    /// Ensures full-screen slots stay disjoint from trees and presentation. Intentionally permits
+    /// `slot.display` to name a disconnected display; `exitFullScreen` falls back to `primaryDisplay`.
     private func fullScreenViolations(_ presentation: Presentation, treeWindows: Set<WindowID>) -> [Violation] {
         var found: [Violation] = []
         let presented = Set(presentation.frames.map(\.window)).union(presentation.hidden)
@@ -124,8 +127,10 @@ public extension WMState {
     }
 
     private func displayFrameAndSizeViolations(_ presentation: Presentation, treeWindows: Set<WindowID>) -> [Violation] {
+        // Includes full-screen windows so OS minimum sizes survive full-screen enter/exit cycles.
         let held = treeWindows.union(fullScreenSlots.keys)
         var found = minimumSizeMetadataViolations(held: held)
+        // Duplicates are reported independently by `visibilityViolations` and `duplicateNames`.
         let framesByWindow = Dictionary(presentation.frames.map { ($0.window, $0) }, uniquingKeysWith: { first, _ in first })
         for display in orderedDisplays {
             let workspace = grid.workspace(at: currentCoord, on: display.id)
@@ -212,6 +217,7 @@ public extension WMState {
                 }
             }
         }
+        // Checks full-screen slot node references too so stale IDs cannot collide after replay or edits.
         for (window, slot) in fullScreenSlots {
             if case let .split(parentNode, _, anchorNode, _, _, _) = slot.location {
                 if parentNode.rawValue >= nodeIDs.next {
@@ -270,6 +276,7 @@ private extension Workspace {
         if root.node(at: focusPath)?.window == nil {
             broken.append("focus is not a window")
         }
+        // Prefix check encodes tree ancestry: `focus` must lie within the `viewRoot` subtree.
         if !focusPath.starts(with: viewPath) {
             broken.append("focus is outside the view")
         }
@@ -286,6 +293,7 @@ private extension Node {
                 broken.append("split \(node.id.rawValue) has no child")
             }
             let count = Double(split.children.count)
+            // Allows floating-point rounding drift from `settleWeights`/`grow` while catching underflow.
             let floor = Split.minimumShare * (1 - Split.weightTolerance)
             if !split.children.allSatisfy({ $0.weight.isFinite && $0.weight >= floor }) {
                 broken.append("split \(node.id.rawValue) has bad weights")

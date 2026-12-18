@@ -53,6 +53,8 @@ public struct Grid: Equatable, Sendable {
 
     /// Updates `display`'s tiling tree in `coord`, pruning empty display entries and empty
     /// inactive cells so every mutation preserves both grid invariants automatically.
+    /// Set `keepEmptyCell` only when `coord == currentCoord` so emptying the active workspace never
+    /// deletes it.
     mutating func edit(
         _ coord: Coord,
         on display: DisplayID,
@@ -290,6 +292,8 @@ public struct WMState: Equatable, Sendable {
         }
     }
 
+    /// Checks both tiling trees and `fullScreenSlots` because a native full-screen sibling has
+    /// temporarily left its tree while still anchoring its app to `coord`.
     private func containsWindow(on coord: Coord, where predicate: (WindowID) -> Bool) -> Bool {
         if let cell = grid.cells[coord],
            cell.displays.values.contains(where: { $0.root?.containsWindow(where: predicate) == true })
@@ -299,6 +303,9 @@ public struct WMState: Equatable, Sendable {
         return fullScreenSlots.contains { $0.value.workspace == coord && predicate($0.key) }
     }
 
+    /// Assigns total rank `0...7`: current workspace on focused display beats other current
+    /// displays, which beat inactive workspaces; within each group, focused beats visible beats
+    /// zoomed-out hidden.
     private static func preferenceTier(
         id: WindowID,
         isCurrentWorkspace: Bool,
@@ -318,9 +325,9 @@ public struct WMState: Equatable, Sendable {
 
 /// What the user asks for with a key or a gesture.
 ///
-/// `toggleFloat` and `reloadConfig` are not here yet on purpose: a floating window and a config
-/// have no meaning in the model until real windows and the config loader exist, and a command that
-/// does nothing would let a scenario pass without proving anything.
+/// `reloadConfig` lives in `BindingAction` (`Bindings.swift`) instead of here so `reduce` stays
+/// pure, and floating apps (`[[rules]]` `float = true` in `AppRules.swift`) are excluded before
+/// events enter `WMCore`, keeping the model free of inert commands.
 public enum Command: Equatable, Sendable {
     /// Give the focus to the nearest window in a direction, inside the zoomed view.
     case focus(Direction)
@@ -334,10 +341,15 @@ public enum Command: Equatable, Sendable {
     case split(Axis)
     /// Grow the focused window toward a direction by a part of its split (negative shrinks it).
     case resize(Direction, amount: Double)
+    /// Narrow `viewRoot` one split level toward focus so a subtree fills the display.
     case zoomIn
+    /// Widen `viewRoot` one split level toward `root`, revealing hidden siblings.
     case zoomOut
+    /// Shift all connected displays together by one adjacent cell on the 2D workspace grid.
     case gridMove(Direction)
+    /// Switch all connected displays together to the workspace at `coord`.
     case gotoWorkspace(Coord)
+    /// Relocate the focused window to `coord` on the same display while staying on `currentCoord`.
     case sendToWorkspace(Coord)
 }
 
@@ -348,6 +360,8 @@ public enum WindowEvent: Equatable, Sendable {
     case created(WindowID, workspace: Coord? = nil, display: DisplayID? = nil)
     /// A tiled window was dragged by the user onto another connected display in `currentCoord`.
     case movedToDisplay(WindowID, DisplayID)
+    /// A managed window closed or became unmanaged, dropping its tree or full-screen entry and any
+    /// cached minimum size before the OS can reuse its `WindowID`.
     case destroyed(WindowID)
     /// The system gave the focus to a window without being asked, for example after a click.
     case focused(WindowID)
@@ -366,6 +380,8 @@ public enum WindowEvent: Equatable, Sendable {
     case gapsChanged(Gaps)
 }
 
+/// Unified reducer message combining user commands and observed platform events under one total
+/// ordering and effect-diffing path.
 public enum Input: Equatable, Sendable {
     case command(Command)
     case event(WindowEvent)
@@ -373,7 +389,10 @@ public enum Input: Equatable, Sendable {
 
 /// One thing the platform layer must do to a real window to match the new state.
 public enum Effect: Equatable, Sendable {
+    /// Move and resize a visible window to its computed tiling frame.
     case setFrame(WindowID, Rect)
+    /// Hide a window that left every connected display's active view (inactive workspace or zoomed out).
     case hide(WindowID)
+    /// Bring the model's focused window forward; suppressed when the system just reported that focus.
     case raiseAndFocus(WindowID)
 }

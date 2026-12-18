@@ -13,6 +13,7 @@
 public struct SessionWindowMetadata: Equatable, Sendable {
     public let windowID: WindowID
     public let processID: Int32
+    /// Optional because bundleless processes exist; invalid identifiers are dropped during capture.
     public let bundleIdentifier: String?
     /// Pre-tiling frame preserved while a window remains moved or in full screen so unclean
     /// `SIGKILL` recovery or restart restores true pre-tiling frames; nil after clean restore.
@@ -89,6 +90,7 @@ public struct SessionReplayResult: Equatable, Sendable {
 /// Uses sorted arrays rather than integer-keyed dictionaries so encoded JSON is deterministic and
 /// duplicate keys are rejected explicitly during validation.
 public struct WMSessionSnapshot: Codable, Equatable, Sendable {
+    /// Bumped only for breaking schema changes; optional v1 additions decode with defaults.
     public static let currentVersion = 1
 
     /// Hard structural bounds enforced during both decoding and capture so hostile or corrupted
@@ -99,7 +101,9 @@ public struct WMSessionSnapshot: Codable, Equatable, Sendable {
         public static let maxDisplaysPerWorkspace = 32
         public static let maxWindows = 512
         public static let maxNodes = 4096
+        /// Caps recursion depth in `validateNode` and `pruneNode` to prevent stack overflow.
         public static let maxTreeDepth = 128
+        /// Synthetic positive PID assigned when capture lacks caller metadata for a state window.
         static let fallbackProcessID: Int32 = 1
     }
 
@@ -176,6 +180,8 @@ public struct WMSessionSnapshot: Codable, Equatable, Sendable {
         public let windowID: UInt32
         public let processID: Int32
         public let bundleIdentifier: String?
+        /// Dense 0-based index per ASCII-lowercased bundle ID in `state.orderedWindows`, used as
+        /// the reboot/restart fallback match key.
         public let ordinal: Int
         public let originalFrame: Rect?
 
@@ -225,6 +231,7 @@ public struct WMSessionSnapshot: Codable, Equatable, Sendable {
             case .soleRoot:
                 self = .soleRoot
             case let .split(parentNode, axis, anchorNode, anchorWindow, insertAfterAnchor, weight):
+                // Clamp on capture so corrupted or extreme weights never persist into snapshots.
                 let boundedWeight = weight.isFinite
                     ? min(max(weight, Split.minimumShare), Split.maximumRestoredWeight)
                     : Split.unitWeight
@@ -270,6 +277,7 @@ public struct WMSessionSnapshot: Codable, Equatable, Sendable {
     }
 
     public let version: Int
+    /// XNU `kern.bootsessionuuid` at capture time; nil forces conservative cross-boot matching.
     public let bootSessionID: String?
     public let currentCoord: Coord
     /// Connected macOS primary (Main) display at capture time; optional when decoding older v1

@@ -25,13 +25,17 @@ enum ASCIIScalar {
     static let lowerA: UInt32 = 0x61
     static let lowerF: UInt32 = 0x66
     static let lowerZ: UInt32 = 0x7A
+    // C0 bound, DEL, C1 range, and Unicode line/paragraph breaks escaped so untrusted tokens
+    // cannot forge multiline logs or inject terminal escape sequences.
     static let controlBound: UInt32 = 0x20
     static let deleteCode: UInt32 = 0x7F
     static let c1Start: UInt32 = 0x80
     static let c1End: UInt32 = 0x9F
     static let lineSeparator: UInt32 = 0x2028
     static let paragraphSeparator: UInt32 = 0x2029
+    /// Offset between ASCII uppercase (`'A'...'Z'`) and lowercase (`'a'...'z'`).
     static let caseOffset: UInt32 = 0x20
+    /// Caps diagnostic length so hostile config values cannot bloat stderr, logs, or menu tooltips.
     static let maxDiagnosticScalars = 512
 
     /// Decimal ASCII digit `0`–`9`.
@@ -101,6 +105,8 @@ enum ASCIIScalar {
             || scalar.value == paragraphSeparator
     }
 
+    /// Formats common whitespace controls readably while hex-escaping all other control scalars so
+    /// diagnostics remain single-line and safe for terminals and tooltips.
     private static func escapeDiagnosticScalar(_ scalar: Unicode.Scalar) -> String {
         switch scalar {
         case lineFeed: "\\n"
@@ -134,6 +140,8 @@ extension String {
         return String(result)
     }
 
+    /// Uppercases only an initial ASCII letter so key labels capitalize uniformly across locales
+    /// without altering punctuation or non-ASCII text.
     var asciiCapitalizedFirst: String {
         guard let first = unicodeScalars.first,
               first.value >= ASCIIScalar.lowerA, first.value <= ASCIIScalar.lowerZ,
@@ -196,6 +204,7 @@ public enum SessionValidation {
 /// of one app share an identity. Absent or malformed bundle identifiers fail closed to `processID`
 /// so unrelated bundleless processes never collide and untrusted strings cannot forge keys.
 public struct AppIdentity: Hashable, Sendable {
+    /// Separate cases guarantee a malformed or numeric bundle string can never collide with a PID.
     private enum Key: Hashable, Sendable {
         case bundle(String)
         case process(Int32)
@@ -203,6 +212,7 @@ public struct AppIdentity: Hashable, Sendable {
 
     private let key: Key
 
+    /// Uses a validated, ASCII-lowercased bundle ID when available, failing closed to `processID`.
     public init(bundleIdentifier: String?, processID: Int32) {
         if let bundleIdentifier, SessionValidation.isValidBundleIdentifier(bundleIdentifier) {
             key = .bundle(bundleIdentifier.asciiLowercased)

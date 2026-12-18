@@ -12,7 +12,9 @@ import Foundation
 /// Wraps pure model commands separately from `reloadConfig` so `WMCore.reduce` remains completely
 /// pure and has no inert no-op commands.
 public enum BindingAction: Equatable, Sendable {
+    /// Pure state transition executed through `WMCore.reduce`.
     case command(Command)
+    /// Host-side config reload handled by the controller outside `WMCore.reduce`.
     case reloadConfig
 
     private enum Keyword {
@@ -106,7 +108,8 @@ public struct BindingTable: Equatable, Sendable {
 
     public static let empty = BindingTable(keyEntries: [], gestureEntries: [])
 
-    /// Built-in default bindings matching the window manager plan and safe Turkish-QWERTY defaults.
+    /// Built-in default bindings avoiding macOS screenshot chords (`Cmd+Shift+3/4/5`) and
+    /// Turkish-QWERTY Option characters.
     static let defaultDefinitions: [(key: String, action: String)] = {
         var list: [(String, String)] = [
             // Move across the workspace grid
@@ -151,7 +154,8 @@ public struct BindingTable: Equatable, Sendable {
             list.append(("opt+\(key)", "goto \(name)"))
             list.append(("opt+shift+\(key)", "send \(name)"))
         }
-        // Trackpad gestures: natural content-follows-fingers grid movement on both axes, natural pinch zoom.
+        // Trackpad gestures follow natural scrolling: swiping left pushes content left to reveal
+        // the workspace on the right, and pinching out zooms in.
         list.append((TrackpadGesture.swipeLeft.rawValue, "grid right"))
         list.append((TrackpadGesture.swipeRight.rawValue, "grid left"))
         list.append((TrackpadGesture.swipeUp.rawValue, "grid down"))
@@ -217,6 +221,7 @@ public struct BindingTable: Equatable, Sendable {
 
         for raw in rawEntries {
             let trigger = try parseTrigger(raw)
+            // Check reserved SweetMX shortcuts before duplicates so users see the owning feature name.
             if case let .key(chord) = trigger, let owner = reservedByChord[chord] {
                 throw ConfigError(line: raw.line, message: "key binding '\(chord.displayName)' conflicts with \(owner)")
             }
@@ -234,6 +239,7 @@ public struct BindingTable: Equatable, Sendable {
         return BindingTable(keyEntries: keyBindings, gestureEntries: gestureBindings)
     }
 
+    /// Lifts trigger syntax errors into `ConfigError` carrying the entry's line (nil for defaults).
     private static func parseTrigger(_ raw: RawEntry) throws(ConfigError) -> BindingTrigger {
         do {
             return try BindingTrigger.parse(raw.key)
@@ -242,6 +248,7 @@ public struct BindingTable: Equatable, Sendable {
         }
     }
 
+    /// Lifts action syntax errors into `ConfigError` carrying the entry's line (nil for defaults).
     private static func parseAction(_ raw: RawEntry, workspaces: WorkspaceMap) throws(ConfigError) -> BindingAction {
         do {
             return try BindingAction.parse(raw.action, workspaces: workspaces)

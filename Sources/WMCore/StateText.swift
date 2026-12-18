@@ -12,6 +12,10 @@ public enum StateText {
     /// Stands for "none" where a list or a tree is empty, so no line ends in a bare keyword.
     private static let nothing = "-"
 
+    /// Formats `state` into stable lines for scenario expectations and control responses.
+    ///
+    /// Emits per-display lines only when more than one display is connected (keeping single-display
+    /// expectations compact) and emits `fullscreen` only when at least one window holds a slot.
     public static func lines(_ state: WMState) -> [String] {
         let workspace = state.currentWorkspace
         let presentation = Presentation(of: state)
@@ -39,6 +43,7 @@ public enum StateText {
         return output
     }
 
+    /// Canonical one-line text for an emitted effect, matching scenario expectations.
     public static func effect(_ effect: Effect) -> String {
         switch effect {
         case let .setFrame(window, frame): "frame \(window.rawValue) \(rect(frame))"
@@ -60,6 +65,7 @@ public enum StateText {
         }
     }
 
+    /// Formats a rectangle as `x y width height` in screen points.
     public static func rect(_ rect: Rect) -> String {
         [rect.x, rect.y, rect.width, rect.height].map(number).joined(separator: " ")
     }

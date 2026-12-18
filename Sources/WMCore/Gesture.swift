@@ -84,7 +84,9 @@ public enum TrackpadGesture: String, CaseIterable, Hashable, Sendable {
 /// One finger contact sample in normalized trackpad coordinates (`x`, `y` in `0...1`, with `y`
 /// growing away from the user toward the top edge of the trackpad).
 public struct TouchFinger: Equatable, Codable, Sendable {
+    /// Stable contact identifier across frames so finger-set changes can trigger re-anchoring.
     public let id: Int32
+    /// Raw `MultitouchSupport` contact state (`4` = touching, `5` = breaking touch).
     public let state: Int32
     public let x: Float
     public let y: Float
@@ -99,9 +101,10 @@ public struct TouchFinger: Equatable, Codable, Sendable {
 
 /// One timestamped snapshot of every contact reported by a multitouch surface.
 ///
-/// Field names match the JSONL recording format captured in the S1 trackpad spike so recorded
-/// hardware captures replay directly without translation.
+/// Field names match the JSONL recording format captured from real MacBook trackpad hardware so
+/// recorded captures replay directly in `wm-sim` without translation.
 public struct TouchFrame: Equatable, Codable, Sendable {
+    /// Monotonic sample timestamp in seconds from the multitouch callback or recording.
     public let t: Double
     public let fingers: [TouchFinger]
 
@@ -145,6 +148,7 @@ public struct GestureRecognizer: Sendable {
     }
 
     private struct FrameMetrics: Sendable {
+        /// Sorted so active finger-set comparisons do not depend on callback array order.
         let fingerIDs: [Int32]
         let centerX: Float
         let centerY: Float
@@ -158,6 +162,7 @@ public struct GestureRecognizer: Sendable {
     private enum Phase: Sendable {
         case idle
         case tracking(FrameMetrics)
+        /// Absorbs subsequent frames until all fingers lift so one gesture cannot repeat continuously.
         case latched
     }
 
@@ -181,6 +186,7 @@ public struct GestureRecognizer: Sendable {
     /// Feeds one contact frame and returns a gesture at most once until all fingers lift.
     public mutating func feed(_ frame: TouchFrame) -> TrackpadGesture? {
         guard frame.fingers.count <= Threshold.maximumContactsPerFrame else {
+            // Leave `.latched` intact so an anomalous contact burst cannot unlatch and refire.
             if case .tracking = phase {
                 phase = .idle
             }
@@ -214,6 +220,7 @@ public struct GestureRecognizer: Sendable {
         return gesture
     }
 
+    /// Fails closed on non-finite coordinates or near-zero spread so `logf` ratios never yield NaN.
     private static func measure(_ touching: [TouchFinger]) -> FrameMetrics? {
         var sumX: Float = 0
         var sumY: Float = 0
@@ -249,6 +256,8 @@ public struct GestureRecognizer: Sendable {
         let pinchScore = abs(logRatio) / Threshold.pinchLogRatio
         guard swipeScore.isFinite, logRatio.isFinite, pinchScore.isFinite else { return nil }
 
+        // Pinch wins only when strictly stronger than swipe so clear pinches override incidental
+        // drift while ambiguous 4-finger motion favors directional swipes.
         if pinchScore >= Threshold.triggerScore, pinchScore > swipeScore {
             return logRatio < 0 ? .pinchIn : .pinchOut
         }

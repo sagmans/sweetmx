@@ -6,7 +6,10 @@
 
 import Foundation
 
+/// Table-driven parser and canonical formatter for window manager commands shared by scenarios,
+/// config bindings, and the debug control socket so one grammar governs every caller.
 public enum CommandText {
+    /// Keeps formatted floats compact (for example `0.1` instead of `0.100000`) in summaries.
     static let numberFormat = "%.6g"
 
     public static let directions: [String: Direction] = ["left": .left, "right": .right, "up": .up, "down": .down]
@@ -78,6 +81,8 @@ public enum CommandText {
         }
     }
 
+    /// Checks for the `display` keyword before window directions so `focus display left` and
+    /// `focus left` disambiguate without backtracking.
     private static func parseDirectionOrDisplay(
         _ words: inout Words,
         window: (Direction) -> Command,
@@ -90,7 +95,8 @@ public enum CommandText {
         return try window(words.oneOf(directions, "a direction"))
     }
 
-    /// Accepts either `<workspace-name>` (one word) or `<x> <y>` (two bounded integers).
+    /// Accepts either `<workspace-name>` (one word) or `<x> <y>` (two bounded integers). Trailing
+    /// words on a coordinate target are rejected by `Words.end()` in `parse(_:workspaces:)`.
     public static func parseWorkspaceTarget(_ words: inout Words, workspaces: WorkspaceMap = .defaults) throws(TextSyntaxError) -> Coord {
         let count = words.rest.count
         if count == 0 {
@@ -146,10 +152,12 @@ public struct Words {
         remaining.first.map(String.init)
     }
 
+    /// Remaining unconsumed tokens, exposed so callers can branch on arity without mutating state.
     public var rest: ArraySlice<Substring> {
         remaining
     }
 
+    /// Consumes the next word or fails naming `wanted` so errors identify the missing argument.
     public mutating func next(_ wanted: String) throws(TextSyntaxError) -> Substring {
         guard let word = remaining.popFirst() else {
             throw TextSyntaxError(message: "expected \(wanted)")
@@ -157,6 +165,7 @@ public struct Words {
         return word
     }
 
+    /// Fails when trailing tokens remain so misspelled extra arguments are never silently ignored.
     public func end() throws(TextSyntaxError) {
         if let extra = remaining.first {
             throw TextSyntaxError(message: "unexpected '\(extra)'")
@@ -189,6 +198,7 @@ public struct Words {
         return value
     }
 
+    /// Parses a non-negative `UInt32` window server ID, rejecting negative and overflowing values.
     public mutating func window() throws(TextSyntaxError) -> WindowID {
         let word = try next("a window number")
         guard let value = UInt32(word) else {

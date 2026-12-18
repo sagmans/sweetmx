@@ -38,6 +38,8 @@ public extension WMSessionSnapshot {
             return WorkspaceCellRecord(coord: coord, displays: displays)
         }
 
+        // Drop invalid caller metadata so capture falls back to safe defaults instead of emitting
+        // an undecodable snapshot.
         let metadataByID = Dictionary(
             metadata.filter { $0.windowID.rawValue > 0 && $0.processID > 0 }.map { ($0.windowID, $0) },
             uniquingKeysWith: { first, _ in first }
@@ -81,6 +83,9 @@ public extension WMSessionSnapshot {
     }
 
     /// Encodes a validated snapshot into deterministic JSON within `Limit.maxBytes`, or nil.
+    ///
+    /// Runs `isValid` before encoding so corrupted in-memory snapshots are never written, and sorts
+    /// keys so encoded bytes are reproducible across runs.
     func encode() -> Data? {
         guard isValid else { return nil }
         let encoder = JSONEncoder()
@@ -174,6 +179,8 @@ public extension WMSessionSnapshot {
         var nodes: [UInt64: (isWindow: Bool, path: [Int])] = [:]
     }
 
+    /// Enforces a 1:1 bijection between metadata records and managed windows while rejecting
+    /// duplicate `(bundle, ordinal)` pairs (sparse ordinals remain accepted on decode).
     private func validateWindows(managedWindows: Set<UInt32>) -> Bool {
         var seenMetadataWindows: Set<UInt32> = []
         var seenBundleOrdinals: [String: Set<Int>] = [:]
@@ -197,6 +204,7 @@ public extension WMSessionSnapshot {
         return seenMetadataWindows == managedWindows
     }
 
+    /// Rejects evacuation entries for unknown or full-screen windows, matching `StateCheck.displays`.
     private func validateEvacuatedDisplays(treeWindows: Set<UInt32>) -> Set<UInt32>? {
         var seenEvacuated: Set<UInt32> = []
         for entry in evacuatedDisplays {
@@ -320,6 +328,8 @@ public extension WMSessionSnapshot {
         }
     }
 
+    /// Rejects full-screen location weights that are non-finite or out of bounds; accepted weights
+    /// up to `Limit.maxWindows` are clamped to `Split.maximumRestoredWeight` on reinsertion.
     private func validateFullScreenLocation(_ location: FullScreenLocationRecord) -> Bool {
         switch location {
         case .soleRoot:
@@ -347,6 +357,7 @@ public extension WMSessionSnapshot {
             let meta = metadataByID[windowID]
             let validBundle = meta?.bundleIdentifier
                 .flatMap { SessionValidation.isValidBundleIdentifier($0) ? $0 : nil }
+            // Bundleless windows keep `ordinal = 0` because fallback matching ignores them.
             let ordinal: Int
             if let validBundle {
                 let key = validBundle.asciiLowercased

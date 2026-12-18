@@ -82,6 +82,8 @@ extension Workspace {
         return (matching, remaining)
     }
 
+    /// Records strict ancestor chains (excluding each node itself) so `Workspace.reconstructing`
+    /// can walk bottom-up if a preferred `viewRoot` or `focus` disappears during partitioning.
     private static func collectAncestors(
         _ node: Node,
         stack: inout [NodeID],
@@ -131,6 +133,8 @@ extension Workspace {
                 ids: &ids,
                 remapped: &firstRemapped
             )
+            // Reuse the original `NodeID` in `second` only when `first` did not keep it so surviving
+            // references stay stable without introducing duplicate IDs across partitions.
             let second = buildPartitionBranch(
                 children: secondChildren,
                 original: (id: node.id, split: split),
@@ -228,6 +232,10 @@ extension WMState {
         }
     }
 
+    /// Shifts ownership when the former Main Display unplugs: prior `promotedSecondary` windows
+    /// await `oldPrimary` reconnect via `evacuatedDisplays`, windows already on the newly promoted
+    /// `newPrimary` gain `promotedSecondary` affinity, and `oldPrimary`'s non-promoted full-screen
+    /// slots follow the primary role onto `newPrimary`.
     private mutating func handlePrimaryDisconnected(
         oldPrimary: DisplayID,
         newPrimary: DisplayID,
@@ -272,6 +280,8 @@ extension WMState {
             let existingNewTree = grid.takeDisplay(newPrimary, at: coord, keepEmptyCell: true)
             if let oldMainTree {
                 let (keepOnOld, moveToNew) = oldMainTree.partitioned(where: secondaryToKeep.contains, ids: &nodeIDs)
+                // System Settings swaps exchange monitor roles; plugging in a new Main Display moves
+                // Main layout onto it while combining any pre-existing target windows safely.
                 if swapTarget {
                     let targetOld = Workspace.combining([keepOnOld, existingNewTree ?? Workspace()], ids: &nodeIDs)
                     storeWorkspace(targetOld, at: coord, on: oldPrimary)
@@ -297,6 +307,7 @@ extension WMState {
     private mutating func evacuateDisconnectedDisplays(_ disconnected: [DisplayID], oldPrimary: DisplayID) {
         let fallback = topology.primary
         let primaryDisconnected = disconnected.contains(oldPrimary)
+        // Keep the migrating Main Display first and focused ahead of promoted secondary windows.
         let orderedLost = primaryDisconnected
             ? [oldPrimary] + disconnected.filter { $0 != oldPrimary }
             : disconnected
@@ -323,6 +334,7 @@ extension WMState {
                     if evacuatedDisplays[window] == fallback {
                         evacuatedDisplays[window] = nil
                     } else if evacuatedDisplays[window] == nil, entry.display != oldPrimary {
+                        // Main Display windows follow the primary role instead of awaiting `oldPrimary`.
                         evacuatedDisplays[window] = entry.display
                     }
                 }
@@ -368,6 +380,7 @@ extension WMState {
               var remaining = grid.takeDisplay(sourceDisplay, at: coord, keepEmptyCell: true)
         else { return }
 
+        // Iterate sorted by `DisplayID` so combined split order and minted `NodeID`s stay deterministic.
         for targetDisplay in byTarget.keys.sorted() {
             guard let moving = byTarget[targetDisplay] else { continue }
             let (returning, kept) = remaining.partitioned(where: moving.contains, ids: &nodeIDs)

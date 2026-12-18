@@ -25,11 +25,15 @@ extension Split {
         settleWeights()
     }
 
+    /// Removes the child at `index` and immediately renormalizes weights so surviving siblings keep
+    /// unit mean and stay at or above `minimumShare`.
     mutating func remove(at index: Int) {
         children.remove(at: index)
         settleWeights()
     }
 
+    /// Sum of child weights; `StateCheck` requires this to equal `Double(children.count)` within
+    /// `weightTolerance`.
     var totalWeight: Double {
         children.reduce(0) { $0 + $1.weight }
     }
@@ -140,10 +144,12 @@ extension Node {
         path(to: id).flatMap { node(at: $0) }
     }
 
+    /// Index path to `id` for immediate use inside the same edit; later mutations can invalidate it.
     func path(to id: NodeID) -> NodePath? {
         path { $0.id == id }
     }
 
+    /// Index path to `window` for immediate use inside the same edit; later mutations can invalidate it.
     func path(toWindow window: WindowID) -> NodePath? {
         path { $0.window == window }
     }
@@ -207,7 +213,7 @@ extension Node {
         }
     }
 
-    /// Follows one child at each split until a window is reached.
+    /// Follows one child at each split until a window or a nil choice is reached (safe on empty splits).
     func descend(_ choose: (Split) -> Node?) -> Node {
         var node = self
         while let split = node.split, let next = choose(split) {
@@ -366,6 +372,7 @@ extension Workspace {
         return Workspace(root: root, viewRoot: resolvedView, focus: resolvedFocus)
     }
 
+    /// Prefers `preferred`, then walks `ancestors` bottom-up so surviving zoom stays as deep as possible.
     private static func resolveReconstructedNode<ID: Hashable>(
         preferred: ID?,
         ancestors: [ID],
@@ -381,6 +388,8 @@ extension Workspace {
         return nil
     }
 
+    /// Keeps focus inside `viewPath` by preferring the saved leaf, otherwise picking the first leaf
+    /// under the deepest surviving ancestor inside the view.
     private static func resolveReconstructedLeaf<ID: Hashable>(
         preferred: ID?,
         ancestors: [ID],

@@ -47,6 +47,7 @@ public struct AppRule: Equatable, Sendable {
 /// `WMConfig.parse` or `empty`.
 public struct AppRuleTable: Equatable, Sendable {
     public enum Limit {
+        /// Caps rule count to bound untrusted config size and table lookup allocation.
         public static let maxRules = 256
         /// Matches POSIX/DNS maximum length for reverse-DNS bundle identifiers.
         public static let maxAppIDLength = 255
@@ -62,6 +63,7 @@ public struct AppRuleTable: Equatable, Sendable {
 
     public static let empty = AppRuleTable(entries: [])
 
+    /// Preserved in source order so `WMConfig.summaryLines()` stays deterministic.
     public let entries: [AppRule]
     private let actionsByLowerID: [String: AppRuleAction]
 
@@ -90,6 +92,8 @@ public struct AppRuleTable: Equatable, Sendable {
 
     /// Validates an ASCII reverse-DNS bundle identifier: at least two non-empty segments joined by
     /// `.`, containing only `[A-Za-z0-9_-]` inside each segment, within `Limit.maxAppIDLength`.
+    /// Requiring two segments rejects bare words, and the character allowlist blocks wildcards,
+    /// regexes, and path separators.
     public static func isValidAppID(_ value: String) -> Bool {
         guard !value.isEmpty, value.utf8.count <= Limit.maxAppIDLength else { return false }
         let scalars = value.unicodeScalars
@@ -128,6 +132,7 @@ public struct AppRuleTable: Equatable, Sendable {
 
         for section in sections {
             let parsed = try parseRule(section, workspaces: workspaces)
+            // Fold ASCII case so `"com.Example.App"` and `"com.example.app"` count as duplicates.
             let normalizedID = parsed.rule.appID.asciiLowercased
             if let firstLine = seenApps[normalizedID] {
                 throw ConfigError(
@@ -204,6 +209,8 @@ public struct AppRuleTable: Equatable, Sendable {
         }
     }
 
+    /// Requires each rule to pick either `float = true` or `workspace`, rejecting contradictory
+    /// combinations and no-op `float = false` rules without a workspace target.
     private static func resolveAction(
         for appID: String,
         floatFlag: (value: Bool, line: Int)?,

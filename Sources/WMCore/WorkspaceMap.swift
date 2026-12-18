@@ -8,11 +8,13 @@
 /// Initializers are internal so every `WorkspaceMap` held outside `WMCore` comes from either
 /// `defaults` or `WMConfig.parse`, guaranteeing unique names and unique coordinates.
 public struct WorkspaceMap: Equatable, Sendable {
+    /// Pairs one validated ASCII identifier with its unique 2D grid coordinate.
     public struct Entry: Equatable, Sendable {
         public let name: String
         public let coord: Coord
     }
 
+    /// Resource ceilings bounding menu labels, coordinate spans, and config table size.
     public enum Limit {
         public static let nameLength = 32
         public static let maxCoordinate = 10000
@@ -33,6 +35,8 @@ public struct WorkspaceMap: Equatable, Sendable {
         "A", "B", "D", "G", "I", "M", "O", "P", "R", "S", "U", "V", "W", "X", "Y", "Z",
     ]
 
+    /// Default map placing numbered workspaces on row 0 and safe letter workspaces on row 1 so both
+    /// bands sit adjacent on the 2D grid.
     public static let defaults: WorkspaceMap = {
         var entries: [Entry] = []
         for (column, name) in defaultNumberedNames.enumerated() {
@@ -44,10 +48,12 @@ public struct WorkspaceMap: Equatable, Sendable {
         return WorkspaceMap(entries: entries)
     }()
 
+    /// Preserved in declaration order for deterministic config summaries.
     public let entries: [Entry]
     private let coordsByName: [String: Coord]
     private let namesByCoord: [Coord: String]
 
+    /// `uniquingKeysWith` is defensive only; config validation enforces a strict bijection.
     init(entries: [Entry]) {
         self.entries = entries
         coordsByName = Dictionary(entries.map { ($0.name, $0.coord) }, uniquingKeysWith: { first, _ in first })
@@ -78,6 +84,7 @@ public struct WorkspaceMap: Equatable, Sendable {
         return "Workspace: \(cell)\(zoom)"
     }
 
+    /// Compact `(x,y)` without spaces to fit menu bar width and match status line formatting.
     private static func formatCoord(_ coord: Coord) -> String {
         "(\(coord.x),\(coord.y))"
     }

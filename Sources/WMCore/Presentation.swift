@@ -10,8 +10,11 @@ public struct Presentation: Equatable, Sendable {
     /// Every other window the model knows, in ascending order: windows outside zoomed views and
     /// windows on workspaces not currently shown on any display.
     public let hidden: [WindowID]
+    /// Focused window on `focusedDisplay` inside `currentCoord`, or nil when that display is empty.
     public let focus: WindowID?
 
+    /// Computes frames across all connected displays and sorts `hidden` ascending so output never
+    /// depends on dictionary iteration order.
     public init(of state: WMState) {
         var placed: [WindowFrame] = []
         for display in state.orderedDisplays {

@@ -25,6 +25,7 @@ public func reduce(_ state: WMState, _ input: Input) -> (state: WMState, effects
 }
 
 extension WMState {
+    /// Mutates the scratch copy in `reduce` so unchanged commands produce zero effects.
     fileprivate mutating func apply(_ command: Command) {
         switch command {
         case let .focus(direction): editCurrent { workspace, _ in workspace.focusNeighbor(direction) }
@@ -41,6 +42,7 @@ extension WMState {
         }
     }
 
+    /// Mutates the scratch copy in `reduce` so ignored or redundant events produce zero effects.
     fileprivate mutating func apply(_ event: WindowEvent) {
         switch event {
         case let .created(window, workspace, display):
@@ -66,11 +68,14 @@ extension WMState {
         }
     }
 
+    /// No-op on a single display or invalid edge so `focusedDisplay` always names a connected screen.
     private mutating func focusDisplay(_ target: DisplayTarget) {
         guard let targetDisplay = topology.targetDisplay(for: target) else { return }
         topology.focus(targetDisplay)
     }
 
+    /// Relocates the focused window and clears evacuation and secondary-affinity records so an
+    /// explicit user move overrides earlier disconnect history on future reconnects.
     private mutating func moveFocusedToDisplay(_ target: DisplayTarget) {
         guard let targetDisplay = topology.targetDisplay(for: target),
               let window = currentWorkspace.focusedWindow,
@@ -127,6 +132,8 @@ extension WMState {
         return true
     }
 
+    /// Checks `fullScreenSlots` before `grid` because native full-screen windows live outside trees,
+    /// while both paths clear `minimumSizes` before the OS can reuse the `WindowID`.
     private mutating func destroyWindow(_ window: WindowID) {
         evacuatedDisplays[window] = nil
         promotedSecondary.remove(window)
@@ -148,6 +155,8 @@ extension WMState {
         edit(coord, on: display) { workspace, _ in workspace.followFocus(to: window) }
     }
 
+    /// Saves the window's pre-exit tree slot and clears `evacuatedDisplays` so `StateCheck` never
+    /// sees a full-screen window awaiting a disconnected monitor.
     mutating func enterFullScreen(_ window: WindowID) {
         guard fullScreenSlots[window] == nil,
               let (coord, display) = location(of: window),
@@ -158,6 +167,8 @@ extension WMState {
         fullScreenSlots[window] = FullScreenSlot(workspace: coord, display: display, location: slotLocation)
     }
 
+    /// Restores a window exiting native full screen to its saved slot, or falls back to
+    /// `topology.primary` and records `evacuatedDisplays` if that monitor disconnected.
     private mutating func exitFullScreen(_ window: WindowID) {
         guard location(of: window) == nil,
               let slot = fullScreenSlots.removeValue(forKey: window)
@@ -187,6 +198,8 @@ extension WMState {
         // A window the model already holds (tiled, hidden, or in native full screen) is reported
         // twice by a fault of the platform layer; a second node for it would break every rule after.
         guard location(of: window) == nil, fullScreenSlots[window] == nil else { return }
+        // Disconnected display IDs from stale AX reads fall back to `focusedDisplay` so no tree
+        // is ever created for an unplugged monitor.
         let targetDisplay = display.flatMap { topology.contains($0) ? $0 : nil } ?? focusedDisplay
         let leaf = Node.window(window, id: nodeIDs.make())
         edit(coord, on: targetDisplay) { workspace, ids in workspace.insert(leaf, ids: &ids) }

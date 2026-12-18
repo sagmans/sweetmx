@@ -11,6 +11,7 @@ import Foundation
 public struct WMConfig: Equatable, Sendable {
     public enum Limit {
         public static let fileBytes = TOMLReader.Limit.fileBytes
+        /// Rejects implausibly large gaps before layout clamping could mask a config mistake.
         public static let maxGap = 1000.0
     }
 
@@ -91,6 +92,8 @@ public struct WMConfig: Equatable, Sendable {
         var rules: [TOMLDocument.Section] = []
     }
 
+    /// Enforces single-table vs `[[rules]]` array-table kinds so malformed sections cannot shadow
+    /// or merge silently.
     private static func classifySections(_ raw: [TOMLDocument.Section]) throws(ConfigError) -> ClassifiedSections {
         var classified = ClassifiedSections()
         for section in raw {
@@ -154,6 +157,8 @@ public struct WMConfig: Equatable, Sendable {
         return number
     }
 
+    /// Enforces count, identifier syntax, and name/coordinate uniqueness so `WorkspaceMap` stays a
+    /// strict bijection.
     private static func parseWorkspaces(_ section: TOMLDocument.Section) throws(ConfigError) -> WorkspaceMap {
         guard section.entries.count <= WorkspaceMap.Limit.maxWorkspaces else {
             throw ConfigError(
@@ -186,6 +191,8 @@ public struct WMConfig: Equatable, Sendable {
         return WorkspaceMap(entries: entries)
     }
 
+    /// Accepts integer `[x, y]` pairs within `WorkspaceMap.Limit.coordinateRange`, rejecting floats
+    /// and huge values that could truncate or overflow grid navigation.
     private static func parseCoord(_ value: TOMLDocument.Value, name: String, line: Int) throws(ConfigError) -> Coord {
         guard case let .array(elements) = value else {
             throw ConfigError(line: line, message: "workspace '\(name)' must be an [x, y] array, not \(value.kindDescription)")
@@ -218,6 +225,8 @@ public struct WMConfig: Equatable, Sendable {
         return try BindingTable.build(from: rawEntries, workspaces: workspaces, reserved: reserved)
     }
 
+    /// Fails closed if custom `[workspaces]` omits any name used by built-in bindings, requiring an
+    /// explicit `[bindings]` section instead of silently dropping shortcuts.
     private static func defaultBindings(
         workspaces: WorkspaceMap,
         workspacesLine: Int?,

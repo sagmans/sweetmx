@@ -104,6 +104,8 @@ enum SessionWindowMatcher {
         }
     }
 
+    /// Collects `allPIDs` across already-matched windows too so same-boot fallback matching can tell
+    /// whether a saved window's owning process is still running.
     private static func indexSavedByBundle(
         _ savedWindows: [WMSessionSnapshot.WindowRecord],
         matching: WindowMatching
@@ -121,6 +123,8 @@ enum SessionWindowMatcher {
         return (unmatched, allPIDs)
     }
 
+    /// Collects `allPIDs` across already-matched live windows too so newly opened windows in an
+    /// existing process cannot steal a closed sibling's slot on the same boot.
     private static func indexLiveByBundle(
         _ liveWindows: [SessionLiveWindow],
         matching: WindowMatching
@@ -156,6 +160,8 @@ enum SessionWindowMatcher {
         )
     }
 
+    /// Treats an absent bundle ID as compatible so transient AX failures do not break exact
+    /// same-boot `(windowID, processID)` matches, while rejecting conflicting known bundles.
     static func bundlesCompatible(_ lhs: String?, _ rhs: String?) -> Bool {
         guard let lhs, let rhs else { return true }
         return lhs.asciiLowercased == rhs.asciiLowercased

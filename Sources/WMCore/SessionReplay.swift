@@ -127,6 +127,8 @@ private struct SessionRebuilder {
 
         restoreMinimumSizes(into: &state)
         placeUnmatchedLiveWindows(into: &state)
+        // Keep an intentionally focused empty secondary display on same-boot replay; only relocate
+        // focus when the saved display vanished, held windows, or the primary role changed.
         if !savedFocusedWasLive || savedFocusedHadWindows || savedPrimary != state.primaryDisplay {
             state.focusOccupiedDisplayIfNeeded()
         }
@@ -159,6 +161,8 @@ private struct SessionRebuilder {
         if !evacuatedDisplayIDs.contains(savedFocused) {
             appendIfNew(savedFocused)
         }
+        // Full-screen slots on disconnected displays are omitted from `savedScreens` unless present
+        // elsewhere because `exitFullScreen` already handles disconnected slot monitors cleanly.
         for slot in snapshot.fullScreenSlots.sorted(by: { $0.displayID < $1.displayID }) {
             let displayID = DisplayID(slot.displayID)
             if liveDisplayIDs.contains(displayID), !evacuatedDisplayIDs.contains(displayID) {
@@ -173,6 +177,7 @@ private struct SessionRebuilder {
         return orderedIDs.map { DisplayScreen(id: $0, frame: liveFrameByID[$0] ?? fallbackFrame) }
     }
 
+    /// Iterates in sorted `(coord, displayID)` order so freshly minted `NodeID`s are deterministic.
     private mutating func rebuildWorkspaces(into state: inout WMState) {
         for cellRecord in snapshot.workspaces.sorted(by: { $0.coord < $1.coord }) {
             for displayRecord in cellRecord.displays.sorted(by: { $0.displayID < $1.displayID }) {
@@ -182,6 +187,8 @@ private struct SessionRebuilder {
         }
     }
 
+    /// Skips evacuation records for windows absent from rebuilt trees (closed or now full screen)
+    /// to preserve `StateCheck.displays`.
     private func restoreSavedTopologyMetadata(into state: inout WMState) {
         for rawID in snapshot.promotedSecondaryWindows {
             if let live = matching.liveBySavedID[WindowID(rawID)] {
@@ -250,6 +257,7 @@ private struct SessionRebuilder {
     private func placeUnmatchedLiveWindows(into state: inout WMState) {
         for live in liveWindows where matching.recordByLiveID[live.id] == nil {
             let targetWorkspace = state.placementWorkspace(ruleWorkspace: live.ruleWorkspace) { candidateID in
+                // Defensive self-exclusion (harmless because `live.id` is not inserted yet).
                 guard candidateID != live.id, let candidate = liveByID[candidateID] else {
                     return false
                 }
@@ -323,6 +331,8 @@ private struct SessionRebuilder {
             }
             guard !surviving.isEmpty else { return nil }
             if children.count > 1, surviving.count == 1 {
+                // Track hoisted collapses so surviving `viewRoot`, `focus`, and full-screen anchors
+                // still resolve without minting an unnecessary ID.
                 hoistedNodeID[node.id] = surviving[0].node.id
                 return surviving[0].node
             }

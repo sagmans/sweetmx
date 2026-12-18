@@ -165,6 +165,7 @@ public enum KeyNames {
         "downarrow": "down",
     ]
 
+    /// Aliases resolve only when their canonical key is present, so a typo cannot add an unmapped code.
     private static let lookup: [String: KeyName] = {
         var map = Dictionary(uniqueKeysWithValues: all.map { ($0.canonicalName, $0) })
         for (alias, canonical) in aliases {
@@ -220,6 +221,7 @@ public struct KeyChord: Hashable, Sendable {
         }
         let modifiers = try parseModifiers(parts.dropLast(), in: trimmed)
         let loweredKey = keyToken.asciiLowercased
+        // Report modifier-only trailing input like `"ctrl+opt"` as a missing key, not unknown key.
         if KeyModifiers.byName[loweredKey] != nil {
             throw TextSyntaxError(message: "missing key name in '\(trimmed)'")
         }
@@ -233,6 +235,7 @@ public struct KeyChord: Hashable, Sendable {
         return chord
     }
 
+    /// Rejects empty, unknown, and duplicate modifier tokens so malformed chords fail closed.
     private static func parseModifiers(_ tokens: ArraySlice<String>, in raw: String) throws(TextSyntaxError) -> KeyModifiers {
         var modifiers: KeyModifiers = []
         for token in tokens {
@@ -253,8 +256,8 @@ public struct KeyChord: Hashable, Sendable {
 
 /// A global shortcut owned by another part of SweetMX (App Search, Clipboard History, or Quick Scratchpad).
 ///
-/// Shared between `HotkeyManager` (and future custom launcher shortcuts) and the window manager
-/// config validator so both enforce one conflict rule.
+/// Shared between `HotkeyManager` and the window manager config validator so both enforce one
+/// conflict rule.
 public struct ReservedShortcut: Equatable, Sendable {
     public let chord: KeyChord
     public let owner: String

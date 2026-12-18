@@ -42,6 +42,8 @@ public struct NodeID: Hashable, Sendable {
 /// a scenario gives the same output on every run. One source for all workspaces, because a window
 /// keeps its node when it moves to another workspace.
 public struct NodeIDSource: Equatable, Sendable {
+    /// Next node identifier to issue. Read-only outside `WMCore` so invariant checks and replay
+    /// verification can confirm it stays strictly above every allocated `NodeID`.
     public private(set) var next: UInt64
 
     public init(next: UInt64 = 0) {
@@ -56,7 +58,8 @@ public struct NodeIDSource: Equatable, Sendable {
     }
 }
 
-/// One side of a window, and so one way to go on the screen or across the grid.
+/// One side of a window, and so one way to go on the screen or across the grid. Screen `y` grows
+/// downward, so `up` decreases `y` and `down` increases it.
 public enum Direction: Sendable, CaseIterable {
     case left
     case right
@@ -201,6 +204,7 @@ public struct Size: Equatable, Codable, Sendable {
     }
 
     private static func usable(_ value: Double, floor: Double) -> Double {
+        // Non-finite readings fall back to `floor` rather than propagating NaN/inf into split math.
         value.isFinite ? min(max(value, floor), Rect.largestCoordinate) : floor
     }
 }
@@ -222,7 +226,7 @@ public struct Gaps: Equatable, Sendable {
     /// window shadows and rounded corners stay visually distinct out of the box.
     public static let defaults = Gaps(inner: Default.inner, outer: Default.outer)
 
-    /// Gaps will come from the config file, which is untrusted input. A value that is negative or
+    /// Gaps come from the config file, which is untrusted input. A value that is negative or
     /// not finite becomes no gap. A gap larger than a window is still a valid number; the layout
     /// keeps such a window on the screen with an empty frame.
     public init(inner: Double, outer: Double) {
@@ -261,6 +265,7 @@ public struct Split: Equatable, Sendable {
     }
 
     public internal(set) var axis: Axis
+    /// Ordered low-to-high along `axis`; never empty in a sound tree.
     public internal(set) var children: [Child]
 
     /// A fresh split: every node gets the same share.
@@ -272,11 +277,13 @@ public struct Split: Equatable, Sendable {
 
 /// One node of a workspace tree: a window, or a split that holds more nodes.
 public struct Node: Equatable, Sendable {
+    /// Distinguishes window leaves from split containers so a node cannot hold both.
     public enum Content: Equatable, Sendable {
         case window(WindowID)
         case split(Split)
     }
 
+    /// Stable across tree edits and workspace moves so `viewRoot` and `focus` survive restructuring.
     public let id: NodeID
     public internal(set) var content: Content
 }
@@ -302,6 +309,7 @@ public struct Workspace: Equatable, Sendable {
 /// Compact description of the active grid cell and zoom depth passed from the engine to UI views.
 public struct WorkspaceSummary: Equatable, Sendable {
     public let coord: Coord
+    /// Clamped non-negative so UI indicators never display a negative zoom level.
     public let zoomDepth: Int
 
     public init(coord: Coord, zoomDepth: Int) {

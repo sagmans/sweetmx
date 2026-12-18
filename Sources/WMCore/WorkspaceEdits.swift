@@ -142,6 +142,8 @@ extension Workspace {
         insert(leaf, ids: &ids)
     }
 
+    /// Finds the insertion index by saved sibling `NodeID`, then `anchorWindow` if the sibling
+    /// split was rebuilt, finally falling back to the split edge matching `insertAfterAnchor`.
     private func slotInsertionIndex(
         in split: Split,
         anchorNode: NodeID?,
@@ -161,6 +163,8 @@ extension Workspace {
         return insertAfterAnchor ? split.children.count : 0
     }
 
+    /// Locates the saved anchor by `NodeID`, then `WindowID` when a collapsed 2-child split hoisted
+    /// the original sibling node.
     private func anchorPath(in tree: Node, anchorNode: NodeID?, anchorWindow: WindowID?) -> NodePath? {
         if let anchorNode, let path = tree.path(to: anchorNode) {
             return path
@@ -171,6 +175,8 @@ extension Workspace {
         return nil
     }
 
+    /// Delegates to `followFocus(to:)` so returning into a zoomed-out area widens `viewRoot` instead
+    /// of placing focus on a hidden window.
     private mutating func focusReturning(_ leaf: Node) {
         guard let window = leaf.window else {
             assertionFailure("WMCore: returning full-screen node must be a window")
@@ -213,8 +219,8 @@ extension Workspace {
         focus = target.leafEntered(from: direction).id
     }
 
+    /// Resizes the focused window's split toward `direction`, ignoring non-finite config or control input.
     mutating func resizeFocused(_ direction: Direction, by amount: Double) {
-        // The amount will come from the config file; a value that is not a number changes nothing.
         guard amount.isFinite, var tree = root, let found = splitWithNeighbor(direction) else { return }
         tree.updateSplit(at: found.path) { $0.grow(found.branch, by: amount, takingFrom: found.neighbor) }
         root = tree
@@ -243,6 +249,7 @@ extension Workspace {
         self.root = tree
     }
 
+    /// Narrows `viewRoot` one child step toward focus so nested splits unroll incrementally.
     mutating func zoomIn() {
         guard let (tree, focusPath, viewPath) = anchors, focusPath.count > viewPath.count,
               let child = tree.node(at: focusPath.prefix(viewPath.count + 1))
@@ -250,6 +257,7 @@ extension Workspace {
         viewRoot = child.id
     }
 
+    /// Widens `viewRoot` one level toward `root`; no-op when already showing the full workspace.
     mutating func zoomOut() {
         guard let (tree, _, viewPath) = anchors, !viewPath.isEmpty, let parent = tree.node(at: viewPath.dropLast()) else { return }
         viewRoot = parent.id

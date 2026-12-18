@@ -26,8 +26,11 @@ public struct DisplayID: Hashable, Comparable, Sendable {
 
 /// Which connected display a `focus display` or `move display` command targets.
 public enum DisplayTarget: Equatable, Sendable, CaseIterable {
+    /// Nearest monitor aligned orthogonally or within the 90-degree directional cone.
     case direction(Direction)
+    /// Next monitor in `spatiallyOrdered` (`x`, `y`, `id`) order, wrapping around.
     case next
+    /// Previous monitor in `spatiallyOrdered` (`x`, `y`, `id`) order, wrapping around.
     case prev
 
     public static let allCases: [DisplayTarget] = Direction.allCases.map(Self.direction) + [.next, .prev]
@@ -70,6 +73,7 @@ struct DisplayTopology: Equatable, Sendable {
     private(set) var screens: [DisplayID: Rect]
     /// Primary display reported first by macOS; receives evacuated windows on disconnect.
     private(set) var primary: DisplayID
+    /// Currently targeted connected display; always present in `screens` in a sound state.
     private(set) var focused: DisplayID
 
     /// Single-display topology.
@@ -120,6 +124,7 @@ struct DisplayTopology: Equatable, Sendable {
         }
     }
 
+    /// Tiling area of `focused`, returning `emptyScreen` only as a fail-safe for invalid test states.
     var focusedScreen: Rect {
         screens[focused] ?? Self.emptyScreen
     }
@@ -134,6 +139,7 @@ struct DisplayTopology: Equatable, Sendable {
         focused = id
     }
 
+    /// Updates `focused`'s tiling area only when `rect` is usable so bad geometry cannot break layout.
     mutating func resizeFocused(to rect: Rect) {
         guard rect.isUsable else { return }
         screens[focused] = rect
@@ -178,6 +184,7 @@ struct DisplayTopology: Equatable, Sendable {
             case .up: (-deltaY, abs(deltaX), origin.y - screen.maxY, horizontalOverlap, verticalOverlap)
             case .down: (deltaY, abs(deltaX), screen.y - origin.maxY, horizontalOverlap, verticalOverlap)
             }
+            // Requiring `edgeGap >= 0` prevents overlapping monitors from counting as adjacent.
             guard primaryDist > 0, (orthogonalOverlap && edgeGap >= 0) || (!primaryOverlap && primaryDist >= perpDist) else {
                 continue
             }
@@ -225,7 +232,9 @@ struct DisplayTopology: Equatable, Sendable {
 struct FullScreenSlot: Equatable, Sendable {
     /// Distinguishes a sole root window from a child of a split without loose correlated optionals.
     enum Location: Equatable, Sendable {
+        /// Window was the only node in its workspace tree when it entered native full screen.
         case soleRoot
+        /// Window lived inside a split; stores parent/sibling anchors and weight for slot restoration.
         case split(
             parentNode: NodeID,
             axis: Axis,
@@ -237,6 +246,7 @@ struct FullScreenSlot: Equatable, Sendable {
     }
 
     let workspace: Coord
+    /// May temporarily name a disconnected display until exit (`exitFullScreen` falls back to primary) or reconnect.
     let display: DisplayID
     let location: Location
 }

@@ -13,6 +13,7 @@ public struct ConfigError: Error, Equatable, Sendable {
 
     public init(line: Int? = nil, message: String) {
         self.line = line
+        // Sanitize at construction so every error leaving `WMCore` is safe for logs and tooltips.
         self.message = ASCIIScalar.sanitizeForDiagnostic(message)
     }
 
@@ -30,6 +31,7 @@ public struct ConfigError: Error, Equatable, Sendable {
 /// Entries are kept in source order instead of collapsed into a dictionary so semantic validation
 /// can report both line numbers for exact and normalized duplicates deterministically.
 struct TOMLDocument: Sendable {
+    /// Supported value kinds only; dates, inline tables, and nested arrays fail closed at parse time.
     enum Value: Sendable {
         case string(String)
         case integer(Int)
@@ -71,6 +73,7 @@ struct TOMLDocument: Sendable {
 enum TOMLLimit {
     /// Config files are a few kilobytes; this blocks accidentally loading a huge file.
     static let fileBytes = 256 * 1024
+    // Per-construct caps bound worst-case memory and parse work even within a 256 KiB file.
     static let lines = 10000
     static let entries = 2048
     static let arrayTables = 256
@@ -136,6 +139,7 @@ struct TOMLLineCursor {
         }
     }
 
+    /// Checks for a repeated delimiter (such as triple quotes) without advancing or going out of bounds.
     func hasPrefix(_ scalar: Unicode.Scalar, count: Int) -> Bool {
         guard position + count <= scalars.endIndex else { return false }
         return (0 ..< count).allSatisfy { scalars[position + $0] == scalar }
@@ -149,6 +153,7 @@ struct TOMLLineCursor {
         ConfigError(line: line, message: message)
     }
 
+    /// Rejects unconsumed trailing tokens on a line while permitting optional `#` comments.
     mutating func expectEndOfLine() throws(ConfigError) {
         skipWhitespace()
         guard isAtEnd || peek == TOMLScalar.hash else {
@@ -160,10 +165,13 @@ struct TOMLLineCursor {
 /// Strict TOML 1.0 scalar lexers for single-line basic/literal strings, booleans, integers, and
 /// finite floating-point values.
 enum TOMLScalarLexer {
+    /// Rejects non-finite TOML floats (`inf`, `nan`) because config gaps and coordinates must be finite.
     private static let nonFiniteTokens: Set<String> = ["inf", "+inf", "-inf", "nan", "+nan", "-nan"]
 
     // MARK: - Strings
 
+    /// Parses a double-quoted single-line string, counting decoded UTF-8 bytes so `\u`/`\U` escapes
+    /// cannot bypass `TOMLLimit.stringBytes`.
     static func parseBasicString(_ cursor: inout TOMLLineCursor) throws(ConfigError) -> String {
         if cursor.hasPrefix(TOMLScalar.doubleQuote, count: TOMLScalar.tripleQuoteCount) {
             throw cursor.error("multi-line strings are not supported")
@@ -186,6 +194,7 @@ enum TOMLScalarLexer {
         throw cursor.error("unterminated string")
     }
 
+    /// Parses a single-quoted TOML literal string where backslashes stay verbatim.
     static func parseLiteralString(_ cursor: inout TOMLLineCursor) throws(ConfigError) -> String {
         if cursor.hasPrefix(TOMLScalar.singleQuote, count: TOMLScalar.tripleQuoteCount) {
             throw cursor.error("multi-line strings are not supported")
@@ -206,6 +215,7 @@ enum TOMLScalarLexer {
         throw cursor.error("unterminated literal string")
     }
 
+    /// Accepts only TOML 1.0 escape sequences; `Unicode.Scalar` also rejects UTF-16 surrogates.
     private static func parseEscape(_ cursor: inout TOMLLineCursor) throws(ConfigError) -> Unicode.Scalar {
         guard let code = cursor.peek else {
             throw cursor.error("unterminated escape sequence")
@@ -306,6 +316,7 @@ enum TOMLScalarLexer {
         return .float(value)
     }
 
+    /// Rejects multi-digit leading zeros per TOML 1.0 to avoid octal ambiguity.
     private static func isValidUnsignedInteger(_ scalars: ArraySlice<Unicode.Scalar>) -> Bool {
         guard isValidDigitRun(scalars) else { return false }
         if scalars.count > 1, scalars.first == TOMLScalar.zero {
@@ -338,6 +349,8 @@ enum TOMLScalarLexer {
         return (scalars[..<splitIndex], scalars[scalars.index(after: splitIndex)...])
     }
 
+    /// Starting `previousWasUnderscore` as true rejects leading, repeated, and trailing underscores
+    /// in one pass per TOML 1.0.
     private static func isValidDigitRun(_ scalars: ArraySlice<Unicode.Scalar>) -> Bool {
         guard !scalars.isEmpty else { return false }
         var previousWasUnderscore = true
