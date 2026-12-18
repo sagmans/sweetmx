@@ -1,12 +1,18 @@
+// Benchmark measurement primitives, baseline schema, and regression-gate tolerance policy.
+
 import Darwin
 import Foundation
 
 /// How a metric is read, so the gate picks a tolerance that matches its noise: wall time on a desktop
 /// moves with load, heap and file sizes barely move, and a rate has a fixed design ceiling.
 enum MetricKind: String, Codable {
+    /// Wall-clock latency metrics gated with wider slack for desktop scheduling jitter.
     case time
+    /// Retained malloc-heap metrics gated tightly against allocator rounding.
     case memory
+    /// Deterministic on-disk binary or archive size metrics.
     case size
+    /// Continuous cost rates governed by an explicit design ceiling rather than a baseline multiplier.
     case rate
 }
 
@@ -21,6 +27,7 @@ struct Measurement: Codable, Equatable {
     /// without one (which would leave it zero headroom). Nil for every other kind.
     let ceiling: Double?
 
+    /// Records a `.time`, `.memory`, or `.size` cost; traps on `.rate` so rate metrics always carry a ceiling.
     init(name: String, kind: MetricKind, unit: String, value: Double, summary: String) {
         precondition(kind != .rate, "A rate needs a ceiling; use init(rate:)")
         self.name = name
@@ -31,6 +38,7 @@ struct Measurement: Codable, Equatable {
         ceiling = nil
     }
 
+    /// Records a `.rate` cost paired with its explicit design `ceiling`.
     init(rate name: String, unit: String, value: Double, ceiling: Double, summary: String) {
         self.name = name
         kind = .rate
@@ -97,6 +105,7 @@ enum Probe {
         for _ in 0 ..< samples {
             prepare()
             let start = clock.now
+            // Drain temporary Foundation/AppKit allocations inside each pass so they never spill into later samples.
             try autoreleasepool { try work() }
             let parts = (clock.now - start).components
             durations.append(Double(parts.seconds) * millisecondsPerSecond + Double(parts.attoseconds) / attosecondsPerMillisecond)
@@ -145,6 +154,7 @@ enum BenchmarkHost {
     private static let modelKey = "hw.model"
     private static let unknownModel = "unknown Mac"
 
+    /// Returns `<hw.model>, <active cores> cores` without recording user-identifying host data.
     static func describe() -> String {
         var size = 0
         var model: [UInt8] = []
@@ -214,18 +224,24 @@ enum PerformanceGate {
     private static let numberColumnWidth = 13
 
     enum Outcome: Equatable {
+        /// Measurement stayed at or below the committed limit.
         case pass
+        /// Measurement exceeded the committed limit and must fail the gate.
         case regression
+        /// Metric has no committed baseline entry yet.
         case missingBaseline
     }
 
     /// Which metrics a recording rewrites: all of them, or only the named ones, so adding one metric
     /// does not quietly move the limits of all the others to this run's noise.
     enum RecordScope: Equatable {
+        /// Rewrites every measured metric in the baseline file.
         case all
+        /// Rewrites only the named subset, preserving all other committed entries verbatim.
         case only(Set<String>)
     }
 
+    /// Computes the upper limit for `measurement`, preferring fixed design budgets over noise-scaled baselines.
     static func limit(for measurement: Measurement) -> Double {
         if let budget = fixedTimeBudgets.first(where: { $0.name == measurement.name }) {
             return budget.limitMilliseconds
@@ -241,6 +257,7 @@ enum PerformanceGate {
         return (raw * roundingScale).rounded(.up) / roundingScale
     }
 
+    /// Compares one measurement against its committed baseline limit, failing closed when missing.
     static func evaluate(_ measurement: Measurement, against baseline: BaselineFile) -> Outcome {
         guard let entry = baseline.metrics[measurement.name] else { return .missingBaseline }
         return measurement.value <= entry.limit ? .pass : .regression

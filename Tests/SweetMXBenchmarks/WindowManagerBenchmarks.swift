@@ -1,3 +1,5 @@
+// Window manager benchmarks covering model throughput, gesture dispatch, and optional live AX tiling.
+
 import Foundation
 import WMCore
 @testable import WMPlatform
@@ -10,6 +12,7 @@ import XCTest
 /// logic stays isolated from launcher measurements and baseline I/O.
 @MainActor
 struct WindowManagerBenchmarks {
+    /// Frame tolerance, queue labels, timeouts, and target workspace constants for WM timing benchmarks.
     private enum Config {
         /// Acceptance bar of the tiling step: a real frame within 2 points of the model's.
         static let windowFrameTolerance = 2.0
@@ -63,13 +66,16 @@ struct WindowManagerBenchmarks {
         let touchQueue = DispatchQueue(label: Config.touchQueueLabel, qos: .userInteractive)
         let commandQueue = DispatchQueue(label: Config.dispatchQueueLabel, qos: .userInteractive)
         let monitor = TouchMonitor(logSubsystem: Config.windowLogSubsystem)
+        // Bypass MultitouchSupport.framework so gesture dispatch runs headlessly without trackpad hardware.
         monitor.enableSyntheticDelivery()
         defer { monitor.stop() }
 
         let slowest = BenchmarkFixtures.gestureStreams.map { stream in
             Probe.medianMilliseconds(
+                // Reset on `touchQueue` outside timing so each sample starts unlatched with clean contact state.
                 prepare: { touchQueue.sync { monitor.resetRecognizer() } },
                 {
+                    // Wait for `commandQueue.async` so timing includes cross-queue dispatch, not just recognition.
                     let delivered = DispatchSemaphore(value: 0)
                     monitor.onGesture = { gesture, _ in
                         guard bindings.action(for: gesture) != nil else { return }
@@ -130,6 +136,7 @@ struct WindowManagerBenchmarks {
         try withTiledHelper(count: perSide, extraScope: [secondHelper.processID]) { engine, display in
             let targetWorkspace = Config.inactiveWorkspaceTarget
             _ = engine.performAndWait(.gotoWorkspace(targetWorkspace))
+            // Register the second helper only after switching to row 1 so its windows open off-origin.
             engine.applicationChanged(WindowEngine.Application(processID: secondHelper.processID, isRegular: false))
             guard Self.isWorkspaceTiled(engine.snapshotAndWait(), visibleCount: perSide, totalCount: total, display: display) else {
                 XCTFail("Expected \(perSide) visible and \(perSide) hidden windows before timing workspace switches")
@@ -173,6 +180,7 @@ struct WindowManagerBenchmarks {
             ),
             applications: [WindowEngine.Application(processID: helper.processID, isRegular: false)]
         )
+        // LIFO defer order restores and releases windows before the outer `defer` terminates the helper.
         defer { _ = engine.stopAndWait(timeout: Config.windowRestoreLimit) }
         guard Self.isTiled(engine.snapshotAndWait(), count: count, display: display) else {
             XCTFail("Cannot tile \(count) helper windows: unlock the screen and allow this terminal in Privacy & Security settings")
@@ -200,6 +208,7 @@ struct WindowManagerBenchmarks {
             guard let actual = window.actual else { return false }
             if let frame = window.frame {
                 seenVisible += 1
+                // Compare all four components within `Config.windowFrameTolerance` for backing-store rounding and AX clamping.
                 let withinTolerance = zip([frame.x, frame.y, frame.width, frame.height], [actual.x, actual.y, actual.width, actual.height])
                     .allSatisfy { abs($0 - $1) <= Config.windowFrameTolerance }
                 guard withinTolerance else { return false }

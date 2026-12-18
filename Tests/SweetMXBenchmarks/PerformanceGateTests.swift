@@ -1,3 +1,5 @@
+// XCTest entry point running all performance benchmarks sequentially against `benchmarks/baseline.json`.
+
 import Foundation
 import XCTest
 
@@ -9,6 +11,7 @@ import XCTest
 /// `WindowHelper` locates `wm-windows` via `Bundle(for: PerformanceGateTests.self)`.
 @MainActor
 final class PerformanceGateTests: XCTestCase {
+    /// Environment flags controlling opt-in execution, baseline recording, binary path, and live-window mode.
     private enum Environment {
         /// Set by `make benchmark`; without it the test skips, so `swift test` stays a functional run.
         static let enabled = "SWEETMX_BENCHMARK"
@@ -26,6 +29,7 @@ final class PerformanceGateTests: XCTestCase {
         static let on = "1"
     }
 
+    /// Repository-relative paths anchored to `#filePath` so runs succeed from any working directory.
     private enum Paths {
         static let packageRoot = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
@@ -36,8 +40,10 @@ final class PerformanceGateTests: XCTestCase {
         static let applicationsFolder = "Applications"
     }
 
+    /// Per-run isolated temporary filesystem rebuilt in `setUp` and deleted in `tearDown`.
     private var sandbox: SandboxFileSystem!
 
+    /// Skips cleanly unless `make benchmark` opts in, keeping regular `swift test` runs fast and deterministic.
     override func setUp() async throws {
         try await super.setUp()
         try XCTSkipUnless(ProcessInfo.processInfo.environment[Environment.enabled] == Environment.on, "Run with `make benchmark`")
@@ -95,8 +101,7 @@ final class PerformanceGateTests: XCTestCase {
             XCTAssertEqual(outcome, .pass, detail)
         }
         // A metric dropped from the suite must also leave the baseline, so the gate never looks wider than it is.
-        // Metrics that need real windows are the one exception, and only in a run that was not
-        // asked to time windows.
+        // Live metrics are exempt only when real-window timing was not requested.
         let measured = Set(measurements.map(\.name)).union(timesWindows ? [] : PerformanceGate.liveMetricNames)
         XCTAssertEqual(Set(baseline.metrics.keys).subtracting(measured), [], "Baseline lists metrics this run did not measure")
     }
@@ -129,6 +134,7 @@ final class PerformanceGateTests: XCTestCase {
         emit(PerformanceGate.report(measurements, baseline: file))
     }
 
+    /// Writes raw measurements atomically so an interrupted run never corrupts the prior results file.
     private func writeResults(_ measurements: [Measurement], to url: URL) throws {
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         try BaselineFile.encoder().encode(measurements).write(to: url, options: .atomic)

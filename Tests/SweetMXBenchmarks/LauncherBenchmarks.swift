@@ -1,3 +1,5 @@
+// Offline launcher benchmarks (indexing, search, clipboard archive, startup, idle cost, binary size).
+
 import Foundation
 @testable import SweetMX
 import XCTest
@@ -9,10 +11,12 @@ import XCTest
 /// no mutable state and return immutable `[Measurement]` snapshots to the gate driver.
 @MainActor
 struct LauncherBenchmarks {
+    /// Fails the benchmark run immediately instead of sampling corrupted heap or timing state.
     private enum BenchmarkError: Error {
         case indexPersistenceTimedOut
     }
 
+    /// Query workloads, idle sampling window, and design ceilings shared across launcher metrics.
     private enum Config {
         /// A stalled cache write must fail the benchmark before it samples or records process-wide heap.
         static let persistenceTimeout: DispatchTimeInterval = .seconds(10)
@@ -31,6 +35,7 @@ struct LauncherBenchmarks {
         /// a fixed budget avoids noise flakes while still failing on a busy loop or runaway timer.
         static let idleCPUCeiling = 1.0
         static let archiveFileName = "clipboard_history.json"
+        /// Matches the private app-data directory mode enforced by `PrivateFileStore`.
         static let archiveDirectoryPermissions = 0o700
         static let shortSampleWarmup = 1
         static let shortSamplePasses = 7
@@ -38,8 +43,11 @@ struct LauncherBenchmarks {
         static let knownClipProbeQuery = "deploy"
     }
 
+    /// Isolated temporary filesystem preventing host apps and user data from skewing metrics.
     let sandbox: SandboxFileSystem
+    /// Path to the Release executable supplied by `make benchmark`, or nil outside that target.
     let binaryPath: String?
+    /// Environment variable name reported when `binaryPath` is missing.
     let binaryEnvName: String
 
     /// Runs every launcher benchmark sequentially on the main actor so process-wide heap and CPU
@@ -94,6 +102,7 @@ struct LauncherBenchmarks {
         XCTAssertFalse(service.search(Config.knownAppProbeQuery).isEmpty, "Typed query must match fixture apps")
 
         let typing = Probe.medianMilliseconds {
+            // Reset prefix caches inside each pass so every sample pays the full typed-query sequence.
             service.resetCache()
             for query in keystrokes {
                 _ = AppRowBuilder.rows(from: service.search(query))
@@ -177,6 +186,7 @@ struct LauncherBenchmarks {
         let keystrokes = Config.clipQueries.flatMap(BenchmarkFixtures.keystrokes(of:))
         let kinds = ClipKindCache()
         let warmIndex = ClipSearchIndex()
+        // Prime the fold cache before timing so `clip_search_typing_ms` captures steady-state keystrokes.
         XCTAssertFalse(warmIndex.search(Config.knownClipProbeQuery, in: clips) { false }.isEmpty, "Typed query must match fixture clips")
 
         let typing = Probe.medianMilliseconds {
@@ -193,6 +203,7 @@ struct LauncherBenchmarks {
             summary: "\(keystrokes.count) keystrokes over \(clips.count) clips, search and rows"
         ))
 
+        // Construct a fresh index per pass so every sample pays full cold case-folding cost.
         let cold = Probe.medianMilliseconds { _ = ClipSearchIndex().search(Config.knownClipProbeQuery, in: clips) { false } }
         measurements.append(Measurement(
             name: "clip_search_cold_ms",
@@ -219,9 +230,11 @@ struct LauncherBenchmarks {
     /// Service setup before the first panel can show: index cache, history load, first rows.
     private func measureStartup(into measurements: inout [Measurement]) {
         let pasteboard = CountingPasteboard()
+        // Shorter sample count because each pass reloads index cache and full archive from disk.
         let startup = Probe.medianMilliseconds(warmup: Config.shortSampleWarmup, samples: Config.shortSamplePasses) {
             let indexer = ApplicationIndexer(fileSystem: sandbox, scanSynchronously: false)
             let service = SearchService(indexer: indexer)
+            // Force synchronous history restore so startup timing captures work users wait on before first show.
             let manager = ClipboardManager(pasteboard: pasteboard, fileSystem: sandbox, loadSynchronously: true, frontmostBundleID: { nil }, ownBundleID: nil)
             let snapshot = service.applicationSnapshot()
             _ = AlphabeticalAppRows(applications: snapshot.applications, revision: snapshot.revision).ordered(recentPaths: [])
@@ -242,9 +255,11 @@ struct LauncherBenchmarks {
         let manager = ClipboardManager(pasteboard: pasteboard, fileSystem: sandbox, loadSynchronously: true, frontmostBundleID: { nil }, ownBundleID: nil)
         let readsAtStart = pasteboard.changeCountReads
         let cpuAtStart = Probe.processCPUMilliseconds()
+        // Drive the main run loop so scheduled hidden-panel poll timers fire as during real idle time.
         RunLoop.main.run(until: Date(timeIntervalSinceNow: Config.idleWindowSeconds))
         let cpu = Probe.processCPUMilliseconds() - cpuAtStart
         let polls = Double(pasteboard.changeCountReads - readsAtStart)
+        // Retain the manager across the idle window so ARC cannot tear down its poll timer early.
         withExtendedLifetime(manager) {}
         measurements.append(Measurement(
             rate: "idle_clipboard_polls_per_s",

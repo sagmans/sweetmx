@@ -1,3 +1,5 @@
+// Isolated filesystem, counting pasteboard, and deterministic workload fixtures for benchmarks.
+
 import AppKit
 @testable import SweetMX
 import WMCore
@@ -9,8 +11,11 @@ import WMCore
 /// point inside `root`, and every path outside it reads as missing, so the fixed system scan roots
 /// (/System/Applications, /Applications) contribute nothing.
 final nonisolated class SandboxFileSystem: FileSystemProtocol, @unchecked Sendable {
+    /// Canonical symlink-resolved temporary root enforcing containment for every benchmark path.
     let root: URL
+    /// Simulated user home nested inside `root` so scans never touch the host account.
     let home: URL
+    /// Simulated Application Support folder nested inside `home`.
     let applicationSupport: URL
     private let system = SystemFileManager()
 
@@ -21,6 +26,7 @@ final nonisolated class SandboxFileSystem: FileSystemProtocol, @unchecked Sendab
         applicationSupport = home.appendingPathComponent("Library/Application Support", isDirectory: true)
     }
 
+    /// True only when `path`, after symlink resolution, stays inside `root`.
     private func inside(_ path: String) -> Bool {
         // Links are resolved first, so a link inside the sandbox cannot lead the benchmark outside it.
         let standardized = URL(fileURLWithPath: path).resolvingSymlinksInPath().standardizedFileURL.path
@@ -157,6 +163,7 @@ final nonisolated class SandboxFileSystem: FileSystemProtocol, @unchecked Sendab
 /// A pasteboard that never changes and counts reads of `changeCount`. Each read is one poll by the
 /// clipboard monitor, so the count over an idle window is the app's idle wakeup rate.
 final class CountingPasteboard: PasteboardProtocol {
+    /// Total reads of `changeCount`, representing one monitor poll tick per increment.
     private(set) var changeCountReads = 0
 
     var changeCount: Int {
@@ -197,12 +204,14 @@ enum BenchmarkFixtures {
     static let largeClipBytes = 64 * 1024
     static let shortClipRepeats = 4
 
+    /// Fixed words used to synthesize realistic multi-word application bundle names.
     private static let appWords = [
         "Visual", "Studio", "Code", "Photo", "Music", "Mail", "Notes", "Calendar", "Terminal", "Preview",
         "Safari", "Chrome", "Firefox", "Slack", "Zoom", "Docker", "Xcode", "Finder", "Pages", "Numbers",
         "Keynote", "Spotify", "Figma", "Sketch", "Notion", "Obsidian", "Arc", "Raycast", "Utility", "Monitor",
     ]
 
+    /// Fixed vocabulary keeping clip search selectivity reproducible across runs.
     private static let clipWords = [
         "deploy", "server", "config", "error", "status", "function", "return", "import", "release", "branch",
         "commit", "build", "token", "request", "response", "timeout", "cache", "index", "search", "result",
@@ -312,11 +321,13 @@ extension BenchmarkFixtures {
         makeFiveFingerPinchFrames(),
     ]
 
+    /// 24 frames at 8 ms (~192 ms stroke) modeling a brisk real-hand swipe or pinch at ~125 Hz.
     private static let gestureFrameCount = 24
     private static let gestureFrameInterval = 0.008
     private static let gestureTouchingState = GestureRecognizer.Threshold.touchingStates.lowerBound
     private static let gestureSwipeTravel: Float = 0.25
     private static let gesturePinchExpand: Float = 0.65
+    /// Normalized 0...1 trackpad coordinates modeling natural 4- and 5-finger resting arcs.
     private static let gestureRestingFour: [(Float, Float)] = [(0.30, 0.50), (0.43, 0.60), (0.56, 0.60), (0.70, 0.50)]
     private static let gestureRestingFive: [(Float, Float)] = [(0.22, 0.36), (0.35, 0.58), (0.48, 0.64), (0.60, 0.61), (0.72, 0.52)]
 
