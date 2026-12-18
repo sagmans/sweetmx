@@ -8,18 +8,21 @@ import Foundation
 /// Result containing both score and matched character indices.
 nonisolated struct FuzzyMatchResult: Sendable {
     let score: Int
-    /// Character indices (0-based) in the candidate string that matched.
+    /// Zero-based grapheme (`Character`) indices in the original candidate string for UI highlighting.
     let matchedIndices: [Int]
 }
 
 /// Value types below cross the search and indexing queues, so they are nonisolated and Sendable.
 /// Keep the original character positions when folding changes a name or clip.
 nonisolated enum FuzzyText: Sendable {
+    /// Fast byte representation for pure ASCII without carriage returns (offsets equal byte indices).
     case ascii(ContiguousArray<UInt8>)
+    /// Folded Unicode characters paired with original grapheme indices when folding alters length or bytes.
     case unicode(ContiguousArray<Character>, sourceOffsets: ContiguousArray<Int>)
 
     private static let asciiLimit: UInt8 = 128
     private static let carriageReturn: UInt8 = 13
+    /// Fixed POSIX locale prevents user locale rules from shifting ASCII folding or ranking.
     private static let foldingLocale = Locale(identifier: "en_US_POSIX")
     private static let dotlessI = "ı"
     private static let foldedI = "i"
@@ -57,6 +60,7 @@ nonisolated enum FuzzyText: Sendable {
         }
     }
 
+    /// Checks prefix equality on raw bytes when both sides are ASCII so refinement checks avoid expansion.
     func hasPrefix(_ prefix: Self) -> Bool {
         if case let .ascii(bytes) = self, case let .ascii(prefixBytes) = prefix {
             return bytes.starts(with: prefixBytes)
@@ -76,6 +80,8 @@ nonisolated enum FuzzyMatcher {
         static let underscore: UInt8 = 95
     }
 
+    /// Scoring weights separating contiguous substrings far above scattered subsequences while
+    /// rewarding word-boundary and start-of-string matches.
     private enum Weight {
         static let substringBase = 1_000_000
         static let characterMatch = 10
@@ -96,6 +102,8 @@ nonisolated enum FuzzyMatcher {
         matchWithIndices(query: FuzzyText(query), candidate: FuzzyText(candidate))
     }
 
+    /// Matches pre-folded values, rejecting non-ASCII queries against ASCII candidates up front
+    /// because no non-ASCII character can match an ASCII byte.
     static func matchWithIndices(query: FuzzyText, candidate: FuzzyText) -> FuzzyMatchResult {
         if case let .ascii(candidateBytes) = candidate {
             switch query {
@@ -134,7 +142,7 @@ nonisolated enum FuzzyMatcher {
         return result
     }
 
-    /// Ultra-fast path using pre-computed byte arrays.
+    /// Avoids re-folding and `Character` iteration on the hot ASCII byte path.
     /// - Parameters:
     ///   - queryBytes: Lowercased UTF-8 bytes of query
     ///   - candidateBytes: Lowercased UTF-8 bytes of candidate
@@ -232,7 +240,8 @@ nonisolated enum FuzzyMatcher {
         return nil
     }
 
-    /// Greedy subsequence matching fallback when no contiguous substring exists.
+    /// Greedy left-to-right subsequence fallback trading optimal dynamic-programming alignment for
+    /// predictable linear latency when no contiguous substring exists.
     private static func fuzzySubsequenceMatch<Unit: Equatable>(
         query: ContiguousArray<Unit>,
         candidate: ContiguousArray<Unit>,

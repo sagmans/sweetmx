@@ -1,3 +1,8 @@
+// FSEvents wrapper delivering coalesced application-root filesystem changes on the main queue.
+//
+// Isolated as a nonisolated CoreServices seam so `ApplicationIndexer` can own and tear down
+// directory monitoring without polling quiet roots or manually decoding C strings.
+
 import CoreServices
 import Foundation
 
@@ -18,6 +23,7 @@ final nonisolated class ApplicationFolderMonitor: @unchecked Sendable {
         static let unreadableBatch = Event(path: "", flags: FSEventStreamEventFlags(kFSEventStreamEventFlagUserDropped))
     }
 
+    /// Reference box bridging a Swift `@Sendable` closure through the C `FSEventStreamContext` pointer.
     private final class Callback: Sendable {
         let onChange: @Sendable ([Event]) -> Void
 
@@ -26,6 +32,7 @@ final nonisolated class ApplicationFolderMonitor: @unchecked Sendable {
         }
     }
 
+    /// Coalescing window inside FSEvents before delivering a batch, reducing churn during app installs.
     private static let eventLatency: TimeInterval = 0.3
     /// File events name the changed item and say what changed, so the indexer can ignore updaters
     /// that only touch bundle metadata; directory events report those as folder content changes.
@@ -33,8 +40,11 @@ final nonisolated class ApplicationFolderMonitor: @unchecked Sendable {
     private static let streamFlags = FSEventStreamCreateFlags(
         kFSEventStreamCreateFlagWatchRoot | kFSEventStreamCreateFlagUseCFTypes | kFSEventStreamCreateFlagFileEvents
     )
+    /// Owned FSEvents stream, immutable after init and stopped/invalidated/released in `deinit`.
     private let stream: FSEventStreamRef
 
+    /// Starts watching `paths` for changes arriving after creation; returns `nil` if stream creation or
+    /// start fails so the caller can fall back to manual refreshes.
     init?(paths: [String], onChange: @escaping @Sendable ([Event]) -> Void) {
         let callback = Callback(onChange: onChange)
         // Let the stream own the callback for as long as native events can reach it.
@@ -53,6 +63,7 @@ final nonisolated class ApplicationFolderMonitor: @unchecked Sendable {
             copyDescription: nil
         )
 
+        // Keep the callback alive until FSEventStreamCreate invokes the context retain callback.
         let createdStream = withExtendedLifetime(callback) {
             FSEventStreamCreate(
                 nil,
@@ -63,6 +74,7 @@ final nonisolated class ApplicationFolderMonitor: @unchecked Sendable {
                 },
                 &context,
                 paths as CFArray,
+                // Skip historical replay; the indexer performs its own initial scan.
                 FSEventStreamEventId(kFSEventStreamEventIdSinceNow),
                 Self.eventLatency,
                 Self.streamFlags
@@ -79,6 +91,8 @@ final nonisolated class ApplicationFolderMonitor: @unchecked Sendable {
         self.stream = stream
     }
 
+    /// Bridges the CFArray event batch into Swift values, degrading to `.unreadableBatch` if shape or
+    /// count disagrees so the indexer performs a safe full rescan instead of dropping events or trapping.
     private static func events(count: Int, paths: UnsafeMutableRawPointer, flags: UnsafePointer<FSEventStreamEventFlags>) -> [Event] {
         let array = Unmanaged<CFArray>.fromOpaque(paths).takeUnretainedValue()
         guard let strings = array as? [String], strings.count == count else {
@@ -87,6 +101,7 @@ final nonisolated class ApplicationFolderMonitor: @unchecked Sendable {
         return strings.enumerated().map { index, path in Event(path: path, flags: flags[index]) }
     }
 
+    /// Stops, invalidates, and releases in CoreServices order so no callback fires after teardown.
     deinit {
         FSEventStreamStop(stream)
         FSEventStreamInvalidate(stream)

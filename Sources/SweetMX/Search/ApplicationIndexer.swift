@@ -1,6 +1,12 @@
+// Multi-root installed-application indexer with scoped FSEvents refreshes and versioned disk caching.
+//
+// Pre-folds display names and alternate bundle filenames off the main actor so `SearchService`
+// reads immutable revisioned snapshots without walking disk or renormalizing strings per keystroke.
+
 import AppKit
 import OSLog
 
+/// Indexed application entry with pre-folded search strings built once at scan time.
 nonisolated struct ApplicationInfo: Sendable {
     let name: String
     let bundlePath: String
@@ -8,8 +14,10 @@ nonisolated struct ApplicationInfo: Sendable {
     let normalizedName: String
     /// Fold once per index entry so typing does not renormalize each installed app.
     let searchableName: FuzzyText
-    /// People may know the installed filename even when Finder displays a localized name.
+    /// People may know the installed filename even when Finder displays a localized name; `nil` when it
+    /// matches `normalizedName` so search skips redundant matching.
     let normalizedFilename: String?
+    /// Pre-folded form of `normalizedFilename` for localized-app fallback matching.
     let searchableFilename: FuzzyText?
 
     init(name: String, bundlePath: String) {
@@ -35,6 +43,7 @@ private nonisolated struct CachedApplication: Codable {
     let bundlePath: String
 }
 
+/// Versioned on-disk wrapper letting schema or admission-rule changes invalidate stale caches cleanly.
 private nonisolated struct ApplicationIndexCache: Codable {
     let version: Int
     let entries: [CachedApplication]
@@ -45,16 +54,21 @@ private nonisolated struct ApplicationIndexCache: Codable {
 /// `applicationsQueue`, the folder refresh state and per-root results only on `scanQueue`, and
 /// `folderMonitor` only from the main-thread lifecycle calls that start monitoring.
 final nonisolated class ApplicationIndexer: @unchecked Sendable {
+    /// Posted on the main queue only when a scan detects changed bundle paths or display names.
     static let didUpdate = Notification.Name("sweetmx.applicationIndex.didUpdate")
 
     private let fileSystem: FileSystemProtocol
     private let storageURL: URL
 
+    /// Concurrent reader-writer queue guarding `applications` and `revision` (barrier writes, sync reads).
     private let applicationsQueue = DispatchQueue(label: "sweetmx.applicationIndexer.apps", attributes: .concurrent)
     private var applications: [ApplicationInfo] = []
+    /// Monotonic wrapping counter pairing each snapshot with its identity across equal-count replacements.
     private var revision: UInt64 = 0
 
+    /// Serializes directory walks and per-root cache mutations off the main actor.
     private let scanQueue = DispatchQueue(label: "sweetmx.applicationIndexer.scan", qos: .utility)
+    /// Keeps best-effort disk cache writes off `scanQueue` so I/O never delays index publication.
     private let persistenceQueue = DispatchQueue(label: "sweetmx.applicationIndexer.persistence", qos: .utility)
     private var folderMonitor: ApplicationFolderMonitor?
     /// Scope collected across one debounce window; `nil` while no refresh is scheduled.
@@ -62,14 +76,18 @@ final nonisolated class ApplicationIndexer: @unchecked Sendable {
     /// Last scan result per root scan path, so a folder event rescans only its own root and
     /// rebuilds the full list from the others' cached results.
     private var rootApplications: [String: [ApplicationInfo]] = [:]
+    /// Coalesces bursts of FSEvents batches emitted while an app copy or move settles on disk.
     private let refreshDelay: DispatchTimeInterval = .milliseconds(250)
     private let scanRoots: ApplicationScanRoots
 
     private let cacheFileName = "applications_cache.json"
+    /// Bumped whenever bundle admission rules change so older cached lists are discarded on load.
     private let cacheVersion = 2
     private let applicationExtension = "app"
+    /// Bounds recursion depth and per-root entry count so deep hierarchies or symlink loops cannot stall scans.
     private let maximumDirectoryDepth = 5
     private let maximumEntriesPerRoot = 4096
+    /// Prefetched during directory listing to reduce per-entry metadata round trips.
     private let scanResourceKeys: [URLResourceKey] = [.isDirectoryKey, .isPackageKey, .isSymbolicLinkKey]
     private let logger = Logger(subsystem: LogSubsystem.name, category: "index")
 
@@ -106,6 +124,8 @@ final nonisolated class ApplicationIndexer: @unchecked Sendable {
         applicationsQueue.sync { (applications, revision) }
     }
 
+    /// Loads any compatible disk cache first so startup has candidates immediately, then optionally
+    /// performs a blocking full scan (used by tests and synchronous callers).
     init(fileSystem: FileSystemProtocol = SystemFileManager(), scanSynchronously: Bool = true) {
         self.fileSystem = fileSystem
         scanRoots = ApplicationScanRoots(urls: Self.searchPaths(homeDirectory: fileSystem.homeDirectoryForCurrentUser))
@@ -125,12 +145,15 @@ final nonisolated class ApplicationIndexer: @unchecked Sendable {
         }
     }
 
+    /// Runs a full rescan on `scanQueue`, delivering the scanned list on the main actor after publication.
     func scanForApplicationsAsync(completion: (@MainActor @Sendable ([ApplicationInfo]) -> Void)? = nil) {
         scanQueue.async { [weak self] in
             self?.publishScan(completion: completion)
         }
     }
 
+    /// Idempotently attaches FSEvents monitoring from the main actor, logging failure so callers know
+    /// to rely on `refreshIfMonitoringUnavailable()`.
     @MainActor
     func startMonitoring() {
         guard folderMonitor == nil else { return }
@@ -143,6 +166,7 @@ final nonisolated class ApplicationIndexer: @unchecked Sendable {
         }
     }
 
+    /// Triggers an asynchronous rescan only when FSEvents monitoring could not start.
     @MainActor
     func refreshIfMonitoringUnavailable() {
         if folderMonitor == nil {
@@ -150,6 +174,7 @@ final nonisolated class ApplicationIndexer: @unchecked Sendable {
         }
     }
 
+    /// Debounces incoming FSEvents batches on `scanQueue`, merging scopes until `refreshDelay` elapses.
     private func scheduleFolderRefresh(for events: [ApplicationFolderMonitor.Event]) {
         scanQueue.async { [weak self] in
             guard let self else { return }
@@ -178,6 +203,7 @@ final nonisolated class ApplicationIndexer: @unchecked Sendable {
             }
             if changed {
                 self.applications = scanned
+                // Wrapping increment suffices because callers only test revision equality, never ordering.
                 self.revision &+= 1
                 self.persistApplicationsAsync(scanned)
             }
@@ -186,12 +212,14 @@ final nonisolated class ApplicationIndexer: @unchecked Sendable {
                     NotificationCenter.default.post(name: Self.didUpdate, object: self)
                 }
                 if let completion {
+                    // `DispatchQueue.main` is main-actor isolated even though Swift cannot infer it here.
                     MainActor.assumeIsolated { completion(scanned) }
                 }
             }
         }
     }
 
+    /// Performs a blocking full rescan across all roots and replaces the published snapshot.
     func scanForApplications() {
         scanQueue.sync {
             let scanned = scanForApplicationsInternal()
@@ -211,6 +239,8 @@ final nonisolated class ApplicationIndexer: @unchecked Sendable {
         }
     }
 
+    /// Returns cached entries only if the version matches; missing or corrupt caches degrade silently
+    /// to empty because the subsequent scan repopulates the index.
     private func loadCachedApplicationsFromDisk() -> [ApplicationInfo] {
         guard fileSystem.fileExists(atPath: storageURL.path), let data = fileSystem.contents(atPath: storageURL.path) else { return [] }
 
@@ -232,6 +262,8 @@ final nonisolated class ApplicationIndexer: @unchecked Sendable {
         return drained.wait(timeout: deadline)
     }
 
+    /// Writes the snapshot atomically on `persistenceQueue`; failures are ignored because the cache is
+    /// purely a startup optimization rebuilt by scans.
     private func persistApplicationsAsync(_ applications: [ApplicationInfo]) {
         let entries = applications.map { CachedApplication(name: $0.name, bundlePath: $0.bundlePath) }
         let snapshot = ApplicationIndexCache(version: cacheVersion, entries: entries)
@@ -319,8 +351,8 @@ final nonisolated class ApplicationIndexer: @unchecked Sendable {
         return name.isEmpty ? app.deletingPathExtension().lastPathComponent : name
     }
 
+    /// Legacy substring filter retained for compatibility and tests; launcher search uses `SearchService`.
     func searchApplications(query: String) -> [ApplicationInfo] {
-        // Legacy, not used by launcher search. Keep behavior consistent.
         let apps = allApplications
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {

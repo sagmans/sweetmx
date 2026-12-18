@@ -1,16 +1,24 @@
+// Persisted most-recently-used application launch order with debounced private disk writes.
+//
+// Keeps launcher empty-query ordering responsive without waiting on disk during app activation
+// while protecting the user's launch history with owner-only file permissions.
+
 import Foundation
 import OSLog
 
 /// Persists launch recency so search ordering survives restarts; owned outside any view so the
-/// models can share one store.
+/// models can share one store. Main-actor isolated by target default, keeping `pendingSave` single-threaded.
 final class RecentApplicationsStore {
     private let fileSystem: FileSystemProtocol
     private let storageURL: URL
 
+    /// Serializes reads and mutations of `recentBundlePaths` across main and persistence queues.
     private let queue = DispatchQueue(label: "sweetmx.recentApps", qos: .userInitiated)
+    /// Orders disk writes so an earlier snapshot can never overwrite a later launch order.
     private let persistenceQueue = DispatchQueue(label: "sweetmx.recentApps.persistence", qos: .utility)
 
     private let fileName = "recent_applications.json"
+    /// Caps persisted file size and empty-query recents length.
     private let maxCount = 50
     /// Every Cmd-Tab is an activation, so saving each one rewrote and fsynced the file many times a
     /// minute. One save per window bounds the rate; a crash loses at most this much ordering, which
@@ -144,6 +152,7 @@ final class RecentApplicationsStore {
         }
     }
 
+    /// Degrades missing or corrupt history to empty because recents only govern empty-query sorting.
     private func loadRecentsFromDisk() -> [String] {
         guard fileSystem.fileExists(atPath: storageURL.path), let data = fileSystem.contents(atPath: storageURL.path) else { return [] }
 

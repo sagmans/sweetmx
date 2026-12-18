@@ -1,14 +1,23 @@
+// Pure FSEvents-to-root mapping and bundle-depth filtering for incremental application rescans.
+//
+// Resolves root symlinks once during initialization so `ApplicationIndexer` can classify event
+// batches from `scanQueue` with zero filesystem I/O and avoid rescanning unaffected roots.
+
 import CoreServices
 import Foundation
 
 /// What a folder refresh has to rescan. `.roots` holds root scan paths; an empty set means no
 /// event could change the index.
 nonisolated enum ApplicationRefreshScope: Sendable, Equatable {
+    /// Rescan only the named root scan paths, reusing cached results for unaffected roots.
     case roots(Set<String>)
+    /// Rescan every root (used when events dropped, wrapped, or mapped outside known roots).
     case all
 
+    /// Empty refresh scope indicating a batch cannot alter the indexed app list.
     static let none = Self.roots([])
 
+    /// True when no roots require rescanning.
     var isEmpty: Bool {
         self == .none
     }
@@ -21,6 +30,7 @@ nonisolated enum ApplicationRefreshScope: Sendable, Equatable {
         }
     }
 
+    /// Returns whether `scanPath` must be rescanned under this scope.
     func includes(_ scanPath: String) -> Bool {
         switch self {
         case let .roots(paths): paths.contains(scanPath)
@@ -34,8 +44,8 @@ nonisolated enum ApplicationRefreshScope: Sendable, Equatable {
 /// Symlinks in the root paths are resolved once at init; after that it never touches the
 /// filesystem, so the indexer can call it from its scan queue.
 nonisolated struct ApplicationScanRoots: Sendable {
-    /// One watched folder. The scan path matches item URLs listed under the root, while the event
-    /// path matches the canonical paths FSEvents reports even when the root sits behind a symlink.
+    /// One watched folder. `scanPath` matches item URLs listed under the root, while `eventPath`
+    /// matches the canonical paths FSEvents reports even when the root sits behind a symlink.
     struct Root: Sendable {
         let url: URL
         let scanPath: String
@@ -66,6 +76,7 @@ nonisolated struct ApplicationScanRoots: Sendable {
     private static let pathSeparator: Character = "/"
     private static let applicationExtension = "app"
 
+    /// Bitmask distinguishing per-item events (file/dir/symlink) from coalesced directory entries.
     private static let itemTypeFlags = FSEventStreamEventFlags(
         kFSEventStreamEventFlagItemIsFile | kFSEventStreamEventFlagItemIsDir | kFSEventStreamEventFlagItemIsSymlink
     )
@@ -155,6 +166,8 @@ nonisolated struct ApplicationScanRoots: Sendable {
             .max { $0.eventPath.count < $1.eventPath.count }
     }
 
+    /// Classifies whether an FSEvents entry at `relativeComponents` below its owning root can add,
+    /// remove, hide, rename, or invalidate an indexed bundle.
     private static func canAffectIndex(_ flags: FSEventStreamEventFlags, relativeComponents: [String]) -> Bool {
         let bundleIndex = relativeComponents.firstIndex(where: isApplicationComponent)
         let location = bundleIndex.map { bundleLocation(of: Array(relativeComponents[($0 + 1)...])) }
@@ -220,6 +233,8 @@ nonisolated struct ApplicationScanRoots: Sendable {
         return path
     }
 
+    /// Appends a trailing separator before prefix matching so sibling paths like `/ApplicationsFoo`
+    /// are never mistaken for descendants of `/Applications`.
     private static func isPath(_ path: String, inside ancestor: String) -> Bool {
         let prefix = ancestor.hasSuffix(String(pathSeparator)) ? ancestor : ancestor + String(pathSeparator)
         return path.hasPrefix(prefix)
