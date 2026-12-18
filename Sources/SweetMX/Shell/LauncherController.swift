@@ -1,3 +1,5 @@
+// Window controller presenting the floating launcher panel and translating shell events into model intents.
+
 import AppKit
 import OSLog
 import SwiftUI
@@ -179,7 +181,7 @@ final class LauncherController: NSObject, NSWindowDelegate {
         model.searchShortcutHelp = help
     }
 
-    /// Loads icons ahead of the first search so the list never opens with placeholders.
+    /// Loads icons on a utility queue ahead of the first search so decoding never stalls startup or typing.
     func prewarmAppIcons(applications: [ApplicationInfo]) {
         let bundlePaths = applications.map(\.bundlePath)
         DispatchQueue.global(qos: .utility).async { [iconCache] in

@@ -1,13 +1,20 @@
+// Global Carbon hotkey registration, preset persistence, and cross-subsystem conflict sharing.
+//
+// Coordinates reserved launcher chords with the window manager through `WMCore.KeyChord` so neither
+// feature can silently claim a shortcut already active in the other.
+
 import AppKit
 import Carbon.HIToolbox
 import OSLog
 import WMCore
 
+/// Launcher surfaces bound to independent global shortcuts.
 enum HotkeyMode: String, CaseIterable {
     case application
     case clipboard
     case scratchpad
 
+    /// Preferred first-run shortcut when no saved preference exists.
     var defaultPreset: HotkeyPreset {
         switch self {
         case .application: .commandSpace
@@ -16,6 +23,8 @@ enum HotkeyMode: String, CaseIterable {
         }
     }
 
+    /// Distinct backup tried only on startup when the preferred chord is unavailable (for example,
+    /// `Command-Space` claimed by Spotlight).
     var fallbackPreset: HotkeyPreset {
         switch self {
         case .application: .commandF1
@@ -24,6 +33,7 @@ enum HotkeyMode: String, CaseIterable {
         }
     }
 
+    /// User-facing name surfaced in window manager conflict messages and spoken shortcut help.
     var displayName: String {
         switch self {
         case .application: "App Search"
@@ -82,21 +92,29 @@ enum HotkeyPreset: String, CaseIterable {
     }
 }
 
+/// Registers and tracks Carbon global hotkeys for launcher modes, preserving the active binding
+/// whenever a replacement conflicts or fails OS registration.
 final class HotkeyManager {
     /// Typed result of choosing a launcher shortcut so conflict ownership is evaluated once.
     enum ChooseResult: Equatable {
         case chosen
+        /// Claimed by another in-app owner returned from `externalConflict`, carrying its label.
         case conflict(String)
+        /// Rejected by duplicate in-manager use, missing event handler, or Carbon registration error.
         case unavailable
     }
 
+    /// Pairs the Carbon dispatch ID (`EventHotKeyID.id`) with the opaque ref needed for unregistration.
     private struct Registration {
         let id: UInt32
         let preset: HotkeyPreset
         let reference: EventHotKeyRef
     }
 
+    /// Four-char OSType `'ABOX'` kept distinct from `WMPlatform.KeyRegistry` so both Carbon handlers
+    /// coexist on `GetApplicationEventTarget()` without misrouting each other's hotkey events.
     private static let signature: OSType = 0x4142_4F58
+    /// Prefix also allowlisted by `LegacyDataMigration.allowedKeyPrefixes` for preference carryover.
     private static let preferencePrefix = "GlobalShortcut."
     private let callback: (HotkeyMode) -> Void
     private let preferences: UserDefaults
@@ -118,10 +136,12 @@ final class HotkeyManager {
         stop()
     }
 
+    /// Saved preset for `mode`, falling back to `defaultPreset` if unset or unrecognized.
     func preferredPreset(for mode: HotkeyMode) -> HotkeyPreset {
         preferences.string(forKey: Self.preferenceKey(for: mode)).flatMap(HotkeyPreset.init(rawValue:)) ?? mode.defaultPreset
     }
 
+    /// Currently registered preset for `mode`, or nil if registration failed or has not started.
     func activePreset(for mode: HotkeyMode) -> HotkeyPreset? {
         active[mode]?.preset
     }
@@ -135,6 +155,7 @@ final class HotkeyManager {
         }
     }
 
+    /// Registers each mode's preferred preset, trying its fallback only when no working chord is active.
     func start() {
         guard installHandler() else { return }
         for mode in HotkeyMode.allCases {
@@ -145,6 +166,7 @@ final class HotkeyManager {
         }
     }
 
+    /// Persists `preset` only after OS registration succeeds so a failed attempt never overwrites a working choice.
     func choose(_ preset: HotkeyPreset, for mode: HotkeyMode) -> ChooseResult {
         guard installHandler() else { return .unavailable }
         let result = register(preset, for: mode)
@@ -154,6 +176,7 @@ final class HotkeyManager {
         return result
     }
 
+    /// Unregisters every hotkey before removing the event handler so teardown cannot leave live callbacks.
     func stop() {
         for registration in active.values {
             UnregisterEventHotKey(registration.reference)
@@ -178,6 +201,7 @@ final class HotkeyManager {
         }
 
         // Register the replacement first so a conflict leaves the working chord in place.
+        // Wrapping increment avoids trapping on UInt32 overflow during long-lived sessions.
         let id = nextID
         nextID &+= 1
         var reference: EventHotKeyRef?
@@ -186,6 +210,7 @@ final class HotkeyManager {
             chord.modifiers.rawValue,
             EventHotKeyID(signature: Self.signature, id: id),
             GetApplicationEventTarget(),
+            // Exclusive prevents silently sharing a chord with another registrant.
             OptionBits(kEventHotKeyExclusive),
             &reference
         )
@@ -194,6 +219,7 @@ final class HotkeyManager {
             return .unavailable
         }
         if let previous, UnregisterEventHotKey(previous.reference) != noErr {
+            // Roll back the replacement so two chords never stay active for the same mode.
             UnregisterEventHotKey(reference)
             logger.error("Could not replace global shortcut for \(mode.rawValue, privacy: .public)")
             return .unavailable
@@ -212,6 +238,7 @@ final class HotkeyManager {
         }
 
         var event = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
+        // `passUnretained` is safe because `isolated deinit` calls `stop()` to remove this handler first.
         let status = InstallEventHandler(GetApplicationEventTarget(), { _, event, info in
             guard let event, let info else { return OSStatus(eventNotHandledErr) }
             let manager = Unmanaged<HotkeyManager>.fromOpaque(info).takeUnretainedValue()
@@ -224,6 +251,7 @@ final class HotkeyManager {
         return true
     }
 
+    /// Filters on `signature` so hotkey events owned by other Carbon handlers on the app target pass through.
     private func handle(_ event: EventRef) -> OSStatus {
         var id = EventHotKeyID()
         let status = GetEventParameter(event, EventParamName(kEventParamDirectObject), EventParamType(typeEventHotKeyID), nil, MemoryLayout<EventHotKeyID>.size, nil, &id)

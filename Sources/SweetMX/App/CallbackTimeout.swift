@@ -1,19 +1,30 @@
+// Timeout race helper for callback-based system APIs that lack native async cancellation.
+//
+// Uses `TimeoutCancelToken` to let late background work skip side effects and `OnceContinuation`
+// under default `MainActor` isolation to guarantee single resumption.
+
 import Synchronization
 
-/// Thread-safe cancellation token passed to background work items raced against a timeout.
+/// Thread-safe cancellation flag passed to background work items raced against a timeout.
 final nonisolated class TimeoutCancelToken: Sendable {
     private let cancelled = Atomic<Bool>(false)
 
+    /// Advisory cancellation state; `.relaxed` suffices because this one-way flag gates skipped
+    /// side effects rather than synchronizing payload memory.
     var isCancelled: Bool {
         cancelled.load(ordering: .relaxed)
     }
 
+    /// Marks the raced operation as timed out so queued work can abort before committing side effects.
     func cancel() {
         cancelled.store(true, ordering: .relaxed)
     }
 }
 
 /// Resolves a single continuation at most once between an asynchronous callback and a timeout.
+///
+/// Relies on the target's default `MainActor` isolation so timeout and callback resolutions serialize
+/// without trapping on a double `CheckedContinuation.resume`.
 private final class OnceContinuation<Value: Sendable> {
     private var continuation: CheckedContinuation<Value, Never>?
 

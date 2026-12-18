@@ -1,3 +1,5 @@
+// Boundary protocols isolating app activation, relaunching, process inspection, and Finder handoff.
+
 import AppKit
 
 /// The part of a running app that uninstall needs: whether it is gone and a polite quit request.
@@ -14,16 +16,13 @@ public protocol RunningApplicationHandle {
 
 extension NSRunningApplication: RunningApplicationHandle {}
 
-/// Protocol abstracting NSWorkspace operations for testability
+/// Isolates `NSWorkspace` queries and side effects so launching, relaunching, and uninstall stay testable.
 public protocol WorkspaceProtocol {
     /// Identify the app that owns focus before SweetMX activates.
     var frontmostApplication: NSRunningApplication? { get }
 
-    /// Opens the application at the specified URL asynchronously
-    /// - Parameters:
-    ///   - applicationURL: The URL of the application to open
-    ///   - configuration: The configuration options for opening the application
-    ///   - completionHandler: A closure called when the operation completes
+    /// Launches or relaunches an app asynchronously; `completionHandler` may fire off the main actor,
+    /// so callers must hop back before mutating UI or model state.
     func openApplication(at applicationURL: URL, configuration: NSWorkspace.OpenConfiguration, completionHandler: (@Sendable (NSRunningApplication?, Error?) -> Void)?)
 
     /// Find the processes that run from one bundle, so uninstall can quit them before it removes the app.

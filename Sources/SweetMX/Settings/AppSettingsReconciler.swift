@@ -1,7 +1,7 @@
 // Bidirectional `UserDefaults` reconciliation, shortcut distinctness, and launch-argument deferral.
 //
-// Extracted from `AppSettingsStore` so preference-merging logic is pure, independently testable,
-// and decoupled from `PrivateFileStore` I/O and notification lifecycle management.
+// Keeps preference-merging rules pure and decoupled from `PrivateFileStore` I/O and notification
+// observation owned by `AppSettingsStore`.
 
 import Foundation
 
@@ -16,6 +16,7 @@ struct AppSettingsReconciler {
         let deferredReplay: Bool
     }
 
+    /// References owning subsystem key constants directly so key names cannot drift across features.
     private enum DefaultsKey {
         static let applicationShortcut = HotkeyManager.preferenceKey(for: .application)
         static let clipboardShortcut = HotkeyManager.preferenceKey(for: .clipboard)
@@ -28,6 +29,7 @@ struct AppSettingsReconciler {
         static let updateCheckEnabled = UpdateController.enabledPreferenceKey
     }
 
+    /// Threads replay eligibility and whether any argument override forced deferral across slot helpers.
     private struct SyncContext {
         let replayFromDisk: Bool
         var deferredReplay = false
@@ -103,6 +105,8 @@ struct AppSettingsReconciler {
         var claimed = Set<String>()
         var argClaimed = Set<String>()
 
+        // Pass 1 reserves disk bindings for argument-overridden slots first so Pass 2 cannot let a
+        // non-overridden slot steal the same shortcut and fail snapshot validation.
         for (index, slot) in slots.enumerated() where isOverriddenByArguments(slot.key) {
             if context.replayFromDisk, slot.disk != nil {
                 context.deferredReplay = true
@@ -125,6 +129,7 @@ struct AppSettingsReconciler {
             if let value, claimed.insert(value).inserted {
                 resolved[index] = value
             } else if let value, argClaimed.contains(value), let disk, claimed.insert(disk).inserted {
+                // Keep the displaced disk binding when defaults collided with an argument-reserved slot.
                 resolved[index] = disk
             }
         }
@@ -168,6 +173,7 @@ struct AppSettingsReconciler {
         return nil
     }
 
+    /// Detects volatile CLI overrides (`-Key value`) so temporary launches never persist over disk state.
     private func isOverriddenByArguments(_ key: String) -> Bool {
         preferences.volatileDomain(forName: UserDefaults.argumentDomain)[key] != nil
     }
@@ -184,6 +190,7 @@ struct AppSettingsReconciler {
         return ScratchpadFrame.decode(from: data)
     }
 
+    /// Checks key presence first because `UserDefaults.bool(forKey:)` collapses unset keys to `false`.
     private func persistentBool(forKey key: String) -> Bool? {
         guard preferences.object(forKey: key) != nil else { return nil }
         return preferences.bool(forKey: key)

@@ -1,8 +1,7 @@
 // Shared launcher mode, status, highlight run, and row value snapshots.
 //
-// Isolated from `LauncherModel` so submodels (`AppSearchModel`, `ClipboardModel`,
-// `UninstallSession`) and SwiftUI rows consume leaf value types without cycling back to the
-// root launcher model.
+// Kept below `LauncherModel` so submodels (`AppSearchModel`, `ClipboardModel`, `UninstallSession`)
+// and SwiftUI rows consume leaf value types without cycling back to the root launcher model.
 
 import Foundation
 
@@ -21,7 +20,9 @@ nonisolated enum LauncherRowID: Hashable, Sendable {
 
 /// Why the launcher session ended, letting the shell decide whether to restore focus to an in-process panel.
 nonisolated enum LauncherDismissReason: Equatable, Sendable {
+    /// User backed out (Esc or toggle-off), so focus returns to an active in-process panel.
     case cancelled
+    /// User activated an item, so focus stays with the launch or paste destination.
     case completed
 }
 
@@ -88,7 +89,7 @@ nonisolated struct AppRowData: Identifiable, Equatable {
     /// Bundle path is unique per installed app, which keeps list identity stable across searches.
     let id: String
     let name: String
-    /// Disambiguates same-named apps; nil when the app lives in a standard location.
+    /// Disambiguates same-named results with a tilde-abbreviated path; nil when the app name is unique.
     let location: String?
     let runs: [MatchRun]
     let isRecent: Bool

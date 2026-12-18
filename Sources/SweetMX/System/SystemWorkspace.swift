@@ -1,6 +1,8 @@
+// AppKit `NSWorkspace` adapter normalizing symlinked bundle URLs when matching running processes.
+
 import AppKit
 
-/// Production implementation of WorkspaceProtocol wrapping NSWorkspace.shared
+/// Default `WorkspaceProtocol` delegating system launches, process matching, and Finder reveals to `NSWorkspace`.
 public final class SystemWorkspace: WorkspaceProtocol {
     private let workspace: NSWorkspace
 

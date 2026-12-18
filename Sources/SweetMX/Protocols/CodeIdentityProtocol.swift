@@ -1,3 +1,5 @@
+// Boundary protocol for validating an app bundle's code-signing identifier off the main actor.
+
 import Foundation
 
 /// Reads the code-signing identity of an app bundle, so uninstall can match an app to the data it

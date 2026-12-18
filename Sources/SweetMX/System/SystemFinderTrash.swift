@@ -1,3 +1,5 @@
+// Structured Apple Event Trash integration via Finder for administrator-owned app bundles.
+
 import Foundation
 
 /// Finder-backed Trash move for items that need an administrator.
@@ -41,6 +43,7 @@ public nonisolated struct SystemFinderTrash: FinderTrashProtocol {
     public init() {}
 
     public func moveToTrash(_ url: URL, timeout: Duration) async -> FinderTrashOutcome {
+        // Reject query strings and fragments to avoid URL ambiguity inside the Apple Event descriptor.
         guard url.isStandardizedLocalFileURL,
               url.path != Self.rootPath,
               url.query == nil,

@@ -1,3 +1,8 @@
+// Launch at Login status-menu submenu backed by `SMAppService` and `AppSettingsStore`.
+//
+// Treats System Settings as authoritative on the same bundle path while recording digest-keyed intent
+// so relocating the `.app` bundle can replay registration cleanly.
+
 import AppKit
 import OSLog
 import ServiceManagement
@@ -17,8 +22,10 @@ final class LoginItemMenu: NSObject, NSMenuDelegate {
     }
 
     private let service = SMAppService.mainApp
-    /// Cached once because the running app bundle's location cannot change during process life.
+    /// Cached once because the running app bundle's location cannot change during process life; nil for
+    /// unbundled dev/test executables, which skip intent persistence and relocation replay.
     private let bundleDigest = AppSettingsSnapshot.bundlePathDigest(for: Bundle.main.bundleURL)
+    /// Weak because `AppDelegate` owns `AppSettingsStore`.
     private weak var settingsStore: AppSettingsStore?
     private let toggle = NSMenuItem(title: Title.toggle, action: #selector(toggleLoginItem), keyEquivalent: "")
     private let logger = Logger(subsystem: LogSubsystem.name, category: "login-item")
@@ -68,11 +75,13 @@ final class LoginItemMenu: NSObject, NSMenuDelegate {
         refresh()
     }
 
+    /// Refreshes menu state from macOS and records any System Settings change made while closed.
     func menuNeedsUpdate(_: NSMenu) {
         refresh()
         syncLoginIntent(ifChangedOnly: true)
     }
 
+    /// Avoids writing an initial `false` entry into `app-settings.json` when Launch at Login was never enabled.
     private func syncLoginIntent(ifChangedOnly: Bool) {
         guard let store = settingsStore, let bundleDigest else { return }
         let liveEnabled = service.status.isActive
@@ -83,6 +92,7 @@ final class LoginItemMenu: NSObject, NSMenuDelegate {
         }
     }
 
+    /// Uses `.mixed` for `.requiresApproval` so users see the request is pending macOS approval rather than off.
     private func refresh() {
         let status = service.status
         toggle.title = status == .requiresApproval ? Title.pending : Title.toggle
@@ -125,6 +135,7 @@ final class LoginItemMenu: NSObject, NSMenuDelegate {
 }
 
 private extension SMAppService.Status {
+    /// Treats `.requiresApproval` as active so toggling cancels a pending approval instead of re-registering.
     var isActive: Bool {
         self == .enabled || self == .requiresApproval
     }

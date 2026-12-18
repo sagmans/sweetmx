@@ -1,8 +1,7 @@
 // Async search generation, Return-key readiness waiting, selection policy, and background refresh wiring.
 //
-// Extracted from `LauncherModel` so race-sensitive task generation, Return-key waiting, and
-// NotificationCenter refresh observers live behind one dedicated coordinator with no circular
-// dependency on the root observable facade.
+// Keeps race-sensitive task generation, Return-key waiting, and `NotificationCenter` observers
+// separate from `LauncherModel` so coordination has no cycle back to the root facade.
 
 import Foundation
 import OSLog
@@ -172,6 +171,7 @@ final class LauncherSearchCoordinator {
         pendingActivation = token
         Task { [weak self] in
             var awaited: Task<Void, Never>?
+            // Loop because a newer search can replace `inFlightSearch` while the previous task completes.
             while let self, pendingSearchPreserves != nil, let search = inFlightSearch, search != awaited {
                 awaited = search
                 await search.value

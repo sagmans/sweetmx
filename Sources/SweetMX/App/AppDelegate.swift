@@ -9,6 +9,7 @@ import WMCore
 
 /// Composition root owning service startup order, graceful exit flushing, and floating panel toggles.
 final class AppDelegate: NSObject, NSApplicationDelegate {
+    /// Shared OSLog category separating migration diagnostics from general launcher lifecycle logs.
     private static let migrationLogCategory = "migration"
     /// Process termination signals handled unconditionally so normal installs (`make install` /
     /// `pkill`) flush window layouts, app settings, clipboard history, and recent apps even when
@@ -26,8 +27,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Linear lifecycle stages guarding graceful-exit flushing against duplicate runs or premature
     /// teardown when `RelaunchHandoff` aborts before services start.
     private enum LifecyclePhase {
+        /// Awaiting `RelaunchHandoff`; services are not started and exit flushes are skipped.
         case launching
+        /// Services are live and exit signal handlers are armed.
         case running
+        /// Shutdown flush has begun so re-entrant termination signals or AppKit callbacks no-op.
         case terminating
     }
 
@@ -40,6 +44,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var statusMenuController: AppStatusMenuController?
     private var signalSources: [DispatchSourceSignal] = []
     private var lifecyclePhase: LifecyclePhase = .launching
+    /// Created eagerly so status-menu items and debug hooks can bind before tiling or update checks start.
     private let windowManager = WindowManagerController()
     private let updateController = UpdateController()
 
@@ -73,6 +78,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     // MARK: - Startup Phases
 
+    /// Runs ordered main-actor setup once any previous relaunched instance has exited.
     private func startServices() {
         // Covers setup on the main actor only; the scan and history load that it starts have their own intervals.
         let signpost = PerformanceSignposts.begin(PerformanceSignposts.Name.startup)
@@ -184,6 +190,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         windowManager.startOnLaunch()
     }
 
+    /// Decouples status-menu actions from `AppDelegate` so menu chrome never retains startup orchestration.
     private func makeMenuActions(launcher: LauncherController) -> AppStatusMenuController.Actions {
         AppStatusMenuController.Actions(
             openAppSearch: { [weak self] in
@@ -233,6 +240,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         launcher?.flushPendingPersistence()
     }
 
+    /// Switches termination signals from default abrupt exit to a main-actor `DispatchSource` so
+    /// graceful flushing runs safely outside POSIX signal-handler restrictions.
     private func installEndSignalHandlers() {
         guard signalSources.isEmpty else { return }
         for number in Self.endSignals {
@@ -249,6 +258,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    /// Flushes state on termination signals and stops modal loops (such as shortcut conflict alerts)
+    /// that would otherwise block `NSApp.terminate(nil)`.
     private func handleTerminationSignal(_ number: Int32) {
         guard lifecyclePhase == .running else { return }
         logger.notice("Ending on a signal: signal=\(number, privacy: .public)")
@@ -263,6 +274,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    /// Cancels signal sources and restores default dispositions so teardown leaves no dangling handlers.
     private func tearDownEndSignalHandlers() {
         signalSources.forEach { $0.cancel() }
         signalSources = []
@@ -276,6 +288,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         DispatchQueue.main.async { [weak self] in self?.launcher?.show(mode: mode) }
     }
 
+    /// Toggles the launcher panel, retrying app-index discovery only when opening app search because
+    /// clipboard mode does not read the application index.
     private func toggleWindow(mode: SearchMode? = nil) {
         if mode != .clipboard {
             appIndexer?.refreshIfMonitoringUnavailable()

@@ -1,3 +1,5 @@
+// Boundary protocol for administrator-authenticated Trash moves delegated to Finder.
+
 import Foundation
 
 /// How a Finder Trash request ended, so the flow can tell a person what happened and what to do next.

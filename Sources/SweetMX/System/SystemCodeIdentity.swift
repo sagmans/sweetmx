@@ -1,3 +1,5 @@
+// Security-framework implementation of `CodeIdentityProtocol` for bundle identifier validation.
+
 import Foundation
 import Security
 
@@ -10,6 +12,8 @@ import Security
 /// therefore still reads as signed. A valid signature, even an ad-hoc one, carries an identifier
 /// anyone can choose, so it does not show who the vendor is.
 public nonisolated struct SystemCodeIdentity: CodeIdentityProtocol {
+    /// Validates all architectures and nested code strictly while skipping resource hashing to keep
+    /// un-cancellable uninstall sheets responsive on large bundles.
     private static let validityFlags = SecCSFlags(
         rawValue: kSecCSCheckAllArchitectures | kSecCSCheckNestedCode | kSecCSStrictValidate | kSecCSDoNotValidateResources
     )

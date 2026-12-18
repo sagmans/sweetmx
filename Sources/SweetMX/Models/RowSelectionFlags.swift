@@ -1,3 +1,5 @@
+// Per-row observable selection flags preventing arrow-key navigation from invalidating every list row.
+
 import Observation
 
 /// Whether one list position holds the selection.

@@ -1,3 +1,5 @@
+// Menu-bar action that prompts for and executes a single-instance relaunch after paste permission is granted.
+
 import AppKit
 import OSLog
 
@@ -40,8 +42,8 @@ final class PasteRelaunchMenu: NSObject, NSMenuItemValidation {
         refresh()
     }
 
-    /// Called by `AppDelegate` when the status menu opens because macOS may report the permission
-    /// differently later in the process.
+    /// Called by `AppStatusMenuController` when the status menu opens because macOS may report the
+    /// permission differently later in the process.
     func refresh() {
         let canPaste = eventSource.canPostPaste
         item.isHidden = canPaste

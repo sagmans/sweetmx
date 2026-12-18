@@ -1,6 +1,9 @@
+// Hardened `FileManager` adapter adding symlink, hard-link, size-bound, and dirfd-pinned file safety.
+
 import Foundation
 
-/// Production implementation of FileSystemProtocol wrapping FileManager.default.
+/// Default `FileSystemProtocol` backed by `FileManager`, with POSIX `openat`/descriptor checks for
+/// private clipboard files and bounded symlink-safe reads.
 ///
 /// Nonisolated because the indexer and clipboard persistence call it off the main thread.
 /// `@unchecked Sendable` is safe because every property is an immutable `let`, and Apple documents
@@ -9,7 +12,9 @@ public final nonisolated class SystemFileManager: FileSystemProtocol, @unchecked
     private let fileManager: FileManager
     private let applicationPackageTypeKey = "CFBundlePackageType"
     private let applicationPackageType = "APPL"
+    /// Prefetched during directory traversal to avoid extra per-entry `stat` calls.
     private let searchFolderKeys: Set<URLResourceKey> = [.isDirectoryKey, .isPackageKey, .isSymbolicLinkKey]
+    /// Prefetched during size walks to keep allocated-byte queries bounded to one pass.
     private let sizeKeys: [URLResourceKey] = [.totalFileAllocatedSizeKey, .fileAllocatedSizeKey]
 
     public init(fileManager: FileManager = .default) {
@@ -38,6 +43,7 @@ public final nonisolated class SystemFileManager: FileSystemProtocol, @unchecked
 
     public func contentsOfDirectory(at url: URL, includingPropertiesForKeys keys: [URLResourceKey]?, options mask: FileManager.DirectoryEnumerationOptions, limit: Int) throws -> [URL] {
         var failure: Error?
+        // Stop on the first enumerator error so callers never mistake a partial listing for complete.
         let enumerator = fileManager.enumerator(at: url, includingPropertiesForKeys: keys, options: mask.union(.skipsSubdirectoryDescendants)) { _, error in
             failure = error
             return false
@@ -123,7 +129,7 @@ public final nonisolated class SystemFileManager: FileSystemProtocol, @unchecked
 
     public func readData(at url: URL, maxBytes: Int) -> Data? {
         guard maxBytes > 0, maxBytes < Int.max else { return nil }
-        // O_NOFOLLOW refuses a link as the last component; O_NONBLOCK stops a FIFO from hanging the read.
+        // O_NOFOLLOW refuses a link leaf; O_NONBLOCK avoids hanging on a FIFO; O_CLOEXEC avoids fd leaks.
         let descriptor = open(url.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
         guard descriptor >= 0 else { return nil }
         let file = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
@@ -131,6 +137,7 @@ public final nonisolated class SystemFileManager: FileSystemProtocol, @unchecked
         guard fstat(descriptor, &info) == 0, info.st_mode & mode_t(S_IFMT) == mode_t(S_IFREG),
               (0 ... Int64(maxBytes)).contains(info.st_size) else { return nil }
         let expectedSize = Int(info.st_size)
+        // Reading one extra byte detects concurrent growth or truncation against the fstat snapshot.
         guard let data = try? file.read(upToCount: expectedSize + 1), data.count == expectedSize else { return nil }
         return data
     }
@@ -165,6 +172,7 @@ public final nonisolated class SystemFileManager: FileSystemProtocol, @unchecked
     }
 }
 
+/// Security and integrity failures raised by dirfd-pinned private clipboard file operations.
 private enum PrivateFileError: Error {
     case unsafeOwnerOrType
     case exceedsReadLimit
@@ -174,6 +182,7 @@ private enum PrivateFileError: Error {
 public extension SystemFileManager {
     private static let ownerFileMode: mode_t = 0o600
     private static let ownerDirectoryMode: mode_t = 0o700
+    /// Includes setuid, setgid, and sticky bits so `fchmod` strips special mode bits alongside rwx.
     private static let permissionMask: mode_t = 0o7777
 
     func itemKind(at url: URL) throws -> FileItemKind {
@@ -235,6 +244,8 @@ public extension SystemFileManager {
         defer { close(directory) }
 
         // A same-directory replacement keeps the old archive intact until the new file is complete.
+        // `O_EXCL` prevents clobbering an existing name and `defer unlinkat` cleans up only on failure
+        // (after `renameat` succeeds, the temp name is gone and unlinkat safely yields ENOENT).
         let temporaryName = UUID().uuidString
         let descriptor = openat(directory, temporaryName, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, Self.ownerFileMode)
         guard descriptor >= 0 else { throw posixFailure() }
@@ -243,12 +254,13 @@ public extension SystemFileManager {
         let file = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
         _ = try protect(descriptor, type: mode_t(S_IFREG), permissions: Self.ownerFileMode)
         try file.write(contentsOf: data)
+        // Flush file data before swapping so a crash cannot expose an empty or partial replacement.
         try file.synchronize()
         try file.close()
         guard renameat(directory, temporaryName, directory, url.lastPathComponent) == 0 else { throw posixFailure() }
     }
 
-    /// Deletes an image file of an evicted or cleared clip; a missing file already has the wanted result.
+    /// Deletes a private clipboard file (such as an evicted or cleared clip's image file); missing files succeed.
     func removePrivateFile(at url: URL) throws {
         // Unlink relative to the verified folder, so a swapped parent path cannot redirect the delete.
         let directory = try openPrivateDirectory(for: url)
@@ -256,6 +268,7 @@ public extension SystemFileManager {
         guard unlinkat(directory, url.lastPathComponent, 0) == 0 || errno == ENOENT else { throw posixFailure() }
     }
 
+    /// Opens and verifies the parent directory once so `*at` calls cannot follow a swapped directory path.
     private func openPrivateDirectory(for url: URL) throws -> Int32 {
         let directory = open(url.deletingLastPathComponent().path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
         guard directory >= 0 else { throw posixFailure() }
@@ -268,6 +281,8 @@ public extension SystemFileManager {
         }
     }
 
+    /// Verifies effective-UID ownership, entry type, and single-link status on regular files (blocking
+    /// hard-link aliases), then clamps mode bits to owner-only permissions.
     private func protect(_ descriptor: Int32, type: mode_t, permissions: mode_t) throws -> stat {
         var info = stat()
         guard fstat(descriptor, &info) == 0 else { throw posixFailure() }

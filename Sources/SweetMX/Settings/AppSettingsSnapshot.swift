@@ -1,8 +1,7 @@
 // Versioned, non-PII snapshot schema and validator for SweetMX app-level feature settings.
 //
-// Isolated from `AppSettingsStore` and `AppSettingsReconciler` so callers such as `LoginItemMenu`
-// can compute bundle digests and validate snapshots without coupling to `UserDefaults` observation
-// or disk I/O state machines.
+// Keeps schema rules and bundle-path hashing separate from `AppSettingsStore` and
+// `AppSettingsReconciler` so callers like `LoginItemMenu` avoid I/O and observation coupling.
 
 import CryptoKit
 import Foundation
@@ -11,11 +10,15 @@ import Foundation
 struct AppSettingsSnapshot: Codable, Equatable, Sendable {
     static let currentVersion = 1
 
+    /// Bounds and formatting constants enforcing payload caps and locale-free hex validation.
     enum Limit {
+        /// Caps JSON reads and writes so corrupt or adversarial files cannot bloat memory at startup.
         static let maxBytes = 64 * 1024
+        /// Expected byte length of a lowercase SHA-256 hex digest.
         static let bundleDigestLength = 64
         static let bundlePathExtension = "app"
         static let hexByteFormat = "%02x"
+        /// Explicit ASCII bounds avoid locale-sensitive character classification during digest checks.
         static let asciiZero: UInt8 = 0x30
         static let asciiNine: UInt8 = 0x39
         static let asciiLowerA: UInt8 = 0x61
@@ -111,6 +114,7 @@ struct AppSettingsSnapshot: Codable, Equatable, Sendable {
         return digest.map { String(format: Limit.hexByteFormat, $0) }.joined()
     }
 
+    /// Accepts only canonical lowercase SHA-256 hex matching `bundlePathDigest(for:)`.
     private static func isValidDigest(_ value: String) -> Bool {
         value.utf8.count == Limit.bundleDigestLength
             && value.utf8.allSatisfy { byte in

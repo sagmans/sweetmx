@@ -1,6 +1,8 @@
+// AppKit `NSPasteboard` adapter enforcing privacy behavior checks and replay ownership markers.
+
 import AppKit
 
-/// Production implementation of PasteboardProtocol wrapping NSPasteboard.general
+/// Default `PasteboardProtocol` enforcing macOS pasteboard read policy and nspasteboard.org replay markers.
 public final class SystemPasteboard: PasteboardProtocol {
     private let pasteboard: NSPasteboard
 
@@ -45,6 +47,7 @@ public final class SystemPasteboard: PasteboardProtocol {
             return nil
         }
 
+        // Comparing changeCount after write rejects replays racing against another app's copy.
         let ownership = pasteboard.clearContents()
         guard pasteboard.writeObjects([item]), pasteboard.changeCount == ownership else { return nil }
         return ownership

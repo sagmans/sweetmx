@@ -47,7 +47,10 @@ final class LauncherModel {
 
     @ObservationIgnored private let searchCoordinator: LauncherSearchCoordinator
     @ObservationIgnored private let logger = Logger(subsystem: LogSubsystem.name, category: "launcher")
+    /// Tracks the highlighted item across background reorders and open confirmation prompts.
     @ObservationIgnored private var selectedRowID: LauncherRowID?
+    /// Suppresses intermediate `resultsPublished` callbacks during `resetResults` so mode switches
+    /// settle on one initial selection instead of flashing empty or stale highlights.
     @ObservationIgnored private var isResettingResults = false
 
     init(
@@ -228,6 +231,7 @@ final class LauncherModel {
         selectedRowID = index.flatMap(rowID(at:))
     }
 
+    /// Maps a visible row index to its typed identity for selection retention and pointer actions.
     func rowID(at index: Int) -> LauncherRowID? {
         switch mode {
         case .clipboard: clips.rows.indices.contains(index) ? .clipboard(clips.rows[index].id) : nil

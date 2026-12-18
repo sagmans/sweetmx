@@ -1,3 +1,5 @@
+// Launcher-scoped uninstall coordination state (seams, feature gate, move slot, and deferred results).
+
 import Foundation
 import Observation
 

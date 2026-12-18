@@ -1,3 +1,5 @@
+// Clipboard entry classification (link, file, color, code, text, image) and per-item memoization.
+
 import Foundation
 import SwiftUI
 import Synchronization
@@ -91,8 +93,8 @@ nonisolated enum ClipKind: Sendable, Equatable {
         return .text
     }
 
-    /// Heuristic to detect code-like content for monospace formatting.
-    /// Detects: common code patterns, indentation, brackets, semicolons, etc.
+    /// Classifies code-like clips so rows and previews render them in monospace for legibility.
+    /// Favors high recall over full parsing because classification runs within `classificationScanLimit`.
     static func isCodeLike(_ text: String) -> Bool {
         // Markers that rarely occur in prose; one hit is enough, so a short snippet is not missed.
         let codePatterns = [
@@ -215,8 +217,8 @@ nonisolated enum ClipKind: Sendable, Equatable {
 /// Classification scans up to `ClipKind.classificationScanLimit` characters per clip with many substring
 /// checks and a regex, which made every row build cost tens of milliseconds, and rows are built on the
 /// main actor when clipboard mode opens.
-/// A clip never changes after capture, so its kind is keyed by the clip's id and never goes stale. Ids are
-/// assigned when the archive is decoded, so only a restart classifies clips again.
+/// A clip never changes after capture, so its kind is keyed by the clip's id and never goes stale. The
+/// cache lives in memory only, so only a restart classifies clips again.
 ///
 /// Rows are built both on the main actor and on the global executor, possibly at the same time, so the
 /// entries sit behind a mutex. Classification runs outside the lock so one slow clip never blocks a

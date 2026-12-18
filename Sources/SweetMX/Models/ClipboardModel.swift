@@ -1,3 +1,5 @@
+// Clipboard search results, preview condensation, replay dispatch, and optimistic removal model.
+
 import AppKit
 import Observation
 
@@ -141,8 +143,8 @@ final class ClipboardModel {
     /// Tells the owner to re-query history after a failed removal write so still-stored clips return cleanly.
     @ObservationIgnored var onRemovalFailed: (() -> Void)?
 
-    /// Reference-counted clip IDs whose removal is currently writing to disk. Non-observed because no view
-    /// animates pending writes; used to block duplicate prompts, prevent replay, and filter stale refreshes.
+    /// Reference-counted so overlapping single-item and clear-all removals keep a clip guarded until
+    /// every in-flight write settles. Non-observed because no view animates pending writes.
     @ObservationIgnored private var pendingRemovalCounts: [UUID: Int] = [:]
 
     /// Clip IDs currently waiting for a storage removal write to settle.
@@ -252,6 +254,8 @@ final class ClipboardModel {
         }
         matches = filteredMatches
         // Avoid bumping rowsGeneration when a post-removal refresh reproduces the exact visible list.
+        // Re-check `isRanked` because switching between ranked and unfiltered results can keep identical
+        // row arrays while changing whether day headers should appear.
         if filteredRows != rows || snapshot.isRanked != rowsAreRanked {
             rows = filteredRows
             rowsAreRanked = snapshot.isRanked

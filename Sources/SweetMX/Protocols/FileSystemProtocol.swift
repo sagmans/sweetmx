@@ -1,3 +1,5 @@
+// Boundary protocol and URL safety helpers for filesystem access across indexing, storage, and uninstall.
+
 import Foundation
 
 /// What sits at a path, as seen without following links.
@@ -5,28 +7,29 @@ public nonisolated enum FileItemKind: Equatable, Sendable {
     case missing
     case directory
     case symbolicLink
+    /// Any non-directory, non-symlink entry (regular file, FIFO, socket), never copied as a data folder.
     case other
 }
 
-/// Protocol abstracting FileManager operations for testability.
+/// Abstracts `FileManager` so indexing, migration, clipboard archives, and uninstall can run
+/// deterministically in tests without touching real disk state.
 ///
 /// Nonisolated and Sendable because indexing and clipboard persistence call it
 /// from background queues; conformers must be safe to share across threads.
 public nonisolated protocol FileSystemProtocol: Sendable {
-    /// Returns the home directory URL for the current user
+    /// Per-user root allowing tests to redirect Application Support and uninstall scans to temp dirs.
     var homeDirectoryForCurrentUser: URL { get }
 
     /// Match the localized name that a person sees in Finder.
     func displayName(atPath path: String) -> String
 
-    /// Returns an array of URLs for the specified directory in the specified domains
+    /// Resolves standard macOS folders through the seam so migration and stores stay sandboxable in tests.
     func urls(for directory: FileManager.SearchPathDirectory, in domainMask: FileManager.SearchPathDomainMask) -> [URL]
 
-    /// Returns a Boolean value that indicates whether a file or directory exists at a specified path
+    /// Probes existence without exposing real disk paths to models and uninstall flows.
     func fileExists(atPath path: String) -> Bool
 
-    /// Returns a Boolean value that indicates whether a file or directory exists at a specified path,
-    /// and optionally whether it is a directory
+    /// Distinguishes files from directories while staying isolated from the host filesystem in tests.
     func fileExists(atPath path: String, isDirectory: UnsafeMutablePointer<ObjCBool>?) -> Bool
 
     /// Return a bounded shallow listing so a large folder cannot exhaust the indexer.
@@ -38,16 +41,16 @@ public nonisolated protocol FileSystemProtocol: Sendable {
     /// Exclude directories that have an app extension but lack a launchable bundle structure.
     func isApplicationBundle(at url: URL) -> Bool
 
-    /// Creates a directory with the given attributes at the specified URL
+    /// Creates storage directories with explicit POSIX attributes (such as owner-only `0700` folders).
     func createDirectory(at url: URL, withIntermediateDirectories createIntermediates: Bool, attributes: [FileAttributeKey: Any]?) throws
 
-    /// Returns the contents of the file at the specified path
+    /// Reads file bytes through the seam so stores can be tested without real files.
     func contents(atPath path: String) -> Data?
 
-    /// Creates a file with the specified content at the given location
+    /// Creates a file with explicit POSIX attributes when callers need owner-only permissions up front.
     func createFile(atPath path: String, contents data: Data?, attributes attr: [FileAttributeKey: Any]?) -> Bool
 
-    /// Writes data to the specified URL (supports atomic writes via options)
+    /// Persists bytes with caller-selected `Data.WritingOptions` (such as `.atomic` replacement).
     func write(_ data: Data, to url: URL, options: Data.WritingOptions) throws
 
     /// Keep clipboard archives owner-only and refuse to read past the migration bound.

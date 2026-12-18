@@ -1,3 +1,5 @@
+// Boundary protocol and nspasteboard.org metadata keys isolating clipboard reads and replays.
+
 import AppKit
 
 extension NSPasteboard.PasteboardType {
@@ -10,14 +12,17 @@ extension NSPasteboard.PasteboardType {
 
 /// Distinguish permission prompts from a policy that forbids background reads.
 public nonisolated enum ClipboardReadAccess {
+    /// Background reads proceed without user intervention.
     case allowed
+    /// macOS may prompt on payload read, so polling must avoid touching contents.
     case mayPrompt
+    /// System policy blocks pasteboard reads until the user changes access settings.
     case denied
 }
 
-/// Protocol abstracting NSPasteboard operations for testability
+/// Isolates pasteboard polling, privacy checks, and replay ownership from the system clipboard.
 public protocol PasteboardProtocol {
-    /// The receiver's change count
+    /// Monotonic counter polled to detect new copies without reading payloads or triggering prompts.
     var changeCount: Int { get }
 
     /// Check the current policy without touching the clipboard contents.
@@ -26,10 +31,10 @@ public protocol PasteboardProtocol {
     /// Check privacy markers without asking the owner to supply the payload.
     var types: [NSPasteboard.PasteboardType]? { get }
 
-    /// Returns a string for the specified type from the first item in the pasteboard
+    /// Reads the first item's string representation only after policy and privacy checks pass.
     func string(forType dataType: NSPasteboard.PasteboardType) -> String?
 
-    /// Returns data for the specified type from the first item in the pasteboard
+    /// Reads raw bytes for the first item only after policy and privacy checks pass.
     func data(forType dataType: NSPasteboard.PasteboardType) -> Data?
 
     /// Return the ownership count so delayed paste can reject a replacement clipboard. `source` is the

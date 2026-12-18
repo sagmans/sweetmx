@@ -20,10 +20,12 @@ final class AppSettingsStore {
     static let syncedMarkerKey = "AppSettings.synced"
 
     private enum PersistenceState {
+        /// Normal write mode; `lastWritten` is nil before any disk read or save so blank installs stay silent.
         case active(lastWritten: AppSettingsSnapshot?)
         /// Preserves a corrupt file on disk across no-op syncs/flushes until a setting actually
         /// changes away from `baseline`, at which point a clean valid file replaces it.
         case preserveCorruptUntilChange(baseline: AppSettingsSnapshot)
+        /// Terminal fail-closed state for the session after `PrivateFileStore` flags an unsafe path.
         case refusedUnsafe
     }
 
@@ -38,6 +40,7 @@ final class AppSettingsStore {
     private var hasDeferredDiskReplay = false
     private var defaultsObserver: NSObjectProtocol?
 
+    /// Current persisted Launch at Login intent and bundle digest without exposing mutable snapshot state.
     var launchAtLoginIntent: (enabled: Bool?, bundleDigest: String?) {
         (current.launchAtLogin, current.launchAtLoginBundleDigest)
     }
@@ -69,6 +72,7 @@ final class AppSettingsStore {
             decode: AppSettingsSnapshot.decode(from:)
         ) {
         case .unsafe:
+            // Fail closed: skip registering defaults observers when the backing path cannot be trusted.
             persistence = .refusedUnsafe
             logger.error("Refused unsafe app settings file: operation=settings-bootstrap")
             return
@@ -122,6 +126,8 @@ final class AppSettingsStore {
 
     // MARK: - Observation & Disk I/O
 
+    /// Observes on the posting thread (`queue: nil`) and hops to main only when needed so main-thread
+    /// writes mirror immediately while off-thread `UserDefaults` updates stay `MainActor`-isolated.
     private func observeDefaultsChanges() {
         guard defaultsObserver == nil else { return }
         defaultsObserver = NotificationCenter.default.addObserver(
@@ -139,6 +145,7 @@ final class AppSettingsStore {
         }
     }
 
+    /// Skips unchanged snapshots; `forceWhenEmpty` lets explicit Launch at Login state persist alone.
     private func persistIfNeeded(_ snapshot: AppSettingsSnapshot, forceWhenEmpty: Bool = false) {
         switch persistence {
         case .refusedUnsafe:
@@ -170,6 +177,7 @@ final class AppSettingsStore {
         ) {
         case .written:
             persistence = .active(lastWritten: snapshot)
+            // Defer the synced marker if a CLI argument skipped disk replay so the next normal launch replays it.
             if !hasDeferredDiskReplay, !preferences.bool(forKey: Self.syncedMarkerKey) {
                 preferences.set(true, forKey: Self.syncedMarkerKey)
             }

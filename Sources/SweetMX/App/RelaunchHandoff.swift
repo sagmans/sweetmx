@@ -1,3 +1,5 @@
+// Single-instance handoff coordination between a quitting SweetMX process and the relaunched copy.
+
 import Darwin
 import OSLog
 

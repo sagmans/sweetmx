@@ -1,3 +1,5 @@
+// One-time read-only migration of user data and allowlisted preferences from former app names.
+
 import Foundation
 
 /// Carries a user's data over from the app's former names, so a rename does not look like data loss.
@@ -123,6 +125,7 @@ nonisolated struct LegacyDataMigration {
 
     // MARK: - Folder
 
+    /// Mirrors `AppDataLocation.directoryURL` through the injected `FileSystemProtocol` seam for tests.
     private var appSupportURL: URL {
         fileSystem.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? fileSystem.homeDirectoryForCurrentUser

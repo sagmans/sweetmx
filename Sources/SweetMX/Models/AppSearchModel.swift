@@ -1,3 +1,5 @@
+// Application search results, cached empty-query recents ordering, and app launching model.
+
 import AppKit
 import Observation
 import OSLog
@@ -125,6 +127,7 @@ final class AppSearchModel {
     @ObservationIgnored private let fileSystem: FileSystemProtocol
     @ObservationIgnored private let recents: RecentApplicationsStore
     @ObservationIgnored private var sequence = 0
+    /// Token matching the active launch so a cancelled or timed-out attempt cannot clear or dismiss a newer one.
     @ObservationIgnored private var pendingLaunch: UUID?
     @ObservationIgnored private var workspaceObservers: [NSObjectProtocol] = []
     @ObservationIgnored private let logger = Logger(
@@ -298,6 +301,7 @@ final class AppSearchModel {
             let config = NSWorkspace.OpenConfiguration()
             // A running copy at another path must not replace the row the user chose.
             config.allowsRunningApplicationSubstitution = false
+            // Prevent macOS dialogs from opening over the non-activating launcher panel.
             config.promptsUserIfNeeded = false
             workspace.openApplication(at: URL(fileURLWithPath: bundlePath), configuration: config) { [weak self] app, error in
                 let failure = error as NSError?
@@ -340,6 +344,7 @@ final class AppSearchModel {
     /// Keeps launch recency current for apps started outside SweetMX too, so the empty-query order
     /// reflects what the user actually used.
     private func observeWorkspaceActivity() {
+        // Tests inject fake workspaces and must not bind to the developer's live NSWorkspace activity.
         guard workspace is SystemWorkspace else { return }
 
         let center = NSWorkspace.shared.notificationCenter

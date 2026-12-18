@@ -1,7 +1,7 @@
 // Menu bar status item, attention badge, Global Shortcuts submenu, and status-menu delegate.
 //
-// Extracted from `AppDelegate` and merged with `StatusBadgeView` so all AppKit menu-bar chrome,
-// submenu construction, and shortcut conflict alerts live in one cohesive controller.
+// Keeps AppKit menu-bar chrome, submenu construction, badge rendering, and shortcut conflict alerts
+// isolated from `AppDelegate` so startup orchestration and exit flushing stay minimal.
 
 import AppKit
 import OSLog
@@ -31,6 +31,7 @@ final class AppStatusMenuController: NSObject, NSMenuDelegate {
         static let fallbackSymbol = "square.grid.2x2"
     }
 
+    /// Shared menu titles reused for submenu lookup (`refreshShortcutMenu`), conflict alerts, and spoken help.
     private enum MenuTitle {
         static let app = "SweetMX"
         /// Spoken and shown on hover while the badge is up, since the dot alone carries no words.
@@ -47,6 +48,7 @@ final class AppStatusMenuController: NSObject, NSMenuDelegate {
         static let searchHelp = "Type to search applications or clipboard history."
     }
 
+    /// Carries mode and preset on `NSMenuItem.representedObject` so one action handles every submenu item.
     private struct ShortcutChoice {
         let mode: HotkeyMode
         let preset: HotkeyPreset
@@ -135,6 +137,7 @@ final class AppStatusMenuController: NSObject, NSMenuDelegate {
         updateStatusButton()
     }
 
+    /// Refreshes permission, update, and gesture state lazily on menu open instead of polling continuously.
     func menuNeedsUpdate(_: NSMenu) {
         pasteRelaunch.refresh()
         updateMenu.refreshOnMenuOpen()
@@ -238,6 +241,8 @@ final class AppStatusMenuController: NSObject, NSMenuDelegate {
         refreshShortcutMenu()
     }
 
+    /// Builds the preset list for one mode, surfacing disabled status lines whenever the saved preference
+    /// could not be registered or no shortcut is currently active.
     private func shortcutOptions(for mode: HotkeyMode, title: String) -> NSMenu {
         let menu = NSMenu(title: title)
         let preferred = hotkeyManager.preferredPreset(for: mode)
@@ -258,6 +263,8 @@ final class AppStatusMenuController: NSObject, NSMenuDelegate {
         return menu
     }
 
+    /// Applies a chosen preset and always rebuilds the menu so checkmarks reflect whichever working
+    /// shortcut remained active after a conflict or registration failure.
     @objc private func chooseShortcutFromMenu(_ item: NSMenuItem) {
         guard let choice = item.representedObject as? ShortcutChoice else { return }
         let outcome = hotkeyManager.choose(choice.preset, for: choice.mode)

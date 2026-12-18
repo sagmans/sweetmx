@@ -1,3 +1,5 @@
+// Non-activating floating launcher panel, reserved key vocabulary, and manual editing chord table.
+
 import AppKit
 
 /// The launcher keys the shell reserves. A closed set lets the controller map each one to a model
@@ -7,7 +9,9 @@ enum LauncherKey: Equatable {
     case down
     case activate
     case copy
+    /// Carries `isRepeat` so held Command-D is swallowed instead of typing into search without re-opening prompts.
     case deleteClip(isRepeat: Bool)
+    /// Carries `isRepeat` for the same reason as `deleteClip` while held Command-U repeats.
     case uninstall(isRepeat: Bool)
     case escape
 }
@@ -19,6 +23,7 @@ enum LauncherKeyCode {
     static let upArrow: UInt16 = 126
     static let downArrow: UInt16 = 125
     static let returnKey: UInt16 = 36
+    /// Shared hardware code for sheets and Scratchpad; `launcherKey(for:)` matches `returnKey` only.
     static let keypadEnter: UInt16 = 76
 }
 
@@ -28,6 +33,7 @@ enum LauncherKeyCode {
 enum CopyClipShortcut {
     static let key = "\r"
     static let modifiers: NSEvent.ModifierFlags = .option
+    /// Masks out non-chord flags (Caps Lock, Fn, numeric pad) so stray hardware bits cannot break matching.
     static let relevantModifiers: NSEvent.ModifierFlags = [.command, .control, .option, .shift]
 }
 
