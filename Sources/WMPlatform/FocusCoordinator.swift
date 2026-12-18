@@ -19,14 +19,21 @@ struct FocusCoordinator {
 
     /// Result of probing an unexpired pending explicit activation.
     enum PendingActivationOutcome {
+        /// No unexpired pending activation matched the process, so callers fall back to reconcile.
         case idle
+        /// Inventory reconciliation or focus probing ran for the pending activation.
         case probed
+        /// Lock screen engaged mid-pass; caller must pause into `.sleeping`.
         case screenLocked
     }
 
+    /// Result of reconciling window inventory during an explicit activation before focus probing.
     private enum ActivationInventoryOutcome {
+        /// No visible window departed; proceed to focus probing.
         case needsProbe
+        /// Departure recovery or follow-up focus evaluation already handled the activation.
         case handled
+        /// Lock screen engaged mid-pass; caller must pause into `.sleeping`.
         case screenLocked
     }
 
@@ -49,6 +56,8 @@ struct FocusCoordinator {
         activation.clear()
     }
 
+    /// Consumes the coalesced post-grace check only if `target` is still the latest deadline,
+    /// letting superseded timers expire cleanly without retaining timer handles.
     mutating func consumePostGraceCheck(at target: DispatchTime) -> Bool {
         guard postGraceFocusDeadline == target else { return false }
         postGraceFocusDeadline = nil
@@ -108,6 +117,7 @@ struct FocusCoordinator {
     mutating func reconcile(_ targetProcesses: [pid_t], trigger: FocusTracker.Trigger = .passive, in world: inout TilingWorld) -> PassOutcome {
         guard !world.configuration.isScreenLocked() else { return .screenLocked }
         let departed = WindowReconciler.reconcileWindows(targetProcesses, in: &world) { focusTracker.forget($0) }
+        // Re-check lock state after AX reconciliation so focus follow/recovery never runs mid-lock.
         guard !world.configuration.isScreenLocked() else { return .screenLocked }
         if handleVisibleDepartures(departed, in: &world) {
             return world.configuration.isScreenLocked() ? .screenLocked : .completed
@@ -328,6 +338,8 @@ struct FocusCoordinator {
         return true
     }
 
+    /// Falls back to WindowServer z-order only while `processID` sits in stall backoff so stalled
+    /// apps never pay extra AX IPC before commands while responsive apps stay strictly AX-accurate.
     private func resolveCommandFocusedWindow(for processID: pid_t, application: AccessibleApplication, processes: ProcessWatcher) -> WindowID? {
         if let answered = processes.attempt(processID, { () throws(AccessibilityFailure) -> WindowID? in try application.focusedWindow() }) {
             return answered
@@ -347,6 +359,8 @@ struct FocusCoordinator {
         return nil
     }
 
+    /// Prefers the workspace's previously focused window before scanning `visibleWindows` so
+    /// close-recovery restores focus where the user was last working.
     private func visibleReplacement(in workspace: Workspace, world: TilingWorld) -> WindowID? {
         if let focused = workspace.focusedWindow, isEligibleReplacement(focused, world: world) {
             return focused

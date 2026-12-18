@@ -1,9 +1,9 @@
-import ApplicationServices
-import WMCore
-
 // How the engine learns that windows changed, and the three questions it asks outside the
 // Accessibility API: does the window server still hold a window, is the user dragging, and is the
 // screen locked.
+
+import ApplicationServices
+import WMCore
 
 /// What an app reported, reduced to what the engine does about it.
 enum WindowChange: Equatable, Sendable {
@@ -19,6 +19,7 @@ enum WindowChange: Equatable, Sendable {
 /// on the main run loop, and the handler does nothing there but pass the news to the engine's
 /// queue: the main actor never waits for a window.
 final class ApplicationObserver {
+    /// Invoked on the main run loop; callers must only forward the event off-main without blocking.
     typealias Handler = @Sendable (pid_t, WindowChange) -> Void
 
     /// Reported for every window of the app when they are asked of the app element.
@@ -32,9 +33,11 @@ final class ApplicationObserver {
         kAXApplicationHiddenNotification, kAXApplicationShownNotification,
         kAXWindowMovedNotification, kAXWindowResizedNotification,
     ]
+    /// Notification subset requiring immediate focus tracking, kept as a `Set` for O(1) callback lookup.
     private static let focusNotifications: Set = [
         kAXApplicationActivatedNotification, kAXFocusedWindowChangedNotification, kAXMainWindowChangedNotification,
     ]
+    /// Notification subset signaling user or app geometry changes, kept as a `Set` for O(1) callback lookup.
     private static let geometryNotifications: Set = [kAXWindowMovedNotification, kAXWindowResizedNotification]
     /// A closed window reports only to a listener on the window itself.
     private static let windowNotifications = [kAXUIElementDestroyedNotification]
@@ -59,6 +62,8 @@ final class ApplicationObserver {
         var created: AXObserver?
         let error = AXObserverCreate(application.processID, { _, _, notification, context in
             guard let context else { return }
+            // Unretained access stays valid because `invalidate()` removes the source before
+            // releasing `context` asynchronously on the main queue.
             let target = Unmanaged<Context>.fromOpaque(context).takeUnretainedValue()
             let name = notification as String
             let change: WindowChange = if ApplicationObserver.geometryNotifications.contains(name) {
@@ -95,6 +100,7 @@ final class ApplicationObserver {
         watched[window.id] = window
     }
 
+    /// Drops cached destroy-notification tracking so a reused or reopened window ID re-registers.
     func forget(_ window: WindowID) {
         watched.removeValue(forKey: window)
     }
@@ -154,6 +160,7 @@ enum WindowServer {
     /// launch crash rescue.
     static func ownerPID(of window: WindowID) -> pid_t? {
         guard window.rawValue != 0 else { return nil }
+        // Pass nil callbacks so CoreFoundation treats the pointer-sized `CGWindowID` directly as an element.
         var rawID = UnsafeRawPointer(bitPattern: UInt(window.rawValue))
         guard let ids = CFArrayCreate(kCFAllocatorDefault, &rawID, 1, nil),
               let list = CGWindowListCreateDescriptionFromArray(ids) as? [[String: Any]],
@@ -179,6 +186,7 @@ enum WindowServer {
                   pid_t(owner.int32Value) == processID,
                   let layer = entry[kCGWindowLayer as String] as? Int,
                   frontmostWindowLayers.contains(layer),
+                  // Ignore fully transparent sentinel/backing windows alongside sub-threshold helpers.
                   let alpha = entry[kCGWindowAlpha as String] as? Double,
                   alpha > 0,
                   let boundsDict = entry[kCGWindowBounds as String] as? NSDictionary,

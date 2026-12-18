@@ -13,11 +13,15 @@ import WMCore
 
 /// Stateless atomic reader/writer for `wm-session.json`.
 public enum SessionStore {
+    /// Storage bounds and staging filename prefix for `wm-session.json`.
     public enum Limit {
+        /// Shared with `WMSessionSnapshot.Limit.maxBytes` so encoding and reading agree on the cap.
         public static let maxBytes = WMSessionSnapshot.Limit.maxBytes
+        /// Hidden prefix keeps interrupted temp files distinct from the live snapshot filename.
         public static let tempPrefix = ".wm-session-"
     }
 
+    /// Reuses `PrivateFileStore.DecodedOutcome` so missing, corrupt, and unsafe states match other stores.
     public typealias LoadOutcome = PrivateFileStore.DecodedOutcome<WMSessionSnapshot>
 
     /// Loads and strictly validates a persisted session snapshot without following symlinks.
@@ -55,12 +59,16 @@ final class SessionWriter: @unchecked Sendable {
     }
 
     private struct State {
+        /// Permanent fail-closed latch preventing further writes after an unsafe-path detection.
         var refusedUnsafe = false
+        /// Most recent snapshot confirmed on disk, used to skip redundant writes.
         var lastWritten: WMSessionSnapshot?
         /// Snapshot currently being serialized/written on `ioQueue` so concurrent schedules cannot
         /// deduplicate against stale `lastWritten` and drop a revert while a write is in flight.
         var inFlightSnapshot: WMSessionSnapshot?
+        /// Latest edit waiting for the active coalescing timer to drain.
         var pendingSnapshot: WMSessionSnapshot?
+        /// Single scheduled coalescing task so bursts cancel and reuse one deferred write.
         var pendingWork: DispatchWorkItem?
     }
 
@@ -69,6 +77,7 @@ final class SessionWriter: @unchecked Sendable {
     private let ioQueue = DispatchQueue(label: "com.sagmans.sweetmx.wm-session-io", qos: .utility)
     private let state: Mutex<State>
 
+    /// Seeds the `.refusedUnsafe` latch from startup load so an unsafe path is never retried.
     init(fileURL: URL, initiallyUnsafe: Bool, logger: Logger) {
         self.fileURL = fileURL
         self.logger = logger
@@ -132,6 +141,7 @@ final class SessionWriter: @unchecked Sendable {
 
     private func drainPending() {
         let snapshot: WMSessionSnapshot? = state.withLock { current in
+            // Clear before disk I/O so edits arriving mid-write schedule a fresh coalesced pass.
             current.pendingWork = nil
             guard !current.refusedUnsafe, let pending = current.pendingSnapshot else {
                 current.pendingSnapshot = nil
@@ -164,6 +174,7 @@ final class SessionWriter: @unchecked Sendable {
             }
             logger.error("Refused unsafe window session snapshot path: operation=session-save")
         case .failed:
+            // Leave `refusedUnsafe` clear so transient write or encoding failures can recover later.
             state.withLock { $0.inFlightSnapshot = nil }
             logger.error("Failed to save window session snapshot: operation=session-save")
         }

@@ -10,11 +10,24 @@ import Foundation
 import WMCore
 
 /// Reads `window-manager.toml` safely from disk, returning `nil` only when no file or link exists.
+///
+/// Deliberately omits `O_NOFOLLOW` so dotfiles managers can symlink the config file; if the target
+/// is missing, `lstat` still distinguishes a broken symlink from an unconfigured user.
 public enum ConfigFile {
+    /// Reads UTF-8 configuration text from `path` after verifying the opened descriptor.
+    ///
+    /// - Parameter path: Filesystem path to the user's configuration file.
+    /// - Parameter maxBytes: Upper bound strictly below `Int.max` so the overflow read check fits.
+    /// - Returns: File contents as UTF-8, or `nil` when neither a file nor symlink exists at `path`.
+    /// - Throws: `ConfigError` when the path is a broken symlink, non-regular file, foreign-owned,
+    ///   world-writable, oversized, unreadable, or invalid UTF-8.
     public static func read(atPath path: String, maxBytes: Int = WMConfig.Limit.fileBytes) throws(ConfigError) -> String? {
+        // Reserve room for `maxBytes + 1` below to detect growth past the cap after `fstat`.
         guard (0 ..< Int.max).contains(maxBytes) else {
             throw ConfigError(message: "invalid config size limit")
         }
+        // `O_NONBLOCK` prevents blocking if a FIFO replaces the config; `O_CLOEXEC` avoids leaking
+        // the descriptor across child process spawns.
         let descriptor = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC)
         if descriptor < 0 {
             if errno == ENOENT {
@@ -26,6 +39,7 @@ public enum ConfigFile {
             }
             throw ConfigError(message: "cannot read config file")
         }
+        // Inspect the opened descriptor rather than `path` so checks cannot race a path swap.
         let handle = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
         var info = stat()
         guard fstat(descriptor, &info) == 0 else {

@@ -18,7 +18,9 @@ import WMCore
 public final class KeyRegistry {
     /// Failure returned when Carbon refuses to install the handler or register a bound shortcut.
     public enum RegistrationFailure: Error, Equatable, Sendable {
+        /// Carbon refused the app-level hotkey handler, leaving no shortcuts registered.
         case handlerInstallFailed(OSStatus)
+        /// Carbon rejected one chord (typically already claimed); previously active bindings stay intact.
         case hotkeyUnavailable(chord: KeyChord, status: OSStatus)
 
         public var description: String {
@@ -39,6 +41,7 @@ public final class KeyRegistry {
         let reference: EventHotKeyRef
     }
 
+    /// Tags structured unregister failure logs so stop, rollback, and reload removals stay distinct.
     private enum UnregisterOperation: String {
         case stop
         case rollback
@@ -66,6 +69,7 @@ public final class KeyRegistry {
         logger = Logger(subsystem: logSubsystem, category: Self.logCategory)
     }
 
+    /// `isolated deinit` unregisters Carbon handles safely on the main actor if released before `stop()`.
     isolated deinit {
         stop()
     }
@@ -77,6 +81,7 @@ public final class KeyRegistry {
     /// table stays registered unchanged.
     public func apply(_ table: BindingTable) throws(RegistrationFailure) {
         if table.keyEntries.isEmpty {
+            // Unregister the Carbon event handler too rather than leaving an idle listener installed.
             stop()
             return
         }
@@ -114,6 +119,7 @@ public final class KeyRegistry {
             var reference: EventHotKeyRef?
             let hotKeyID = EventHotKeyID(signature: Self.signature, id: id)
             // `KeyModifiers.rawValue` matches Carbon modifier masks from `HIToolbox/Events.h`.
+            // `kEventHotKeyExclusive` keeps bound chords from double-firing in other handlers.
             let status = RegisterEventHotKey(
                 binding.chord.key.carbonKeyCode,
                 binding.chord.modifiers.rawValue,
@@ -126,6 +132,7 @@ public final class KeyRegistry {
                 for (addedChord, registration) in added {
                     unregister(registration.reference, chord: addedChord, operation: .rollback)
                 }
+                // Tear down the handler only when no prior table remains active.
                 if registrations.isEmpty {
                     removeHandlerIfInstalled()
                 }
@@ -212,6 +219,7 @@ public final class KeyRegistry {
               let chord = chordByID[hotKeyID.id],
               let action = activeTable.action(for: chord)
         else {
+            // Return unhandled so `HotkeyManager` or other Carbon listeners still receive the event.
             return OSStatus(eventNotHandledErr)
         }
         onAction?(chord, action)

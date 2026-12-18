@@ -59,18 +59,22 @@ struct WindowPlacementStore {
         tracked.isEmpty
     }
 
+    /// Managed window IDs in deterministic ascending order for auditing and stop/restore passes.
     var managedWindowIDs: [WindowID] {
         tracked.filter(\.value.placement.isManagedInTree).keys.sorted()
     }
 
+    /// Corner-hidden window IDs in deterministic ascending order for corner-change re-hiding.
     var hiddenWindowIDs: [WindowID] {
         tracked.filter { $0.value.placement == .hidden }.keys.sorted()
     }
 
+    /// Windows currently in native full-screen Spaces, retained across stop so their original frames survive.
     var fullScreenWindowIDs: Set<WindowID> {
         Set(tracked.filter { $0.value.placement == .fullScreen }.keys)
     }
 
+    /// All tracked windows owned by `processID` in deterministic ascending order.
     func windows(of processID: pid_t) -> [WindowID] {
         tracked.filter { $0.value.processID == processID }.keys.sorted()
     }
@@ -91,6 +95,7 @@ struct WindowPlacementStore {
         tracked[id]?.placement == .hidden
     }
 
+    /// Returns a focus-tracking reference only for tracked windows so untracked IDs stay ignored.
     func windowRef(for id: WindowID?) -> FocusTracker.WindowRef? {
         guard let id, let processID = tracked[id]?.processID else { return nil }
         return FocusTracker.WindowRef(window: id, processID: processID)
@@ -118,6 +123,7 @@ struct WindowPlacementStore {
     }
 
     /// Builds restore entries for every non-full-screen tracked window when tiling stops.
+    /// Native full-screen windows live in separate macOS Spaces and stay untouched on stop.
     func restoreEntriesForStop() -> [StrandedWindows.Entry] {
         tracked.sorted { $0.key < $1.key }.compactMap { _, known -> StrandedWindows.Entry? in
             guard known.placement != .fullScreen else { return nil }
@@ -131,6 +137,9 @@ struct WindowPlacementStore {
     }
 
     /// Captures a validated `WMSessionSnapshot` combining `state` with tracked pre-tiling frames.
+    ///
+    /// Pass `retainedOriginalIDs` during stop so only stranded or native-full-screen windows keep
+    /// saved pre-tiling frames on disk; restored windows drop stale originals until the next run.
     func makeSessionSnapshot(state: WMState, processes: ProcessWatcher, retainedOriginalIDs: Set<WindowID>? = nil) -> WMSessionSnapshot {
         let metadata: [SessionWindowMetadata] = state.orderedWindows.compactMap { id in
             guard let known = tracked[id] else { return nil }
@@ -173,6 +182,8 @@ struct WindowPlacementStore {
         tracked[id]?.knownSize = size
     }
 
+    /// Clears cached size and restores `.tiled` placement before an unfloated or exited-full-screen
+    /// window re-enters the layout tree, ensuring its first placement issues a full resize.
     mutating func prepareForRetile(_ id: WindowID) {
         tracked[id]?.knownSize = nil
         tracked[id]?.placement = .tiled(settled: nil)
@@ -202,6 +213,7 @@ struct WindowPlacementStore {
     mutating func place(_ id: WindowID, at frame: Rect, state: WMState, processes: ProcessWatcher) -> (limit: Size?, needsRetry: Bool) {
         let knownSize = tracked[id]?.knownSize
         guard let actual = attempt(on: id, via: processes, { window throws(AccessibilityFailure) in try window.setFrame(frame, knownSize: knownSize) }) else {
+            // Drop cached size after failure so the next attempt cannot skip resize via a stale value.
             tracked[id]?.knownSize = nil
             return (nil, false)
         }
@@ -241,6 +253,8 @@ struct WindowPlacementStore {
         let wasHidden = tracked[id]?.placement == .hidden
         tracked[id]?.placement = .hidden
         tracked[id]?.retriedOrigin = false
+        // Preserve `rehideAttempts` across repeated hides of an already-hidden window so an app
+        // that keeps snapping back onto screen still hits its cap instead of spinning forever.
         if !wasHidden {
             tracked[id]?.rehideAttempts = 0
         }
@@ -248,6 +262,8 @@ struct WindowPlacementStore {
     }
 
     /// Raises `id` via Accessibility and activates its owning application.
+    /// Tries cooperative AppKit activation first to avoid extra Accessibility IPC, falling back to
+    /// `kAXFrontmostAttribute` when macOS declines to switch from an accessory background app.
     func focus(_ id: WindowID, processes: ProcessWatcher) -> Bool {
         guard let processID = tracked[id]?.processID,
               attempt(on: id, via: processes, { window throws(AccessibilityFailure) in try window.raise() }) != nil
@@ -277,6 +293,7 @@ struct WindowPlacementStore {
         guard let known = tracked[id], known.placement != .floating else { return [] }
         if known.placement == .hidden {
             let safeOrigin = display.clampToVisible(known.original).origin
+            // Keep the window tracked as `.hidden` if reveal fails so stop/crash-rescue still returns it.
             guard attempt(on: id, via: processes, { window throws(AccessibilityFailure) in try window.move(to: safeOrigin) }) != nil else { return [] }
         }
         tracked[id]?.knownSize = nil
@@ -288,6 +305,7 @@ struct WindowPlacementStore {
     }
 
     /// Drops a closed window from `tracked`, returning a `.destroyed` model input when managed.
+    /// Floating windows already live outside `WMState`, so dropping them emits no model event.
     mutating func drop(_ id: WindowID, processes: ProcessWatcher, onUntrackFocus: (WindowID) -> Void) -> Input? {
         guard let known = tracked.removeValue(forKey: id) else { return nil }
         processes.forgetWindow(id, for: known.processID)
@@ -319,9 +337,12 @@ struct WindowPlacementStore {
         let taller = actual.height > frame.height + tolerance
         guard wider || taller else {
             tracked[id]?.refusedSize = false
+            // Lower a previously recorded minimum when the window now accepts a smaller frame.
             let proven = Size(width: min(known.width, frame.width), height: min(known.height, frame.height))
             return (proven == known ? nil : proven, false)
         }
+        // Require a second refusal after `settleDelay` so asynchronous resizes are not mistaken for
+        // permanent minimum-size constraints.
         guard tracked[id]?.refusedSize == true else {
             tracked[id]?.refusedSize = true
             return (nil, true)
@@ -332,7 +353,7 @@ struct WindowPlacementStore {
 }
 
 extension Presentation {
-    /// The frame of each window in view, by window.
+    /// Maps each visible window ID to its frame, keeping the first entry deterministically if duplicated.
     var frameByWindow: [WindowID: Rect] {
         Dictionary(frames.map { ($0.window, $0.frame) }) { first, _ in first }
     }

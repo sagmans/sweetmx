@@ -9,7 +9,9 @@ import WMCore
 enum WindowReconciler {
     /// Classification of one window discovered during initial startup scan.
     fileprivate enum DiscoveredKind {
+        /// Standard resizable window with a verified live frame.
         case tileable(Rect)
+        /// Native full-screen window; frame is optional because another Space may decline reads.
         case fullScreen(Rect?)
     }
 
@@ -39,6 +41,7 @@ enum WindowReconciler {
     struct ReplayPlan {
         let state: WMState
         let effects: [Effect]
+        /// True when a non-empty snapshot loaded before any managed window existed on screen.
         let preserveEmptySession: Bool
     }
 
@@ -55,6 +58,8 @@ enum WindowReconciler {
         init(of application: AccessibleApplication) throws(AccessibilityFailure) {
             let listed = try application.windows()
             guard try !application.isHidden() else {
+                // Keep `present` populated while clearing `tileable` so hidden-app windows float
+                // instead of being mistaken for closed windows.
                 var hiddenPresent: [WindowID: AccessibleWindow] = Dictionary(minimumCapacity: listed.count)
                 for window in listed where hiddenPresent[window.id] == nil {
                     hiddenPresent[window.id] = window
@@ -315,6 +320,8 @@ enum WindowReconciler {
     private static func reconcileTileableWindow(_ window: AccessibleWindow, processID: pid_t, in world: inout TilingWorld, onUntrackFocus: (WindowID) -> Void, into batch: inout ReconcileBatch) {
         if let known = world.placements.entry(for: window.id) {
             if !known.window.hasSameElement(as: window), known.placement.isManagedInTree || known.processID != processID {
+                // A fresh `AXUIElement` under a tracked ID means either PID reuse or a reopened
+                // retained window; drop the stale record before re-discovering its current frame.
                 if let input = world.placements.drop(window.id, processes: world.processes, onUntrackFocus: onUntrackFocus) {
                     batch.inputs.append(input)
                 }
@@ -355,8 +362,9 @@ enum WindowReconciler {
         return .event(.created(id, workspace: targetWorkspace, display: display))
     }
 
-    /// Resolves the pre-tiling frame to restore at stop, adopting stranded or crash-rescue records
-    /// first and keeping any window parked at a hiding corner off the screen-origin assumption.
+    /// Resolves the pre-tiling frame to restore at stop, preferring stranded/deferred rescue records
+    /// over saved session frames, then live visible frames, and falling back to the primary tiling
+    /// area origin when discovered already parked at a hiding corner with no saved original.
     private static func firstFrame(of id: WindowID, now frame: Rect, savedOriginal: Rect? = nil, display: Display) -> InitialFrame {
         if let recorded = StrandedWindows.adopt(id, clampTo: display) {
             return InitialFrame(original: recorded.original, isInPlace: !recorded.needsReveal, display: visibleDisplay(for: recorded.original, on: display))

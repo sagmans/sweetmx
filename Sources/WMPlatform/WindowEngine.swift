@@ -1,3 +1,6 @@
+// Serial-queue engine bridging pure `WMCore` state transitions to live macOS Accessibility windows,
+// isolating all cross-process IPC off the main actor so a hung app cannot freeze the launcher.
+
 import AppKit
 import OSLog
 import WMCore
@@ -16,9 +19,11 @@ public final class WindowEngine: @unchecked Sendable {
     public typealias ManagedWindow = WindowEngineManagedWindow
 
     private enum Timing {
+        /// Poll interval for catching revoked Accessibility trust even while no AX call fails.
         static let trustCheck: DispatchTimeInterval = .seconds(2)
     }
 
+    /// `OSLog` category grouping engine, launch-rescue, and lifecycle diagnostics.
     private static let logCategory = "window-manager"
     /// One queue for every engine of the process. Tiling that is switched off and on again
     /// makes a new engine, and the new one must not look at the windows before the old one has
@@ -123,10 +128,12 @@ public final class WindowEngine: @unchecked Sendable {
         }
     }
 
+    /// Detaches an exited app off the caller's thread so its windows leave the tiling tree immediately.
     public func applicationTerminated(_ processID: pid_t) {
         queue.async { self.run?.detach(processID) }
     }
 
+    /// Applies (or defers while sleeping/waking) an updated connected display layout.
     public func displayChanged(_ display: Display) {
         queue.async { self.run?.moveTo(display) }
     }
@@ -166,6 +173,8 @@ public final class WindowEngine: @unchecked Sendable {
         queue.async { self.run?.perform(command) }
     }
 
+    /// Runs `command` asynchronously and reads back every managed window's live frame.
+    /// `completion` runs on the engine's queue; hot-path key dispatch uses `perform(_:)` instead.
     public func perform(_ command: Command, completion: @escaping @Sendable (Snapshot) -> Void) {
         queue.async { completion(self.answer(to: command)) }
     }
@@ -175,6 +184,8 @@ public final class WindowEngine: @unchecked Sendable {
         queue.sync { answer(to: command) }
     }
 
+    /// Reads the current model state and live Accessibility window frames asynchronously.
+    /// `completion` runs on the engine's queue.
     public func snapshot(completion: @escaping @Sendable (Snapshot) -> Void) {
         queue.async { completion(self.answer(to: nil)) }
     }
@@ -234,6 +245,7 @@ public final class WindowEngine: @unchecked Sendable {
             initialSession = nil
             initiallyUnsafe = false
         case .unsafe:
+            // Latch the writer refused so later saves never overwrite or unlink an untrusted path.
             logger.error("Refused unsafe window session snapshot: operation=session-load")
             initialSession = nil
             initiallyUnsafe = true
@@ -245,6 +257,7 @@ public final class WindowEngine: @unchecked Sendable {
     private func end() {
         guard let run else { return }
         self.run = nil
+        // Cancel before restoring windows so trust polling cannot re-enter teardown mid-stop.
         trustTimer?.cancel()
         trustTimer = nil
         let stranded = run.end()

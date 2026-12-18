@@ -1,9 +1,9 @@
-import ApplicationServices
-import WMCore
-
 // The only file that speaks to the Accessibility API. Every call here is a message to another
 // process, which can be slow, hung or gone, so each one returns a typed failure and none of them
 // may run on the main actor. The engine in WindowEngine.swift decides what a failure means.
+
+import ApplicationServices
+import WMCore
 
 /// The window server's number for the window behind an Accessibility element.
 ///
@@ -70,7 +70,7 @@ struct AccessibleApplication {
         AXUIElementSetMessagingTimeout(element, Self.messageTimeout)
     }
 
-    /// False while the user has hidden the app; its windows are then not on the screen.
+    /// True while the user has hidden the app; its windows are then not on the screen.
     func isHidden() throws(AccessibilityFailure) -> Bool {
         try Accessibility.value(element, kAXHiddenAttribute) ?? false
     }
@@ -179,6 +179,7 @@ struct AccessibleWindow {
 
     init?(element: AXUIElement) {
         var number: CGWindowID = 0
+        // Reject `kCGNullWindowID` (0): without a real WindowServer number nothing can track the window.
         guard copyWindowNumber(element, &number) == .success, number != 0 else { return nil }
         id = WindowID(number)
         self.element = element
@@ -236,6 +237,7 @@ struct AccessibleWindow {
         return resizable.boolValue ? .tileable : .floating
     }
 
+    /// Reads the window's current size, throwing `.unsupported` if `kAXSizeAttribute` is absent.
     func size() throws(AccessibilityFailure) -> Size {
         guard let size: CGSize = try Accessibility.structure(element, kAXSizeAttribute, .cgSize) else {
             throw .unsupported(AXError.attributeUnsupported.rawValue)
@@ -243,6 +245,8 @@ struct AccessibleWindow {
         return Size(width: size.width, height: size.height)
     }
 
+    /// Reads the window's position and size in Accessibility coordinates, throwing `.unsupported`
+    /// if either attribute is absent.
     func frame() throws(AccessibilityFailure) -> Rect {
         guard let origin: CGPoint = try Accessibility.structure(element, kAXPositionAttribute, .cgPoint) else {
             throw .unsupported(AXError.attributeUnsupported.rawValue)
@@ -293,6 +297,7 @@ struct AccessibleWindow {
         return actual
     }
 
+    /// True when `actual`'s origin lands within `frameTolerance` points of `target`, absorbing whole-point rounding.
     static func matchesOrigin(_ actual: Rect, _ target: Point) -> Bool {
         abs(actual.x - target.x) <= frameTolerance && abs(actual.y - target.y) <= frameTolerance
     }
@@ -301,6 +306,7 @@ struct AccessibleWindow {
         abs(actual.width - target.width) <= frameTolerance && abs(actual.height - target.height) <= frameTolerance
     }
 
+    /// Moves the window without resizing so corner-hiding and reveal passes preserve its preferred size.
     func move(to point: Point) throws(AccessibilityFailure) {
         try Accessibility.set(element, kAXPositionAttribute, CGPoint(x: point.x, y: point.y), .cgPoint)
     }
@@ -334,10 +340,12 @@ struct Point: Equatable, Sendable {
 }
 
 extension Rect {
+    /// Top-left corner formatted as an Accessibility `Point`.
     var origin: Point {
         Point(x: x, y: y)
     }
 
+    /// Width and height formatted as a `WMCore.Size` for Accessibility resizing.
     var size: Size {
         Size(width: width, height: height)
     }
@@ -388,6 +396,7 @@ enum Accessibility {
         }
     }
 
+    /// Boxes a `CGPoint`/`CGSize` into an `AXValue` and writes it to `attribute`, throwing a typed failure.
     static func set(_ element: AXUIElement, _ attribute: String, _ value: some Any, _ type: AXValueType) throws(AccessibilityFailure) {
         guard let boxed = withUnsafePointer(to: value, { AXValueCreate(type, $0) }) else { throw .unsupported(AXError.illegalArgument.rawValue) }
         let error = AXUIElementSetAttributeValue(element, attribute as CFString, boxed)

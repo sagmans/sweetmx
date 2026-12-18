@@ -20,11 +20,16 @@ import WMCore
 public final class TouchMonitor: Sendable {
     /// Current runtime state of trackpad gesture monitoring.
     public enum Status: Equatable, Sendable {
+        /// Monitoring is inactive after explicit stop, sleep teardown, or before initial start.
         case stopped
+        /// Streaming contact frames from `deviceCount` started multitouch surfaces.
         case active(deviceCount: Int)
+        /// Framework loaded cleanly, but no multitouch hardware was attached or started.
         case noDevices
+        /// Private framework or a required symbol failed to load; gestures remain disabled.
         case unavailable(String)
 
+        /// True only when at least one multitouch surface is actively streaming.
         public var isActive: Bool {
             if case .active = self {
                 return true
@@ -32,6 +37,7 @@ public final class TouchMonitor: Sendable {
             return false
         }
 
+        /// Load-failure explanation when `status` is `.unavailable`, or `nil` otherwise.
         public var unavailableReason: String? {
             if case let .unavailable(reason) = self {
                 return reason
@@ -39,6 +45,7 @@ public final class TouchMonitor: Sendable {
             return nil
         }
 
+        /// Concise status text for diagnostics and UI display.
         public var summaryText: String {
             switch self {
             case .stopped: "stopped"
@@ -54,18 +61,21 @@ public final class TouchMonitor: Sendable {
         static let wakeRestartDelay: DispatchTimeInterval = .milliseconds(750)
     }
 
+    /// Distinguishes sleep pause from explicit stop so wake never restarts a stopped monitor.
     private enum RunState: Sendable {
         case stopped
         case running
         case pausedForSleep
     }
 
+    /// Encodes lifecycle teardown differences across stop, process exit, sleep, and `deinit`.
     private enum DetachMode {
         case stop
         case exit
         case sleep
         case deinitCleanup
 
+        /// Only pause active monitoring for sleep; leave an already-stopped monitor stopped.
         var requiresRunningState: Bool {
             self == .sleep
         }
@@ -74,14 +84,17 @@ public final class TouchMonitor: Sendable {
             self == .sleep ? .pausedForSleep : .stopped
         }
 
+        /// Keeps `.sleep` and `deinit` from overwriting status mid-suspend or during teardown.
         var resetsStatusToStopped: Bool {
             self == .stop || self == .exit
         }
 
+        /// Suppresses status callbacks on exit so shutdown observers do not trigger UI updates.
         var notifiesStatusChange: Bool {
             self == .stop
         }
 
+        /// Exit and sleep must finish draining callbacks before returning; normal stop stays non-blocking.
         var isSynchronous: Bool {
             self == .exit || self == .sleep
         }
@@ -91,7 +104,9 @@ public final class TouchMonitor: Sendable {
         var recognizers: [UInt: GestureRecognizer] = [:]
         var runState: RunState = .stopped
         var status: Status = .stopped
+        /// Fences stale async attach and status updates across rapid start/stop/sleep cycles.
         var generation: UInt64 = 0
+        /// Limits unavailable-framework warnings to once per monitor lifetime.
         var hasLoggedWarning = false
         var loadResult: MultitouchBridge.LoadResult?
         var onGesture: (@Sendable (TrackpadGesture, UInt64) -> Void)?
@@ -100,6 +115,7 @@ public final class TouchMonitor: Sendable {
     }
 
     private static let logCategory = "wm-touch"
+    /// Process-wide serial queue because `MultitouchSupport` hardware lifecycle is global state.
     private static let lifecycleQueue = DispatchQueue(label: "com.sagmans.sweetmx.touch-lifecycle", qos: .userInteractive)
 
     private let spec: TouchFrameworkSpec
@@ -147,6 +163,8 @@ public final class TouchMonitor: Sendable {
     ///
     /// Fails closed when the framework or any required symbol is missing: logs one warning, sets
     /// `status` to `.unavailable`, and returns `.unavailable` synchronously without crashing.
+    /// When loaded, hardware attachment runs asynchronously and this returns the prior `status`
+    /// until `onStatusChange` publishes the new state.
     @discardableResult
     public func start() -> Status {
         let loaded: MultitouchBridge.LoadedFunctions
@@ -211,6 +229,7 @@ public final class TouchMonitor: Sendable {
             guard current.runState == .running else { return nil }
             var recognizer = current.recognizers[deviceKey] ?? GestureRecognizer()
             let gesture = recognizer.feed(frame)
+            // Drop idle recognizers so disconnected or transient device keys do not accumulate.
             current.recognizers[deviceKey] = recognizer.isIdle ? nil : recognizer
             guard let gesture, let handler = current.onGesture else { return nil }
             return (gesture, handler)
@@ -287,6 +306,7 @@ public final class TouchMonitor: Sendable {
         }
         guard outcome.proceed else { return }
         let monitorID = ObjectIdentifier(self)
+        // Stop frame delivery synchronously before hardware teardown drains on `lifecycleQueue`.
         MultitouchBridge.deactivateHub(id: monitorID)
         outcome.observer?(.stopped)
         guard let functions = outcome.functions else { return }

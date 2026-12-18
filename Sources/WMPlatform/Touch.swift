@@ -55,6 +55,7 @@ private enum ActiveTouchHub {
     }
 
     static func deactivate(id: ObjectIdentifier) {
+        // Match identity so an older monitor's delayed teardown never clears a newer active slot.
         current.withLock { slot in
             if slot?.id == id {
                 slot = nil
@@ -76,6 +77,7 @@ enum MultitouchBridge {
         case loaded(LoadedFunctions)
         case failed(String)
 
+        /// Resolved function table when loading succeeded, or `nil` when gestures failed closed.
         var functions: LoadedFunctions? {
             if case let .loaded(fns) = self {
                 return fns
@@ -105,8 +107,11 @@ enum MultitouchBridge {
 
     /// Result of enumerating and starting live multitouch hardware devices.
     enum AttachOutcome {
+        /// Session generation changed mid-enumeration, so no device was started.
         case superseded
+        /// No multitouch hardware was found or every device refused to start.
         case noDevices
+        /// Number of hardware devices actively streaming contact frames.
         case attached(deviceCount: Int)
     }
 
@@ -130,7 +135,7 @@ enum MultitouchBridge {
 
     /// Byte layout of one `MTTouch` record in `MultitouchSupport`'s contact callback buffer.
     ///
-    /// Verified on real MacBook hardware in the S1 spike (`spikes/wm-s1-asg-1494`).
+    /// Verified empirically on real MacBook hardware against the private framework's contact stream.
     private enum FingerLayout {
         static let stride = 96
         static let identifierOffset = 16
@@ -166,6 +171,7 @@ enum MultitouchBridge {
     private static let contactCallback: ContactCallbackFn = { device, buffer, count, timestamp, _ in
         let deviceKey = device.map { UInt(bitPattern: $0) } ?? 0
         if count == 0 {
+            // Deliver empty lift frames so recognizers reset baselines when the last finger leaves.
             ActiveTouchHub.deliver(TouchFrame(t: timestamp, fingers: []), deviceKey: deviceKey)
             return 0
         }
@@ -182,6 +188,7 @@ enum MultitouchBridge {
         fingers.reserveCapacity(contactCount)
         for slot in 0 ..< contactCount {
             let record = buffer + slot * FingerLayout.stride
+            // Use unaligned loads because the private C buffer does not guarantee Swift field alignment.
             fingers.append(TouchFinger(
                 id: record.loadUnaligned(fromByteOffset: FingerLayout.identifierOffset, as: Int32.self),
                 state: record.loadUnaligned(fromByteOffset: FingerLayout.stateOffset, as: Int32.self),
@@ -195,6 +202,7 @@ enum MultitouchBridge {
 
     /// Loads `spec.frameworkPath` via `dlopen` and resolves all five required C symbols.
     static func loadFramework(spec: TouchFrameworkSpec) -> LoadAttempt {
+        // `RTLD_NOW` catches missing dependencies eagerly; `RTLD_LOCAL` avoids polluting global symbols.
         guard let handle = dlopen(spec.frameworkPath, RTLD_NOW | RTLD_LOCAL) else {
             let detail = dlerror().map { String(cString: $0) } ?? "dlopen returned nil"
             return LoadAttempt(result: .failed("cannot load MultitouchSupport (\(detail))"), handle: nil)
@@ -250,6 +258,7 @@ enum MultitouchBridge {
             if functions.startDevice(device, 0) == 0 {
                 startedIndices.append(index)
             } else {
+                // Undo registration immediately if hardware start fails so no orphan callback remains.
                 functions.unregisterCallback(device, contactCallback)
             }
         }

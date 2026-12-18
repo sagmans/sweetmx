@@ -97,6 +97,7 @@ final class ProcessWatcher {
 
     private struct Watched {
         let application: AccessibleApplication
+        /// Used for per-app `[[rules]]` matching and non-PII session replay identity.
         var bundleIdentifier: String?
         /// Fires when the process ends, however it ends. The workspace reports the end of an
         /// app late or, for a helper app, not at all, and the gap must close at once.
@@ -104,6 +105,7 @@ final class ProcessWatcher {
         var observer: ApplicationObserver?
         /// Set while the app does not answer; no message goes to it before this time.
         var silentUntil: DispatchTime?
+        /// Consecutive `.stalled` failures driving exponential backoff up to `longestRetrySeconds`.
         var failures = 0
     }
 
@@ -112,6 +114,7 @@ final class ProcessWatcher {
     private var applications: [pid_t: Watched] = [:]
     /// Processes awaiting a debounced reconcile; value is true when a focus notification arrived.
     private var pendingReconcile: [pid_t: Bool] = [:]
+    /// Deduplicates rapid move/resize notifications per PID until `settleDelay` elapses.
     private var pendingSettle: Set<pid_t> = []
 
     init(logger: Logger, scheduler: TilingScheduler) {
@@ -212,7 +215,8 @@ final class ProcessWatcher {
         return true
     }
 
-    /// Tears down every observer and process-exit source when tiling stops.
+    /// Tears down every observer and process-exit source when tiling stops, keeping metadata readable
+    /// until final session flushing completes.
     func invalidateAll() {
         clearPendingNotifications()
         for watched in applications.values {
@@ -300,6 +304,7 @@ final class ProcessWatcher {
         case .denied:
             scheduler.async(.permissionDoubt)
         case .gone:
+            // Treat `EPERM` or any non-`ESRCH` result as alive so a live process is never detached.
             if kill(processID, 0) == 0 || errno != ESRCH {
                 note(.windows, from: processID)
             } else {

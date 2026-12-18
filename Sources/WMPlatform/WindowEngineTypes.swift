@@ -9,7 +9,9 @@ import WMCore
 
 /// Runtime parameters governing one `WindowEngine` tiling session.
 public struct WindowEngineConfiguration: Sendable {
+    /// Connected monitor geometry in Accessibility coordinates at run start (updated on topology changes).
     public var display: Display
+    /// Inner and outer spacing between tiled windows in points.
     public var gaps: Gaps
     /// Validated per-app placement and floating rules from `window-manager.toml`.
     public var rules: AppRuleTable
@@ -27,6 +29,7 @@ public struct WindowEngineConfiguration: Sendable {
     public var isTrusted: @Sendable () -> Bool
     /// Answers whether the macOS lock screen or an off-console user switch is currently active.
     public var isScreenLocked: @Sendable () -> Bool
+    /// `OSLog` subsystem scoping structured window-manager diagnostics for the caller or test host.
     public var logSubsystem: String
 
     public init(
@@ -54,6 +57,7 @@ public struct WindowEngineConfiguration: Sendable {
     }
 
     /// True when tiling should manage `application` under this configuration.
+    /// `ownProcessID` is always excluded, even when an explicit `scope` is supplied.
     public func manages(_ application: WindowEngineApplication) -> Bool {
         guard application.processID != ownProcessID else { return false }
         return scope?.contains(application.processID) ?? application.isRegular
@@ -86,6 +90,7 @@ public struct WindowEngineApplication: Sendable {
 public struct WindowEngineSnapshot: Sendable {
     /// Nil while tiling is off.
     public let state: WMState?
+    /// Managed in-tree windows ordered by ascending `WindowID`.
     public let windows: [WindowEngineManagedWindow]
 }
 

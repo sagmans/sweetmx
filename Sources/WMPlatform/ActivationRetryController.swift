@@ -23,7 +23,9 @@ struct ActivationRetryController {
 
     /// Distinguishes an initial explicit activation probe from a bounded retry attempt.
     enum ProbeMode {
+        /// First probe for an activation event; allowed to arm a new pending retry window.
         case initial
+        /// Scheduled follow-up attempt; `allowFallback` enables z-order/preferred lookup on the last try.
         case retry(allowFallback: Bool)
 
         var canStartNew: Bool {
@@ -53,8 +55,8 @@ struct ActivationRetryController {
         case none
     }
 
-    /// Stored as flat scalar fields rather than a nested struct to avoid Swift nominal-type
-    /// metadata/value-witness overhead pushing the release binary across an arm64 `__TEXT` page.
+    // Stored as flat scalar fields rather than a nested struct to avoid Swift nominal-type
+    // metadata/value-witness overhead pushing the release binary across an arm64 `__TEXT` page.
     private var pendingPID: pid_t?
     private var generation: UInt64 = 0
     private var deadline = DispatchTime(uptimeNanoseconds: 0)
@@ -204,6 +206,7 @@ struct ActivationRetryController {
         }
         guard allowFallback else { return nil }
         for window in try application.windows() {
+            // Match element identity and live owner PID so fallback never selects a reopened or reused ID.
             if let known = placements.entry(for: window.id),
                known.processID == processID,
                known.placement.isManagedInTree,
@@ -271,6 +274,7 @@ struct ActivationRetryController {
             clear()
             return .none
         }
+        // Exponential delay across attempts 0, 1, 2 yields 35 ms, 70 ms, and 140 ms.
         let delay = Double(1 << attempt) * Timing.activationRetrySeconds
         attempt += 1
         timerArmed = true

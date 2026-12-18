@@ -36,6 +36,7 @@ enum LaunchRescue {
             self.logger = logger
         }
 
+        /// Returns `nil` when `configuration.rescueFileURL` is unset (disk rescue disabled).
         init?(configuration: WindowEngineConfiguration, queue: DispatchQueue, logger: Logger) {
             guard let rescueFileURL = configuration.rescueFileURL else { return nil }
             self.init(
@@ -48,11 +49,13 @@ enum LaunchRescue {
         }
     }
 
+    /// Tags structured logs so tiling-start preparation and launch-time rescue stay distinct.
     private enum Operation: String {
         case tilingPrepare = "tiling-prepare"
         case startupRescue = "startup-rescue"
     }
 
+    /// Ten-minute retry ceiling (5 s × 120), matching `StrandedWindows.Retry`.
     private enum Retry {
         static let delay: DispatchTimeInterval = .seconds(5)
         static let limit = 120
@@ -87,6 +90,7 @@ enum LaunchRescue {
             CrashRescue.seedScanned(fileURL: context.rescueFileURL, deferred: [])
             return false
         case .unsafe:
+            // Never unlink or rewrite an unsafe path; latch it refused for the life of this process.
             context.logger.error("Refused unsafe window rescue snapshot: operation=\(operation.rawValue, privacy: .public)")
             CrashRescue.markUnsafe(fileURL: context.rescueFileURL)
             return false
@@ -180,6 +184,7 @@ enum LaunchRescue {
                 return
             }
             DispatchQueue.main.async {
+                // `NSScreen.screens` requires main-actor isolation; hop back to `context.queue` for AX IPC.
                 let freshDisplay = MainActor.assumeIsolated { Display.current() }
                 context.queue.async {
                     rescueDeferred(context: context, display: freshDisplay, isInitial: false)

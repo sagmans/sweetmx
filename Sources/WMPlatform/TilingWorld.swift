@@ -14,14 +14,18 @@ import WMCore
 ///
 /// Non-discardable so every caller must handle a mandatory transition into `.sleeping`.
 enum PassOutcome {
+    /// Pass finished without encountering an active lock screen or off-console switch.
     case completed
+    /// Lock screen engaged before or during the pass; caller must transition into `.sleeping`.
     case screenLocked
 }
 
 /// Ordered focus side-effects produced by a raising model step or initial session replay so
 /// `FocusCoordinator` updates `FocusTracker` after exclusive access to `TilingWorld` ends.
 enum StepFocusEvent {
+    /// `target` was raised successfully, displacing `outgoing` (when one held focus before).
     case raised(target: FocusTracker.WindowRef, outgoing: FocusTracker.WindowRef?)
+    /// A raising step landed on an empty workspace while macOS may still focus `outgoing`.
     case emptyWorkspace(outgoing: FocusTracker.WindowRef?)
 }
 
@@ -42,21 +46,26 @@ struct RunOutput {
         self.onWorkspaceChange = onWorkspaceChange
     }
 
+    /// Latches stop so late summaries and background saves stop firing; `flush` remains callable
+    /// so `TilingRun.end()` can persist retained pre-tiling frames for stranded or full-screen windows.
     mutating func markStopped() {
         isStopped = true
     }
 
+    /// Emits `summary` only when running and changed from the last published value.
     mutating func publish(_ summary: WorkspaceSummary) {
         guard !isStopped, summary != lastPublishedSummary else { return }
         lastPublishedSummary = summary
         onWorkspaceChange(summary)
     }
 
+    /// Queues a session save unless stopped or protecting a non-empty startup session from erasure.
     func scheduleSave(immediate: Bool = false, snapshot: () -> WMSessionSnapshot) {
         guard !isStopped, !preservingEmptyStartupSession, let sessionWriter else { return }
         sessionWriter.schedule(snapshot(), immediate: immediate)
     }
 
+    /// Flushes synchronously even after `markStopped()` while honoring `preservingEmptyStartupSession`.
     func flush(snapshot: () -> WMSessionSnapshot) {
         guard !preservingEmptyStartupSession, let sessionWriter else { return }
         sessionWriter.flush(snapshot())
@@ -170,6 +179,8 @@ struct TilingWorld {
             round += 1
             let current = state
             var next = current
+            // Track explicit focus and destroyed IDs so `effects(to:)` distinguishes real user
+            // focus events from layout shifts and skips closed windows.
             var reportedFocus: WindowID?
             var destroyed: Set<WindowID> = []
             for input in inputs {

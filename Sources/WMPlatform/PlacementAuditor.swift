@@ -22,16 +22,23 @@ struct PlacementAuditor {
 
     /// Outcome of auditing one `.hidden` managed window against the hiding corners.
     enum HiddenAuditOutcome {
+        /// Window stayed hidden, holds active user focus, or exhausted its re-hide cap.
         case ok
+        /// Window reclassified (for example minimized or full-screen) and needs inventory reconcile.
         case needsReconcile
+        /// Tileable unfocused window moved away from its hiding corner and should be re-hidden.
         case escaped
     }
 
     /// Outcome of running a scheduled post-transition placement verification pass.
     enum VerificationOutcome {
+        /// Superseded by a newer transition or invalidated by sleep; do nothing.
         case ignored
+        /// Pointer is held down; caller reschedules verification after `settleDelay`.
         case dragging
+        /// Lock screen engaged mid-pass; caller must pause into `.sleeping`.
         case screenLocked
+        /// Audit and any needed reconcile/repair finished.
         case completed
     }
 
@@ -95,6 +102,7 @@ struct PlacementAuditor {
         }
         if world.configuration.display.monitors.count > 1 {
             let crossDisplayInputs = moved.compactMap { entry -> Input? in
+                // Recheck placement after reconcile so newly floated or full-screen windows are skipped.
                 guard world.placements.placement(of: entry.id) == .tiled(settled: entry.previousSettled) else { return nil }
                 return Self.crossDisplayMove(for: entry.id, from: entry.previousSettled, to: entry.actual, in: world)
             }

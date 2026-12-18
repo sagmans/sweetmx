@@ -1,3 +1,6 @@
+// Pure focus-transition state machine distinguishing SweetMX-initiated raises and close-fallback
+// suppression from genuine external focus switches on macOS.
+
 import Dispatch
 import WMCore
 
@@ -18,6 +21,7 @@ struct FocusTracker {
         /// Explicit focus or app-activation notification from this process.
         case explicit(pid_t)
 
+        /// Owning PID when the trigger came from an explicit focus/activation notification, else `nil`.
         var processID: pid_t? {
             if case let .explicit(pid) = self {
                 return pid
@@ -25,6 +29,7 @@ struct FocusTracker {
             return nil
         }
 
+        /// True only when an explicit notification originated from the same process as the window.
         func matches(_ processID: pid_t) -> Bool {
             self.processID == processID
         }
@@ -387,6 +392,7 @@ struct FocusTracker {
         return true
     }
 
+    /// Extends suppression deadlines monotonically so a newer report never shortens an active window.
     private mutating func suppress(_ ref: WindowRef, until deadline: DispatchTime) {
         suppressedWindows[ref.window] = CloseFallbackLedger.maxDeadline(suppressedWindows[ref.window], deadline)
         suppressedProcesses[ref.processID] = CloseFallbackLedger.maxDeadline(suppressedProcesses[ref.processID], deadline)

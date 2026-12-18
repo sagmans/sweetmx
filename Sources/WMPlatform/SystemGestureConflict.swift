@@ -10,18 +10,25 @@ import WMCore
 /// One macOS System Settings -> Trackpad -> More Gestures option that conflicts with SweetMX's
 /// currently bound 4/5-finger gestures.
 public enum SystemGestureConflict: String, CaseIterable, Equatable, Sendable {
+    /// Horizontal 4-finger swipe switching between full-screen apps or Spaces.
     case swipeBetweenFullScreenApps
+    /// Vertical 4-finger swipe opening Mission Control.
     case missionControl
+    /// Vertical 4-finger swipe opening App Exposé.
     case appExpose
+    /// 4/5-finger pinch closing to open Launchpad.
     case launchpad
+    /// 4/5-finger spread revealing the desktop.
     case showDesktop
 
+    /// macOS preference domains read strictly read-only to detect conflicting system gestures.
     private enum Domain {
         static let builtInTrackpad = "com.apple.AppleMultitouchTrackpad"
         static let bluetoothTrackpad = "com.apple.driver.AppleBluetoothMultitouch.trackpad"
         static let dock = "com.apple.dock"
     }
 
+    /// Trackpad domain integer keys (0 disables the gesture; non-zero values enable it).
     private enum TrackpadKey {
         static let fourFingerHorizSwipe = "TrackpadFourFingerHorizSwipeGesture"
         static let fourFingerVertSwipe = "TrackpadFourFingerVertSwipeGesture"
@@ -29,6 +36,7 @@ public enum SystemGestureConflict: String, CaseIterable, Equatable, Sendable {
         static let fiveFingerPinch = "TrackpadFiveFingerPinchGesture"
     }
 
+    /// Dock domain boolean flags controlling individual vertical-swipe and pinch actions.
     private enum DockKey {
         static let missionControl = "showMissionControlGestureEnabled"
         static let appExpose = "showAppExposeGestureEnabled"
@@ -125,6 +133,7 @@ public enum SystemGestureConflict: String, CaseIterable, Equatable, Sendable {
         return !foundExplicit
     }
 
+    /// Reads plist booleans and integer `0`/`1` flags via `NSNumber`, falling back to macOS defaults.
     private static func boolValue(
         forKey key: String,
         in domain: [String: Any]?,

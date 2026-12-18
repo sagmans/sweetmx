@@ -1,3 +1,8 @@
+// Best-effort crash signal rescue and single-owner disk persistence for `wm-rescue.json`.
+//
+// Keeps signal-handler AX entries in their own lock apart from disk state so fault-time recovery
+// never contends with persistence or allocates on a faulting stack.
+
 import ApplicationServices
 import Foundation
 import Synchronization
@@ -16,7 +21,9 @@ enum CrashRescue {
     /// Distinguishes active tiling hidden windows from stranded retries in both the signal handler
     /// and the disk snapshot.
     enum Slot {
+        /// Windows hidden by the active tiling run, restored first under the 2-second fault alarm.
         case hidden
+        /// Unrestored windows left by an earlier stop; restored second because their apps are often hung.
         case stranded
     }
 
@@ -37,11 +44,15 @@ enum CrashRescue {
     /// Explicit persistence target mode so an `.unsafe` path stays strictly untouched across later
     /// calls instead of being unlinked when an empty snapshot syncs.
     private enum Target: Equatable {
+        /// Disk mirroring disabled (for example isolated benchmarks with `rescueFileURL == nil`).
         case disabled
+        /// Path failed ownership, symlink, hardlink, or permission checks; never read, written, or unlinked.
         case refusedUnsafe(URL)
+        /// Verified target path; `scanned` prevents re-reading disk after startup and `lastPersisted` skips redundant writes.
         case active(url: URL, scanned: Bool, lastPersisted: [RescueSnapshot.WindowRecord]?)
     }
 
+    /// Separate slots merged atomically into `wm-rescue.json` so no subsystem overwrites another's records.
     private struct DiskState {
         var target: Target = .disabled
         var hidden: [RescueSnapshot.WindowRecord] = []
@@ -229,6 +240,8 @@ enum CrashRescue {
         }
     }
 
+    /// Merges all three slots with `hidden` taking precedence over `stranded` and `deferred` so
+    /// the live run's latest pre-tiling frame wins for any shared `WindowID`.
     private static func combinedRecords(_ state: DiskState) -> [RescueSnapshot.WindowRecord] {
         var byID: [UInt32: RescueSnapshot.WindowRecord] = [:]
         for record in state.deferred {
@@ -251,6 +264,9 @@ enum CrashRescue {
     /// Before the first window moves. The handlers stay for the life of the process: with no
     /// window on a list they only pass the fault on. Both values the handler reads are made
     /// here, because a handler must not be the first to touch them.
+    ///
+    /// Calling `AXUIElementSetAttributeValue` from a fault handler is not async-signal-safe; it
+    /// runs strictly best-effort behind `SIG_DFL` and `alarm(2)` so any hang or nested fault exits.
     static func install() {
         _ = positionAttribute
         entries.withLock { _ in }
@@ -266,6 +282,7 @@ enum CrashRescue {
     }
 
     private static func returnWindows() {
+        // `withLockIfAvailable` avoids deadlocking if the faulting thread already held `entries`.
         entries.withLockIfAvailable { entries in
             // Active hidden windows go before stranded ones: a stranded window's app is often
             // hung, so trying it first could spend the alarm before responsive hidden windows

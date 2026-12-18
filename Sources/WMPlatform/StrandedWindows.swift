@@ -1,3 +1,6 @@
+// Process-wide tracking and bounded retry restoration for windows that tiling could not return
+// when a run stopped (for example because an app hung or denied Accessibility temporarily).
+
 import Darwin
 import Dispatch
 import Synchronization
@@ -64,6 +67,7 @@ enum StrandedWindows {
                 continue
             }
             guard !silent.contains(entry.processID) else {
+                // Skip remaining windows of a stalled app so it costs at most one AX timeout per pass.
                 remaining.append(entry)
                 continue
             }
@@ -87,6 +91,7 @@ enum StrandedWindows {
         for entry in toResize {
             let target = display.clampToVisible(entry.original)
             guard !silent.contains(entry.processID) else {
+                // Skip remaining windows of a stalled app so it costs at most one AX timeout per pass.
                 remaining.append(entry)
                 continue
             }
@@ -191,6 +196,7 @@ enum StrandedWindows {
             }
             guard hasEntries else { return }
             DispatchQueue.main.async {
+                // `NSScreen.screens` requires main-actor isolation; hop back to `queue` for AX IPC.
                 let freshDisplay = MainActor.assumeIsolated { Display.current() }
                 queue.async {
                     let remaining = freshDisplay.map { retry(clampTo: $0) } ?? store.withLock(\.entries.count)

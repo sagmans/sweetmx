@@ -1,3 +1,6 @@
+// Multi-display geometry, AppKit-to-Accessibility coordinate conversion, hiding-corner selection,
+// and safe visible-area clamping for window placement and crash rescue.
+
 import AppKit
 import WMCore
 
@@ -7,8 +10,11 @@ import WMCore
 /// hiding off the left edge shifts the origin left by the window's width so its right edge
 /// keeps that 1 pt strip on screen without macOS snapping the window back in.
 struct HidingCorner: Equatable, Sendable {
+    /// Outer vertical edge of a monitor chosen so hidden windows spill off-screen rather than onto neighbors.
     enum Edge: Equatable, Sendable {
+        /// Shifts origin left by the floored window width so the right 1 pt strip stays on screen.
         case left
+        /// Places origin 1 pt inside the monitor's right edge regardless of window width.
         case right
     }
 
@@ -69,8 +75,11 @@ public struct Display: Equatable, Sendable {
     /// One connected physical monitor with its CoreGraphics display ID, full bounds, and usable
     /// tiling area (excluding menu bar and Dock) in Accessibility coordinates.
     public struct Monitor: Equatable, Sendable {
+        /// Stable CoreGraphics display ID (`NSScreenNumber`), or 1-based fallback when unavailable.
         public let id: DisplayID
+        /// Full monitor bounds in Accessibility coordinates, used for overlap and hiding-corner checks.
         public let frame: Rect
+        /// Usable monitor bounds excluding menu bar and Dock, used for tiling and rescue clamping.
         public let tilingArea: Rect
 
         public init(id: DisplayID, frame: Rect, tilingArea: Rect) {
@@ -108,7 +117,9 @@ public struct Display: Equatable, Sendable {
     /// Tolerance along a monitor's top edge when deciding whether a restored title bar is already
     /// comfortably reachable without clamping.
     private static let edgeTolerance = 1.0
+    /// Minimum title-bar height in points that must remain inside a monitor for a restored window to stay draggable.
     private static let minimumTitleBarHeight = 40.0
+    /// `NSScreen.deviceDescription` key exposing the monitor's `CGDirectDisplayID`.
     private static let screenNumberKey = NSDeviceDescriptionKey("NSScreenNumber")
 
     /// Hiding corner for windows owned by `displayID`, preferring an unobstructed outer corner on
@@ -194,6 +205,7 @@ public struct Display: Equatable, Sendable {
         var seen: Set<DisplayID> = []
         var monitors: [Monitor] = []
         for screen in screens where seen.insert(screen.id).inserted {
+            // Skip duplicate IDs (e.g. mirrored displays) and degenerate empty geometries.
             let area = axRect(screen.visibleFrame)
             let full = axRect(screen.frame)
             guard area.isUsable, full.isUsable else { continue }
@@ -211,6 +223,8 @@ public struct Display: Equatable, Sendable {
         return Display(monitors: monitors, fallbackHidingCorner: fallbackCorner, hidingCorners: corners)
     }
 
+    /// Requires both minimum body overlap and a reachable top title-bar strip so rescue never
+    /// leaves a window technically intersecting a monitor while impossible to drag.
     private func isReachableOnConnectedMonitor(_ rect: Rect) -> Bool {
         let neededWidth = min(rect.width, Size.smallestWindow.width)
         let neededHeight = min(rect.height, Size.smallestWindow.height)
@@ -246,6 +260,7 @@ public struct Display: Equatable, Sendable {
         return shared.width * shared.height
     }
 
+    /// Uses squared Euclidean distance to avoid `sqrt` when only relative ordering matters.
     private static func squaredDistance(cx: Double, cy: Double, to rect: Rect) -> Double {
         let dx = cx - (rect.x + rect.width / 2)
         let dy = cy - (rect.y + rect.height / 2)

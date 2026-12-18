@@ -31,9 +31,13 @@ struct RunLifecycleGate {
     /// Explicit run lifecycle state so sleep and wake-settling coalesce display updates cleanly
     /// and every Accessibility-emitting path fails closed when locked or paused.
     enum Phase {
+        /// Unlocked and executing Accessibility reconciliation and layout updates normally.
         case active
+        /// Paused for sleep, display sleep, or lock screen; coalesces latest display topology.
         case sleeping(pendingDisplay: Display?)
+        /// Waiting for external monitors to handshake before resuming; `generation` fences stale timers.
         case waking(generation: UInt64, pendingDisplay: Display?)
+        /// Terminal stop state blocking any late async event from resurrecting the run.
         case stopped
 
         var isActive: Bool {
@@ -60,7 +64,9 @@ struct RunLifecycleGate {
 
     /// Distinguishes an initial launch tiling pass from an unlock-deferred initial tiling pass.
     enum StartTrigger {
+        /// Run started directly while unlocked at launch.
         case launch(session: WMSessionSnapshot?)
+        /// Deferred past launch lock; schedules a follow-up placement audit as WindowServer settles.
         case unlock(session: WMSessionSnapshot?)
 
         var session: WMSessionSnapshot? {
@@ -131,6 +137,7 @@ struct RunLifecycleGate {
                 willSleep(world: &world, controllers: &controllers)
             }
             guard ensureActiveUnlocked(world: &world, controllers: &controllers) else {
+                // Re-defer only when nothing was tracked yet so a non-empty session stays preserved on disk.
                 if world.placements.isEmpty {
                     deferInitialStart(session: session, world: &world, controllers: &controllers)
                 }
@@ -165,6 +172,8 @@ struct RunLifecycleGate {
         }
         phase = .sleeping(pendingDisplay: mergedDisplay)
         clearPendingNotifications(world: &world, controllers: &controllers)
+        // Flush both stores synchronously before suspend so `SIGKILL` or power loss during sleep
+        // preserves every hidden window's original frame and layout state.
         CrashRescue.flushToDisk()
         world.flushSession()
         let windowCount = world.placements.count
@@ -317,6 +326,7 @@ struct RunLifecycleGate {
         if previousIDs != nextIDs || previousPrimary != nextPrimary {
             world.replace(world.placements.managedWindowIDs)
         } else if previousCorners != display.hidingCorners {
+            // Only re-hide corner-parked windows when monitors stayed identical and just corners moved.
             world.replace(world.placements.hiddenWindowIDs)
         }
         guard phase.isActive else { return }

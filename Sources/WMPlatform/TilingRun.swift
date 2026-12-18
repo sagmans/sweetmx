@@ -53,6 +53,7 @@ final class TilingRun: @unchecked Sendable {
     // MARK: - Start & Stop
 
     /// Takes the windows of the apps that run now, in one step, replaying `session` directly when valid.
+    /// Protects a non-empty `session` from empty overwrites if apps have not opened windows yet.
     func start(with running: [WindowEngineApplication], session: WMSessionSnapshot? = nil) {
         world.output.preservingEmptyStartupSession = session.map { !$0.windows.isEmpty } ?? false
         let managed = running.filter(world.configuration.manages)
@@ -67,6 +68,9 @@ final class TilingRun: @unchecked Sendable {
     }
 
     /// Ends the run, flushes pre-tiling frames before and after restore, and returns stranded windows.
+    ///
+    /// Flushing before restore protects originals against `SIGKILL` mid-teardown; flushing after
+    /// keeps originals only for stranded and native-full-screen windows left unrestored.
     func end() -> [StrandedWindows.Entry] {
         if let pending = lifecycle.stop() {
             world.configuration.display = pending
@@ -125,6 +129,7 @@ final class TilingRun: @unchecked Sendable {
                 willSleep()
             }
         } else {
+            // While asleep or locked, update pure model state and snapshots without issuing AX IPC.
             for input in inputs {
                 world.state = reduce(world.state, input).state
             }
@@ -169,6 +174,8 @@ final class TilingRun: @unchecked Sendable {
         reconcile(world.processes.watchedProcessIDs)
     }
 
+    /// Executes a user or control-socket command, clearing empty-startup protection so explicit
+    /// actions persist normally, and syncing live visible focus before window-targeted commands.
     func perform(_ command: Command) {
         guard ensureActiveUnlocked() else { return }
         controllers.focus.clearPending()
@@ -180,6 +187,7 @@ final class TilingRun: @unchecked Sendable {
         controllers.focus.record(world.stepRaising([.command(command)]))
     }
 
+    /// Reads live Accessibility frames for control-socket queries and timing gates (never hot-path keys).
     func report() -> WindowEngineSnapshot {
         world.placements.report(state: world.state, processes: world.processes)
     }
@@ -248,6 +256,7 @@ final class TilingRun: @unchecked Sendable {
             return
         }
         guard !WindowServer.isDragging else {
+            // Defer snap-back while the pointer is down so tiling never pulls a window mid-drag.
             scheduler.after(TilingScheduler.Timing.settleDelay, .settleProcess(processID))
             return
         }

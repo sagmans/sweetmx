@@ -1,7 +1,8 @@
 // Shared hardened POSIX atomic file storage primitives for SweetMX private state files.
 //
-// Reused by `CrashRescueStore`, `SessionStore`, and `AppSettingsStore` so every private file under
-// `~/Library/Application Support/SweetMX/` enforces identical fail-closed security invariants:
+// Reused by `CrashRescueStore`, `SessionStore`, `AppSettingsStore`, and `ScratchpadStore` so every
+// private file under `~/Library/Application Support/SweetMX/` enforces identical fail-closed
+// security invariants:
 // - Verified user-owned `0700` parent directory opened with `O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC`.
 // - Atomic replacement via `0600` temp file (`O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC`),
 //   `fstat` (`S_IFREG`, `geteuid()`, `st_nlink == 1`), `fsync`, `close`, and `renameat`.
@@ -16,17 +17,24 @@ import WMCore
 
 /// Low-level POSIX atomic file store for user-private JSON snapshots and settings.
 public enum PrivateFileStore {
+    /// Shared POSIX permission masks and sysctl identifier enforcing owner-only storage.
     public enum Limit {
+        /// Owner-only directory mode blocking other local accounts from listing or replacing files.
         public static let directoryMode: mode_t = 0o700
+        /// Exact mode applied to newly staged temp files before atomic rename.
         public static let fileMode: mode_t = 0o600
+        /// Group and world permission bits that invalidate a private directory or file.
         public static let othersMask: mode_t = 0o077
+        /// Full mode bitmask including setuid, setgid, and sticky bits checked on new temp files.
         public static let permissionMask: mode_t = 0o7777
         static let bootSessionSysctlName = "kern.bootsessionuuid"
     }
 
     /// Result of reading a private file without following symlinks.
     public enum ReadOutcome: Equatable, Sendable {
+        /// No file or parent directory exists yet, so callers initialize defaults cleanly.
         case missing
+        /// Verified owner-only regular file bytes within the requested size bound.
         case loaded(Data)
         /// Parent directory or file failed ownership, symlink, hardlink, permission, or size checks.
         case unsafe
@@ -34,7 +42,9 @@ public enum PrivateFileStore {
 
     /// Result of reading and decoding a validated private JSON value without following symlinks.
     public enum DecodedOutcome<Value: Sendable>: Sendable {
+        /// No file or parent directory exists yet, so callers initialize defaults cleanly.
         case missing
+        /// Verified private file whose payload decoded and passed caller validation.
         case valid(Value)
         /// Owned private file whose payload failed decoding or validation.
         case corrupt
@@ -44,6 +54,7 @@ public enum PrivateFileStore {
 
     /// Result of atomically writing a private file.
     public enum WriteOutcome: Equatable, Sendable {
+        /// Temp file passed verification, `fsync`, close, and atomic `renameat`.
         case written
         /// Parent directory or existing destination failed ownership, symlink, hardlink, or permission checks.
         case unsafe
@@ -51,6 +62,7 @@ public enum PrivateFileStore {
         case failed
     }
 
+    /// Distinguishes an absent directory from a failed security check so read/remove stay idempotent.
     private enum DirectoryOpen {
         case opened(Int32)
         case missing
@@ -60,7 +72,11 @@ public enum PrivateFileStore {
     /// Cached immutable boot session UUID (`kern.bootsessionuuid`) read once per process.
     public static let currentBootSessionID: String? = readBootSessionID()
 
-    /// Reads a private user-owned `0600` regular file within `maxBytes` without following symlinks.
+    /// Reads a private user-owned regular file with no group/other access within `maxBytes`,
+    /// refusing symlinks and hardlinks.
+    ///
+    /// Permits stricter owner-only modes (such as `0400`) on read; `maxBytes` stays below
+    /// `Int.max` so `readBounded` can probe one extra byte without overflowing.
     public static func read(from url: URL, maxBytes: Int) -> ReadOutcome {
         guard maxBytes > 0, maxBytes < Int.max, isValidFileName(url.lastPathComponent) else {
             return .unsafe
@@ -128,10 +144,12 @@ public enum PrivateFileStore {
             return .unsafe
         }
 
+        // `O_EXCL` prevents clobbering an existing entry; staging in `dirFD` keeps `renameat` atomic.
         let tempName = "\(tempPrefix)\(UUID().uuidString).tmp"
         let fd = openat(dirFD, tempName, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, Limit.fileMode)
         guard fd >= 0 else { return .failed }
 
+        // Track ownership explicitly so `defer` never double-closes `fd` after `close(fd)` runs.
         var fdOpen = true
         var succeeded = false
         defer {
@@ -155,6 +173,7 @@ public enum PrivateFileStore {
     }
 
     /// Safely unlinks an owned private regular file inside its verified non-symlink parent folder.
+    /// Returns `true` when the file or parent directory is already absent.
     @discardableResult
     public static func remove(at url: URL) -> Bool {
         guard isValidFileName(url.lastPathComponent) else { return false }
@@ -172,6 +191,7 @@ public enum PrivateFileStore {
         }
     }
 
+    /// Restricts `*at` operations to a single path component so callers cannot traverse out of `dirFD`.
     private static func isValidFileName(_ name: String) -> Bool {
         !name.isEmpty && name != "." && name != ".." && !name.contains("/") && !name.contains("\0")
     }
@@ -242,6 +262,10 @@ public enum PrivateFileStore {
             && (info.st_mode & Limit.othersMask) == 0
     }
 
+    /// Verifies that `fd` refers to a single-link regular file owned by the current user.
+    /// Hardlinks (`st_nlink != 1`) are rejected so an attacker cannot alias outside the store.
+    /// New temp files enforce exact `0600` (`fchmod` if umask altered bits); reads accept stricter
+    /// owner-only modes while rejecting any group or world bits.
     private static func verifyOwnedRegularFile(_ fd: Int32, enforceStrictMode: Bool) -> Bool {
         var info = stat()
         guard fstat(fd, &info) == 0,
@@ -258,6 +282,7 @@ public enum PrivateFileStore {
         return (info.st_mode & Limit.othersMask) == 0
     }
 
+    /// Reads the entire file via `expected + 1` so concurrent growth past `st_size` fails closed.
     private static func readBounded(_ handle: FileHandle, fd: Int32, maxBytes: Int) -> Data? {
         var info = stat()
         guard fstat(fd, &info) == 0, (0 ... Int64(maxBytes)).contains(info.st_size) else {
@@ -274,6 +299,7 @@ public enum PrivateFileStore {
         }
     }
 
+    /// Writes all bytes across partial POSIX writes and `EINTR`, failing on zero-progress writes.
     private static func writeAll(_ data: Data, to fd: Int32) -> Bool {
         data.withUnsafeBytes { rawBuffer in
             guard let base = rawBuffer.baseAddress else { return true }

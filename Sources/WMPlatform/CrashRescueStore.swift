@@ -9,8 +9,10 @@ import WMCore
 
 /// On-disk record of windows currently hidden or stranded by SweetMX.
 struct RescueSnapshot: Codable, Equatable, Sendable {
+    /// Rejects older or newer incompatible snapshot schemas as `.corrupt` rather than misreading fields.
     static let currentVersion = 1
 
+    /// Serialized pre-tiling frame and raw WindowServer identifiers for one rescueable window.
     struct WindowRecord: Codable, Equatable, Sendable {
         let windowID: UInt32
         let processID: Int32
@@ -28,14 +30,17 @@ struct RescueSnapshot: Codable, Equatable, Sendable {
             height = frame.height
         }
 
+        /// Typed `WMCore` window identifier corresponding to the stored raw `CGWindowID`.
         var id: WindowID {
             WindowID(windowID)
         }
 
+        /// `WMCore` frame reconstructed from stored scalar coordinates.
         var rect: Rect {
             Rect(x: x, y: y, width: width, height: height)
         }
 
+        /// Rejects zero IDs and non-finite or empty frames before rescue issues Accessibility moves.
         var isValid: Bool {
             windowID > 0 && processID > 0 && rect.isUsable
         }
@@ -51,14 +56,18 @@ struct RescueSnapshot: Codable, Equatable, Sendable {
 /// Low-level persistence for `wm-rescue.json`. All mutations go through `CrashRescue` so one owner
 /// coordinates active, stranded, and deferred startup records.
 enum CrashRescueStore {
+    /// Bounds snapshot decode cost and isolates in-flight temp files from `wm-rescue.json`.
     enum Limit {
         static let maxBytes = 256 * 1024
         static let maxRecords = 1024
         static let tempPrefix = ".wm-rescue-"
     }
 
+    /// Classified result of reading `wm-rescue.json` without following symlinks.
     enum LoadOutcome: Equatable {
+        /// No snapshot exists yet, so no earlier run left hidden windows behind.
         case missing
+        /// Validated same-boot rescue records eligible for WindowServer liveness checks.
         case valid([RescueSnapshot.WindowRecord])
         /// Owned regular file written during an earlier macOS boot session.
         case preReboot
@@ -94,6 +103,8 @@ enum CrashRescueStore {
         case .unsafe: return .unsafe
         case let .loaded(loaded): data = loaded
         }
+        // Allow a nil `bootSessionID` through schema validation so the equality check below
+        // classifies it as `.preReboot` whenever the current boot UUID is available.
         guard let snapshot = try? JSONDecoder().decode(RescueSnapshot.self, from: data),
               snapshot.version == RescueSnapshot.currentVersion,
               snapshot.windows.count <= Limit.maxRecords,
@@ -119,6 +130,7 @@ enum CrashRescueStore {
             windows: records
         )
         let encoder = JSONEncoder()
+        // Sort keys for deterministic snapshots across disk-sync equality checks.
         encoder.outputFormatting = [.sortedKeys]
         return try? encoder.encode(snapshot)
     }
