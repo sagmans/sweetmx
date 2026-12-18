@@ -56,15 +56,23 @@ does not go stale.
   `- Parameter`, `- Returns`, or `- Throws` only when they carry non-obvious
   constraints, units, or failure semantics, keeping parameter names synced with
   the signature.
-- **Shell and Make:** lead every script under `scripts/` with a purpose header
-  covering intent, environment/trust assumptions, and exit codes; use `#` inline
-  for non-obvious flags, traps, security checks, and target dependencies.
+- **Shell and Make:** lead every script under `scripts/`,
+  `.githooks/pre-commit.d/`, and `.githooks/pre-push.d/` (except
+  `scripts/setup-hooks`) with a purpose header covering intent,
+  environment/trust assumptions, and exit codes; use `#` inline for non-obvious
+  flags, traps, security checks, and target dependencies.
 - **No boilerplate or tool banners:** keep comments free of author/date headers,
   dead commented-out code, and attribution trailers or generation icons.
 
-Run `make check-comments` locally; `pre-commit` checks staged files and
-`pre-push` checks the full repository tree (alongside SwiftLint's
-`comment_spacing`, `orphaned_doc_comment`, and `local_doc_comment` rules).
+Run `make check-comments` locally (`scripts/check-comments.sh` wrapping
+`scripts/check_comments.py`, covering `Package.swift`, `Sources/`, `Tests/`
+outside `__Snapshots__/`, `scripts/` including `scripts/wm-live/probe.swift`,
+and repo hook scripts); `pre-commit` (`10-staged-style`) checks staged files in
+one snapshot (rescanning all tracked files whenever the checker changes), and
+`pre-push` checks the full repository tree alongside SwiftLint's
+`comment_spacing`, `local_doc_comment`, and `orphaned_doc_comment` rules (the
+checker intentionally overlaps `orphaned_doc_comment` to guarantee EOF, `}`,
+`#endif`, and blank-line edge cases fail closed).
 
 ### Commits
 

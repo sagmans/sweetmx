@@ -70,9 +70,11 @@ links are absent from Release builds.
   --badge` `jq`-only. Never raise `benchmarks/baseline.json` limits just to
   pass `make benchmark`; use `make benchmark-baseline` only for intended shifts.
 - **Comment freshness:** Explain WHY, not WHAT; update comments in the same
-  commit as code changes. Run `make check-comments` (`scripts/check-comments.sh`)
-  for headers, doc attachment, `- Parameter` drift, and attribution rules; see
-  [CONTRIBUTING.md](CONTRIBUTING.md#comments).
+  commit as code changes. Run `make check-comments` (`scripts/check-comments.sh`
+  wrapping `scripts/check_comments.py`) for headers, doc attachment,
+  `- Parameter` drift, and attribution rules across `Package.swift`, `Sources/`,
+  `Tests/` (excl. `__Snapshots__/`), `scripts/`, `.githooks/pre-commit.d/`, and
+  `.githooks/pre-push.d/`; see [CONTRIBUTING.md](CONTRIBUTING.md#comments).
 - **Shared hook template:** Do not modify generic shared files in
   `.githooks/` (top-level hook scripts and `.githooks/lib/`) or
   `scripts/setup-hooks` for repo-specific checks; add repo checks under
@@ -90,7 +92,7 @@ links are absent from Release builds.
 | Scratchpad dogfood | `make scratchpad-dogfood` | Isolated `#if DEBUG` run; needs Retina display + Screen Recording |
 | Release binary check | `make release-check` | Fails if `#if DEBUG` control or dogfood symbols ship |
 | Performance gate | `make benchmark`, `make benchmark-windows` | `benchmark-windows` adds real-window timing |
-| Style & script checks | `make format`, `make format-check`, `make lint`, `make lint-scripts`, `make check-comments`, `make cask-check` | Cover `Package.swift`, `Sources/`, `Tests/`, scripts, comments, and cask template |
+| Style & script checks | `make format`, `make format-check`, `make lint`, `make lint-scripts`, `make check-comments`, `make cask-check` | Cover `Package.swift`, `Sources/`, `Tests/`, `scripts/wm-live/probe.swift`, scripts, hooks, comments, and cask template |
 | Dependency, SAST & duplication | `make audit-swift-dependencies`, `make swift-sast`, `make duplication` | Advisory lookup, `.semgrep-swift.yml`, production duplication |
 
 ## Git Hooks & Tool Pins
@@ -101,9 +103,9 @@ Enable once per clone with `make hooks` (`scripts/setup-hooks` warns on missing
 scanners listed in `.githooks/lib/checks`):
 
 - **`pre-commit` / `pre-merge-commit`:** Generic secret, whitespace/conflict,
-  and Markdown checks, plus `.githooks/<hook>.d/` (`10-staged-style` runs
-  `make format-check lint` and `scripts/lint-scripts.sh`, and
-  `20-staged-comments` runs `scripts/check-comments.sh` on staged snapshots).
+  and Markdown checks, plus `.githooks/<hook>.d/10-staged-style` (runs
+  `make format-check lint`, `scripts/lint-scripts.sh`, and
+  `scripts/check-comments.sh` against one staged index snapshot).
 - **`prepare-commit-msg` / `commit-msg`:** Injects `Signed-off-by`; enforces
   Conventional subject, WHY body, and DCO ([.githooks/GIT_CONVENTION.md](.githooks/GIT_CONVENTION.md)).
 - **`pre-push`:** Per-commit verification (signature, DCO, message, secret scan),

@@ -46,8 +46,9 @@ LOG_DIR := $(HOME)/Library/Logs/$(APP_NAME)
 # Exact SwiftFormat/SwiftLint pins live in mise.toml and fail closed via helper.
 MISE_TOOL := bash scripts/mise-tool.sh
 PROFILE_SCRIPT := scripts/profile-app.swift
+PROBE_SCRIPT := scripts/wm-live/probe.swift
 # `Sources` spans every target so style, SAST, and duplication cover new targets.
-SWIFT_STYLE_PATHS := Package.swift Sources Tests $(PROFILE_SCRIPT) $(LOCAL_INSTALLER) $(ICON_GENERATOR)
+SWIFT_STYLE_PATHS := Package.swift Sources Tests $(PROFILE_SCRIPT) $(LOCAL_INSTALLER) $(ICON_GENERATOR) $(PROBE_SCRIPT)
 # Dedicated benchmark scratch avoids forcing full rebuilds of plain `.build/release`.
 BENCHMARK_SCRATCH := $(BUILD_ROOT)/benchmark
 BENCHMARK_FLAGS := -c release -Xswiftc -enable-testing --scratch-path $(BENCHMARK_SCRATCH)

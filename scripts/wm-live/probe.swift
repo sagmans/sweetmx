@@ -32,14 +32,14 @@ private let normalLayer = 0
 private let panelMinimumWidth = 200.0
 private let panelMinimumHeight = 100.0
 /// Pace synthetic Unicode events so target text views do not reorder or drop characters.
-private let keystrokePauseMicros: useconds_t = 3_000
+private let keystrokePauseMicros: useconds_t = 3000
 /// Wait after priming the HID tap with a no-op `.null` event so WindowServer finishes its
 /// one-time per-process connection and TCC check before the measured keystroke timestamp starts.
-private let postKeyPrimeMicros: useconds_t = 25_000
+private let postKeyPrimeMicros: useconds_t = 25000
 /// Keep the posting process alive briefly after `CGEvent.post` so WindowServer finishes
 /// verifying the sender's audit token and delivers the hotkey before process exit tears down
 /// the Mach connection.
-private let postKeyFlushMicros: useconds_t = 20_000
+private let postKeyFlushMicros: useconds_t = 20000
 /// Bounds recursive AX tree walks so malformed or cyclic UI hierarchies cannot hang `ax-text`.
 private let maxAccessibilityDepth = 12
 

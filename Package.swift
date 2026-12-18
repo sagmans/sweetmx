@@ -1,4 +1,5 @@
 // swift-tools-version: 6.2
+// SwiftPM package manifest defining the SweetMX app, WM libraries, dev tools, and test suites.
 import PackageDescription
 
 /// Every target uses the Swift 6 language mode: the tools version above makes it the default, so
