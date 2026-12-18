@@ -1,67 +1,62 @@
 # Contributing to SweetMX
 
-Thank you for your interest. This guide tells you how to report a problem,
-how to build SweetMX, and the rules for project collaborators.
+Thank you for your interest. This guide explains how to report issues, build
+SweetMX, and satisfy collaborator checks.
 
 ## How to contribute
 
-SweetMX accepts issues from everyone. Only project collaborators can push
-and open pull requests. The repository blocks pull requests from other
-accounts.
+Everyone may open issues. Only project collaborators can push or open pull
+requests; pull requests from external accounts are blocked.
 
-- For a bug, open a bug report issue. Give the macOS version, the SweetMX
-  version, and the steps that cause the bug.
-- For a new feature, open a feature request. Tell what you want to do and
-  why.
-- For a security problem, do not open an issue. Follow
+- **Bug report:** include your macOS version, SweetMX version, and minimal
+  reproduction steps.
+- **Feature request:** describe the problem and proposed behavior.
+- **Security issue:** never open a public issue; follow
   [SECURITY.md](SECURITY.md).
 
-You can fork SweetMX and change it under the [MIT License](LICENSE).
+You may fork and modify SweetMX under the [MIT License](LICENSE).
 
-## Build
+## Build and test
 
-You need macOS 26 or later and Swift 6.2 or later.
+SweetMX requires **macOS 26 or later**, **Swift 6.2 or later**, and full
+**Xcode 26 or later** for bundle icon compilation (`make bundle`, `make install`,
+`make icons`).
 
 ```bash
 make build
 make test
 ```
 
-To run SweetMX from a local build, see **Local Install** in
+For local app installation and signing, see **Local Install** in
 [README.md](README.md).
 
-## Rules for collaborators
+## Collaborator rules
 
 ### Hooks
 
-This project has no hosted CI. The Git hooks in `.githooks/` are the only
-gate. Install them once in each clone with `make hooks`. Do not bypass them
-with `--no-verify`.
+SweetMX has no hosted CI. The tracked hooks in `.githooks/` are the only gate;
+enable them once per clone with `make hooks` (warns on missing scanners) and
+never bypass them with `--no-verify`. Hooks enforce secrets, formatting,
+linting, commit rules, dependency/SAST/duplication/complexity checks, build,
+`make test`, `make release-check`, and `make benchmark`
+([docs/PERFORMANCE.md](docs/PERFORMANCE.md)).
 
-The hooks check secrets, format, lint, commit messages, sign-off, and
-signatures. Before a push, they also run the dependency audit, static
-analysis, duplication and complexity checks, build, tests, and performance
-gate ([docs/PERFORMANCE.md](docs/PERFORMANCE.md)). A missing tool stops the hook.
-[AGENTS.md](AGENTS.md) lists each check and the tools that it needs.
+See [AGENTS.md](AGENTS.md#git-hooks--tool-pins) for the full gate contract and
+required tool pins.
 
 ### Commits
 
-Commit messages follow the rules in
-[.githooks/GIT_CONVENTION.md](.githooks/GIT_CONVENTION.md). In short:
+Follow [.githooks/GIT_CONVENTION.md](.githooks/GIT_CONVENTION.md):
 
-- Use a Conventional Commits subject, for example `fix(clipboard): keep
-  image clips after restart`.
-- Write a body that tells why the change exists.
-- Sign off each commit to accept the
-  [Developer Certificate of Origin](https://developercertificate.org/), and
-  sign it with a GPG or SSH key:
+- Use a Conventional Commits subject (for example, `fix(clipboard): keep image
+  clips after restart`).
+- Write a body explaining **why** the change exists.
+- Sign off (DCO) and cryptographically sign every commit with GPG or SSH:
 
   ```bash
   git commit -s -S
   ```
 
-  With an SSH key, also set `gpg.ssh.allowedSignersFile`. The `pre-push`
-  hook verifies each signature and fails without it.
-
-Make each commit one change. Each commit must build and pass the tests.
-Rebase on the latest `main` before you push.
+  SSH signing requires `gpg.ssh.allowedSignersFile` so `pre-push` can verify
+  signatures. Keep each commit atomic, building, and passing tests, and rebase
+  onto `main` before pushing.

@@ -1,277 +1,161 @@
 # SweetMX Testing Guide
 
-This guide covers SweetMX's test layout, how to run suites and coverage,
-uninstall safety tests, snapshot testing, and the local Git hook gates.
+Overview of SweetMX's test suites, running commands, uninstall safety suites,
+local Git hook gates, and LLVM code coverage.
 
 Companion guides:
 
+- [ARCHITECTURE.md](ARCHITECTURE.md) — SwiftPM targets, actor isolation, and
+  source layout
 - [WM-TESTING.md](WM-TESTING.md) — window manager scenarios, 100k fuzzing,
-  control socket, live window checks, and Quick Scratchpad dogfooding pointer
-- [TESTING-AUTHORING.md](TESTING-AUTHORING.md) — dependency injection,
-  `MockFileSystem`, shared fixtures, writing tests/mocks, and snapshot workflow
+  control socket, and live desktop checks
+- [TESTING-AUTHORING.md](TESTING-AUTHORING.md) — dependency seams,
+  `Mutex<State>` mocks, fixtures, and snapshot workflow
 - [SCRATCHPAD-DOGFOOD.md](SCRATCHPAD-DOGFOOD.md) — 40-scenario Quick Scratchpad
-  real-app metrics and `@2x` Retina visual rubric
+  real-app metrics and `@2x` Retina rubric
 - [PERFORMANCE.md](PERFORMANCE.md) — release benchmark gate and profiling
-
-## Table of Contents
-
-- [Overview](#overview)
-- [Directory Structure](#directory-structure)
-- [Running Tests](#running-tests)
-- [Test Categories](#test-categories)
-- [Uninstall Tests](#uninstall-tests)
-- [Local Checks (Git Hooks)](#local-checks-git-hooks)
-- [Code Coverage](#code-coverage)
-- [Troubleshooting](#troubleshooting)
-
----
 
 ## Overview
 
-SweetMX combines XCTest suites, deterministic window manager scenario and fuzz
-oracles, live desktop checks, and real-app Quick Scratchpad dogfooding:
-
-- **Unit Tests** — isolate components behind `Protocols/` seams and `Mocks/`
-- **Integration Tests** — verify search and clipboard pipelines end to end
-- **UI & Key-Routing Tests** — verify launcher models, panels, and shortcuts
-- **Snapshot & Accessibility Tests** — catch visual and VoiceOver regressions
-- **Window Manager & Scratchpad Suites** — see [WM-TESTING.md](WM-TESTING.md)
-
----
-
-## Directory Structure
-
-```text
-SweetMX/
-├── Sources/SweetMX/
-│   ├── main.swift           # Executable entry point
-│   ├── App/                 # AppDelegate, AppStatusMenuController, AppTelemetry, hotkeys, relaunch/login
-│   ├── Clipboard/           # ClipboardLimits, ClipboardItem, ClipboardHistoryStore, ClipboardManager, replay
-│   ├── Search/              # FuzzyMatcher, ApplicationIndexer, SearchService, scan roots, recents
-│   ├── Settings/            # AppSettingsSnapshot, AppSettingsReconciler, AppSettingsStore, migration
-│   ├── Scratchpad/          # Markdown engine, ScratchpadTokens, TextView (+Pasteboard), styling/drawing, Dogfood/
-│   ├── WindowManager/       # WindowManagerController, WMConfigController, WMSystemEventBridge, menu, gestures, #if DEBUG socket
-│   ├── Models/              # LauncherTypes, LauncherSearchCoordinator, LauncherModel, sub-models
-│   ├── Shell/               # LauncherController and LauncherPanel key routing
-│   ├── Uninstall/           # UninstallTypes, UninstallInspection, scanner, notices, executor, seams
-│   ├── UI/                  # SwiftUI views, UninstallSheet/ConfirmationRows, PasteToast, design tokens, caches
-│   ├── Protocols/           # Dependency abstraction protocols (6 files)
-│   └── System/              # Production macOS adapters (6 files)
-│
-├── Sources/WMCore/          # Acyclic Foundation-only WM model, TOML parser, rules, session replay
-├── Sources/WMPlatform/      # Off-main-actor AX engine, TilingRun collaborators, Touch/TouchMonitor, rescue
-├── Sources/WMControl/       # Control socket wire format (#if DEBUG)
-├── Sources/wm-sim/          # Dev tool: runs WMCore scenarios and fuzzers without real windows
-├── Sources/wmctl/           # Dev tool: control client for a development build
-├── Sources/wm-windows/      # Dev tool: opens helper windows for live checks and benchmarks
-│
-├── Tests/WMScenarios/       # WM scenario inputs, golden .expected outputs, config/, gestures/, invalid/
-├── Tests/SweetMXBenchmarks/ # PerformanceGateTests, LauncherBenchmarks, WindowManagerBenchmarks, fixtures
-├── Tests/SweetMXTests/
-│   ├── Fixtures/            # AppDirectoryFixture, ClipboardTestFixture, SnapshotTestHarness, UninstallSheetFixture, UninstallTestFixtures
-│   ├── Mocks/               # Thread-safe Mutex<State> MockFileSystem and system doubles
-│   ├── __Snapshots__/       # Golden light/dark PNGs for SnapshotTests & UninstallSheetSnapshotTests
-│   └── *Tests.swift         # Unit, integration, Markdown, FocusTracker, UI, snapshot, a11y, and uninstall suites
-│
-├── .githooks/               # Tracked pre-commit, commit-msg, and pre-push gates
-└── scripts/
-    ├── setup-hooks          # Sets core.hooksPath=.githooks for this clone
-    ├── wm-scenarios.sh      # Window manager scenario & fuzz suite (run by make test)
-    ├── wm-live/             # Live desktop checks (run, lib, lib-assertions, lib-apps, checks-*)
-    ├── scratchpad-dogfood.sh # Isolated #if DEBUG Quick Scratchpad suite
-    └── coverage-report.sh   # Local LLVM coverage report and --badge JSON generator (jq)
-```
-
----
+| Suite | Location | What It Verifies |
+| --- | --- | --- |
+| XCTest (`SweetMXTests`) | `Tests/SweetMXTests/` | Unit, integration, key routing, accessibility, light/dark snapshots, uninstall safety |
+| WM scenarios & fuzzers | `Tests/WMScenarios/`, `scripts/wm-scenarios.sh` | Deterministic `wm-sim` state transitions, config/gesture/session fuzzers, `wmctl` CLI errors |
+| Live WM checks | `scripts/wm-live/` | Real-window tiling, hotkeys, workspaces, focus, and rescue (`make wm-live`, see [WM-TESTING.md](WM-TESTING.md#live-window-checks)) |
+| Scratchpad dogfooding | `Sources/SweetMX/Scratchpad/Dogfood/` | Isolated `#if DEBUG` Quick Scratchpad layout/metrics/captures (`make scratchpad-dogfood`, see [SCRATCHPAD-DOGFOOD.md](SCRATCHPAD-DOGFOOD.md)) |
+| Performance gate | `Tests/SweetMXBenchmarks/` | Release-mode latency, heap, idle cost, and binary-size limits (`make benchmark`, see [PERFORMANCE.md](PERFORMANCE.md)) |
 
 ## Running Tests
 
 ```bash
-# Full Swift suite plus window manager scenarios and fuzzing
-make test
-
-# Swift XCTest suite only (faster iteration)
-swift build && swift test
-
-# Run a specific test class or method
+make test                         # Python entry policy + XCTest + WM scenarios/fuzzers
+swift build && swift test         # XCTest suite only (fast iteration)
 swift test --filter SearchServiceTests
 swift test --filter SearchServiceTests.testExactMatchScoresHighest
-
-# Run window manager scenarios and fuzzers only
-make wm-scenarios
-
-# Run tests with code coverage enabled
-swift test --enable-code-coverage
+make wm-scenarios                 # WM scenarios and fuzzers only
+make wm-live                      # Live desktop WM checks (unlocked screen + AX permission)
+make scratchpad-dogfood           # Isolated Quick Scratchpad real-app suite
 ```
-
----
 
 ## Test Categories
 
-### Unit & Characterization Tests
+### Unit, Integration & UI Suites (`Tests/SweetMXTests/`)
 
-| Test File | Component | What It Tests |
-| --- | --- | --- |
-| `SearchServiceTests.swift` | `SearchService` | Fuzzy scoring, ranking, and tie-breaking |
-| `FuzzyMatcherTests.swift` | `FuzzyMatcher` | Folding, scoring, and matched highlight runs |
-| `ApplicationIndexerTests.swift` | `ApplicationIndexer` | Directory scanning, `.app` detection, recents, deduplication |
-| `ClipboardManagerTests.swift` | `ClipboardManager` | Capture pace, deduplication, limits, privacy filters |
-| `ClipboardManagerPersistenceAndSearchTests.swift` | `ClipboardHistoryStore` | Atomic persistence, image payloads, archive migration, search |
-| `LegacyDataMigrationTests.swift` | `LegacyDataMigration` | One-time migration from Bitekey and AppleBox |
-| `AppSettingsStoreTests.swift` | `AppSettingsStore`, `AppSettingsReconciler` | Schema validation, defaults sync, launch-arg overrides, corrupt/unsafe file FSM |
-| `MarkdownSyntaxEditingTests.swift` | `MarkdownSyntax`, `MarkdownEditing`, `MarkdownTaskTree` | CommonMark fences, inline links, checkbox edits, subtree clear |
-| `FocusTrackerTests.swift` | `FocusTracker`, `CloseFallbackLedger` | Grace deadlines, activation bounce suppression, close recovery |
-| `TouchGestureTests.swift` | `Touch`, `TouchMonitor`, `SystemGestureConflict` | Fail-closed loader fallback, latch rules, conflict detection |
-
-### Integration, UI, Snapshot & Accessibility Tests
-
-| Test File | What It Tests |
+| Area | Coverage |
 | --- | --- |
-| `SearchFlowIntegrationTests.swift` | End-to-end indexing and query flow across `AppDirectoryFixture` |
-| `ClipboardFlowIntegrationTests.swift` | Deterministic clipboard capture, search, and replay via `ClipboardTestFixture` |
-| `LauncherModelTests.swift` | Modes, selection, presentation, Escape handling, highlight state |
-| `LauncherPanelKeyRoutingTests.swift` | Panel key routing, copy shortcuts, and `⌘U` uninstall key rules |
-| `SnapshotTests.swift` | Light/dark visual references for launcher modes, selection, and preview |
-| `AccessibilityTests.swift` | VoiceOver labels, hints, hosted AppKit controls, keyboard navigation |
-
-For window manager scenarios, fuzzing, control socket, live desktop checks, and
-Quick Scratchpad dogfooding, see [WM-TESTING.md](WM-TESTING.md).
+| Search & Indexing | `FuzzyMatcher`, `ApplicationIndexer` roots/recents/deduplication, `SearchService` ranking, and end-to-end search flow |
+| Clipboard | Capture pace, limits, privacy filters, `ClipboardHistoryStore` atomic persistence/images, search ranking, and restart flow |
+| Settings & Migration | `AppSettingsStore` / `AppSettingsSnapshot` v1 schema, defaults sync, corrupt/unsafe FSM, `LegacyDataMigration`, and `SystemFileManager` temp-dir link checks (`SystemFileManagerMigrationTests.swift`) |
+| Quick Scratchpad | UTF-16 `MarkdownSyntax` fences, `http`/`https` link allowlist, checkbox edits, and subtree clear |
+| Window Manager & Gestures | `FocusTracker` grace/bounce/close recovery, fail-closed `Touch` loader, gesture latch rules, and system conflict checks |
+| Launcher UI, Snapshots & A11y | `LauncherModel` modes/selection (`LauncherTestHarness`), panel key routing (`Cmd+U`), light/dark `SnapshotTests`, and VoiceOver labels/controls (`AccessibilityTests`) |
 
 ### Paste Permission (Manual Check)
 
-Automatic paste requires macOS paste permission, which automated suites mock
-via `MockEventSource`. To verify the live flow, run a dev build without the
-grant: at launch macOS prompts once, the menu bar icon shows an orange dot, and
-**Relaunch to Enable Paste** highlights in orange. Pressing Return on a clip
-copies it without a second prompt and displays the Settings guidance toast.
-After granting permission in **System Settings → Privacy & Security → Device
-Control & Data Access** (macOS 27) or **Accessibility** (macOS 26), choose
-**Relaunch to Enable Paste** to confirm history stays intact and Return pastes.
+Automated suites mock paste injection via `MockEventSource`. To check live
+pasting, run a debug build without permission: macOS prompts once at launch,
+the menu bar icon shows an orange dot, and **Relaunch to Enable Paste**
+highlights in orange; after granting permission (see
+[CLIPBOARD.md](CLIPBOARD.md#replaying-and-pasting-clips)), **Relaunch to
+Enable Paste** keeps history intact and enables pasting.
 
-To prove the grant survives rebuilds, run `make local-signing` once, grant the
-permission, run `make install` again, and paste a clip with no new prompt.
+To verify permission persistence across rebuilds, run `make local-signing`
+once, grant permission, run `make install` again, and paste with no new prompt.
 
----
+## Uninstall Tests
 
-### Uninstall Tests
-
-The uninstall flow (see [UNINSTALL.md](UNINSTALL.md)) removes files from disk,
-so every automated test follows one rule:
+The uninstall flow ([UNINSTALL.md](UNINSTALL.md)) removes items from disk, so
+every test obeys one rule:
 
 > **Rule:** An uninstall test never touches a real app, the real Trash, the
-> real Finder, or the real home folder. Tests use mocks (with `/Users/testuser`
-> as the mock home) or temporary directories created and deleted by the test.
+> real Finder, or the real home folder. Tests use mocks (`/Users/testuser`
+> mock home) or temporary directories created and deleted by the test.
 
-#### Seams and Mocks
+### Seams and Mocks
 
 | Seam | Mock | What Tests Script |
 | --- | --- | --- |
-| `FileSystemProtocol` | `MockFileSystem` | `trashItemResults`, writable folders, links, resolved paths, resource IDs, sizes, race hooks (`onTrashItem`, `onCopyItem`) |
+| `FileSystemProtocol` | `MockFileSystem` | `trashItemResults`, writable dirs, links, resolved paths, resource IDs, sizes, race hooks (`onTrashItem`, `onCopyItem`) |
 | `WorkspaceProtocol` | `MockWorkspace` | Running apps per bundle path, bundle-ID lookups, reveal and open spies |
-| `RunningApplicationHandle` | `MockRunningApplication` | `isTerminated`, `terminate()`, and `terminatesAfterReads` without wall-clock waits |
+| `RunningApplicationHandle` | `MockRunningApplication` | `isTerminated`, `terminate()`, `terminatesAfterReads` without wall-clock waits |
 | `CodeIdentityProtocol` | `MockCodeIdentity` | Signed identifier per bundle (unscripted bundles read as unsigned) |
-| `FinderTrashProtocol` | `MockFinderTrash` | Per-item or default Trash outcomes and timeout recording |
+| `FinderTrashProtocol` | `MockFinderTrash` | Per-item/default Trash outcomes, timeout recording, `onMove` race hook |
 
 `WorkspaceProtocol` omits force-quit by design. `UninstallPolicy.finderHandOffEnabled`
-defaults to `true` and is injected into `UninstallExecutor` so tests verify both
-direct Trash and Finder hand-off paths plus pre-Finder symlink/identity checks.
+defaults to `true` and is injected into `UninstallExecutor` so tests cover both
+direct Trash and Finder hand-off plus pre-Finder symlink/identity checks.
 
-#### Uninstall Test Files
+### Uninstall Suites (`Tests/SweetMXTests/`)
 
-| Test File | What It Proves |
-| --- | --- |
-| `UninstallTargetResolverTests.swift` | Accepted vs refused bundles (symlinks, `/System/`, required Apple apps, SweetMX, bad plists), code identity |
-| `RelatedItemScannerMatchingTests.swift` | Bundle-ID, name-matched, and symlink-filtered `~/Library` discovery |
-| `RelatedItemScannerLockingTests.swift` | Lock reasons and precedence (identity, duplicate copy, sandbox, incomplete index, ambiguous name) |
-| `RelatedItemScannerHomebrewTests.swift` | Homebrew Caskroom receipt matching and `zap` path sanitization |
-| `UninstallNoticeTests.swift` | Homebrew command, vendor notices, system-extension blocks, fail-closed listing errors |
-| `UninstallExecutorTests.swift` | Quit wait, re-resolution, move order, partial failure isolation, zero `removeItem` calls |
-| `UninstallExecutorFinderTests.swift` | Finder hand-off outcomes and TOCTOU symlink/target races right before hand-off |
-| `UninstallExecutorRealFileSystemTests.swift` | Real temporary-folder symlink gates using a recording Trash stub and `MockFinderTrash` |
-| `SystemUninstallSeamsTests.swift` | Real system adapters (links, permissions, sizes, signatures) on a temp folder without trashing |
-| `UninstallSheetModelTests.swift` | Two-way choice, `⌘A`, locked rows, button labels, selection filtering |
-| `UninstallSheetExecutionTests.swift` | Confirmation guards, app-index refresh, moving/leaving states, result hand-off |
-| `Fixtures/UninstallSheetFixture.swift` | Shared scripted Mac fixture used by sheet model and snapshot suites |
-| `UninstallSheetSnapshotTests.swift` | Light/dark visual references for 7 sheet/result states via `SnapshotTestHarness` |
-| `LauncherPanelKeyRoutingTests.swift` | `⌘U` key routing in app search only, repeat ignore, clipboard pass-through |
+All sheet model and snapshot suites share `Fixtures/UninstallSheetFixture.swift`:
 
-#### Uninstall Sheet Snapshots
+- **Target & notice validation:** `UninstallTargetResolverTests.swift` (accepted
+  vs refused bundles, symlinks, `/System/`, required Apple apps, SweetMX,
+  signing) and `UninstallNoticeTests.swift` (Homebrew, vendor, system-extension
+  notices).
+- **Related-item discovery & locking:** `RelatedItemScannerMatchingTests.swift`,
+  `RelatedItemScannerLockingTests.swift`, and
+  `RelatedItemScannerHomebrewTests.swift` (bundle-ID, name, Caskroom receipt,
+  and lock precedence).
+- **Execution & real filesystem seams:** `UninstallExecutorTests.swift`,
+  `UninstallExecutorFinderTests.swift`, `UninstallExecutorRealFileSystemTests.swift`,
+  and `SystemUninstallSeamsTests.swift` (quit waits, TOCTOU symlink gates,
+  Finder hand-off, zero `removeItem` calls, real temp-dir seams).
+- **Sheet UI, snapshots & keys:** `UninstallSheetModelTests.swift` (`Cmd+A`,
+  two-way choice, locked rows), `UninstallSheetExecutionTests.swift`,
+  `UninstallSheetSnapshotTests.swift`, and `LauncherPanelKeyRoutingTests.swift`
+  (`Cmd+U` routing).
 
-References live under
-`Tests/SweetMXTests/__Snapshots__/UninstallSheetSnapshotTests/`. Re-record on
-macOS 26+ only after deliberate UI changes:
+### Uninstall Sheet Snapshots
+
+References live under `Tests/SweetMXTests/__Snapshots__/UninstallSheetSnapshotTests/`.
+Re-record on macOS 26+ only after deliberate UI changes, inspect every modified
+PNG, and re-run without `RECORD_SNAPSHOTS`:
 
 ```bash
 RECORD_SNAPSHOTS=1 swift test --filter UninstallSheetSnapshotTests
 swift test --filter UninstallSheetSnapshotTests
 ```
 
-Inspect every modified PNG for intended visuals and zero personal data before
-committing. See [TESTING-AUTHORING.md](TESTING-AUTHORING.md#snapshot-testing)
-for the shared `SnapshotTestHarness` rules.
-
----
+See [TESTING-AUTHORING.md](TESTING-AUTHORING.md#snapshot-testing) for shared
+`SnapshotTestHarness` conventions.
 
 ## Local Checks (Git Hooks)
 
-SweetMX has no hosted push or pull-request CI. Every gate runs locally via
-tracked hooks in `.githooks/`. Enable them once per clone:
+SweetMX has no hosted CI; `.githooks/` runs every check locally (enable once
+with `make hooks`, requires macOS, never skip with `--no-verify`). See
+[AGENTS.md](../AGENTS.md#git-hooks--tool-pins) for the complete hook contract
+and tool pins. Testing-focused push gates:
 
-```bash
-make hooks   # same as ./scripts/setup-hooks
-```
-
-| Hook | Checks |
-| --- | --- |
-| `pre-commit` | Staged secret scan (`gitleaks`), Markdown lint (`markdownlint-cli2`), `make format-check`, `make lint`, staged script lint (`shellcheck`, `shfmt`, `ruff`) |
-| `commit-msg` | Conventional subject, WHY body, DCO `Signed-off-by` (`.githooks/GIT_CONVENTION.md`) |
-| `pre-push` (per commit) | Commit signature, DCO sign-off, message rules, `gitleaks` |
-| `pre-push` (per tip) | `make format-check lint lint-scripts cask-check audit-swift-dependencies swift-sast duplication`, `swift build`, `make test release-check benchmark` |
-
-- `make swift-sast` runs `.semgrep-swift.yml` across `Sources/`, `Resources/`,
+- `make swift-sast`: runs `.semgrep-swift.yml` across `Sources/`, `Resources/`,
   and Swift scripts, ignoring inline `nosemgrep` comments and failing when
-  skipped Swift spans exceed `MAX_SKIPPED_LINES` in `scripts/swift-sast.sh`.
-- `make duplication` fails on duplicated blocks in production Swift.
-- `make release-check` proves zero `#if DEBUG` control-socket or Scratchpad
-  dogfood symbols compile into the Release executable.
-- Never bypass hooks with `--no-verify`; all checks require macOS and fail
-  closed on other hosts.
-
----
+  skipped spans exceed `MAX_SKIPPED_LINES` in `scripts/swift-sast.sh`.
+- `make duplication`: fails on duplicated blocks in production Swift.
+- `make release-check`: proves zero `#if DEBUG` control-socket or Scratchpad
+  dogfood symbols, strings, or `ScreenCaptureKit` links ship in Release.
 
 ## Code Coverage
 
-Use `scripts/coverage-report.sh` for local reports and shields.io badge JSON
-(computed directly from LLVM coverage JSON with `jq`, no Python runtime):
+Use `./scripts/coverage-report.sh` for local LLVM reports and shields.io badge
+JSON (computed directly via `jq` with no Python runtime):
 
 ```bash
-# Per-file coverage report
-./scripts/coverage-report.sh
-
-# Summary line only
-./scripts/coverage-report.sh --summary
-
-# Interactive HTML report (opens in browser)
-./scripts/coverage-report.sh --html
-
-# Raw LLVM coverage JSON on stdout
-./scripts/coverage-report.sh --json
-
-# Shields.io badge JSON on stdout + atomic write to coverage-badge.json
-./scripts/coverage-report.sh --badge
+./scripts/coverage-report.sh           # Per-file coverage table
+./scripts/coverage-report.sh --summary # Summary line only
+./scripts/coverage-report.sh --html    # Interactive HTML report in browser
+./scripts/coverage-report.sh --json    # Raw LLVM coverage JSON on stdout
+./scripts/coverage-report.sh --badge   # Shields.io JSON + atomic coverage-badge.json
 ```
 
-Aim for **80%+** coverage on core logic (`SearchService`, `ApplicationIndexer`,
+Target **80%+** coverage on core logic (`SearchService`, `ApplicationIndexer`,
 `ClipboardManager`, `MarkdownSyntax`) and **60%+** overall source coverage,
-prioritizing critical paths and edge cases over raw percentage targets.
-
----
+prioritizing critical paths and edge cases.
 
 ## Troubleshooting
 
 - **"No such module 'SweetMX'":** run `swift build && swift test` first.
-- **Snapshot missing reference:** record with `RECORD_SNAPSHOTS=1` (see
-  [TESTING-AUTHORING.md](TESTING-AUTHORING.md#snapshot-testing)), inspect the
+- **Snapshot missing reference:** record with `RECORD_SNAPSHOTS=1`
+  ([TESTING-AUTHORING.md](TESTING-AUTHORING.md#snapshot-testing)), inspect the
   PNG, and re-run without the flag.
 - **Hooks not running:** run `./scripts/setup-hooks` and verify
   `git config --show-origin --get core.hooksPath` prints `.githooks`.

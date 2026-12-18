@@ -128,159 +128,58 @@ SweetMX saved before this step are lost.
 
 ## Testing
 
-For a comprehensive testing guide, see **[docs/TESTING.md](docs/TESTING.md)**.
-
-### Quick Start
-
-Run all tests.
+Run the unit and integration suite or full local verification:
 
 ```bash
-swift test
+swift test    # Swift unit and integration tests
+make test     # Swift suite plus Python policy and WM scenario checks
+make hooks    # Enable local git hooks (tool pins live in mise.toml)
 ```
 
-### Code Coverage
-
-Run tests with code coverage and view a report.
-
-```bash
-# Run tests with coverage and show per-file report
-./scripts/coverage-report.sh
-
-# Show only the summary line
-./scripts/coverage-report.sh --summary
-
-# Generate an interactive HTML report (opens in browser)
-./scripts/coverage-report.sh --html
-
-# Output raw JSON coverage data
-./scripts/coverage-report.sh --json
-
-# Generate shields.io badge JSON (writes coverage-badge.json)
-./scripts/coverage-report.sh --badge
-```
-
-You can also run coverage manually with Swift.
-
-```bash
-# Run tests with coverage enabled
-swift test --enable-code-coverage
-
-# View the coverage JSON path
-swift test --show-codecov-path
-
-# Generate a text report using llvm-cov
-BIN_PATH=$(swift build --show-bin-path)
-xcrun llvm-cov report \
-  "${BIN_PATH}/SweetMXPackageTests.xctest/Contents/MacOS/SweetMXPackageTests" \
-  -instr-profile="${BIN_PATH}/codecov/default.profdata" \
-  -ignore-filename-regex='.build|Tests'
-```
-
-### Setting Up Git Hooks
-
-Run this once per clone to enable the local checks.
-
-```bash
-make hooks   # same as ./scripts/setup-hooks
-```
-
-The hooks check commit messages, signatures, sign-off, and secrets. On macOS,
-they also run the Swift format and lint checks, dependency audit, static scan,
-build, tests, and performance gate. The Makefile pins the required SwiftFormat
-and SwiftLint versions.
-
-### Performance
-
-`make benchmark` measures search, indexing, history storage, memory, idle cost
-and binary size, and fails when a metric passes its limit in
-`benchmarks/baseline.json`. `make profile-app` reads CPU, wakeups, memory and
-disk use of the running app. See [docs/PERFORMANCE.md](docs/PERFORMANCE.md).
+See [docs/TESTING.md](docs/TESTING.md) for coverage reports, hook gates, and
+live checks, [docs/WM-TESTING.md](docs/WM-TESTING.md) for window manager
+scenarios, and [docs/PERFORMANCE.md](docs/PERFORMANCE.md) for `make benchmark`
+and `make profile-app`.
 
 ## Features
 
-- **Global shortcuts** open app search with `Cmd+Space`, clipboard history
-  with `Opt+Space`, and Quick Scratchpad with `Cmd+Opt+.` by default. Choose a
-  preset for each mode under **Global Shortcuts** in the SweetMX menu. The
-  check mark shows the active shortcut. If macOS rejects a choice, SweetMX
-  keeps the current shortcut.
-- **Quick Scratchpad**: Press `Cmd+Opt+.` (or choose **Quick Scratchpad** from
-  the menu bar) to open a single-page floating Liquid Glass Markdown to-do pad
-  on the screen under the pointer. Supports live headings, bold (`Cmd+B`),
-  italic (`Cmd+I`), inline code (`Cmd+E`), strikethrough (`Cmd+Shift+X`),
-  fenced code blocks, blockquotes, lists (`Tab`/`Shift+Tab`), clickable
-  `http(s)` links, active-line syntax reveal, clickable `- [ ]` / `- [x]`
-  checkboxes (type `[]` + Space or `- [ ]`, `Cmd+Return`, or click) with native
-  Undo (`Cmd+Z`), and indentation-safe **Clear Done**. Persisted privately as
-  plain UTF-8 Markdown in `~/Library/Application Support/SweetMX/scratchpad.md`
-  (`0600`, `512 KiB` cap, fail-closed on unsafe or corrupt files). Pasting text
-  from Clipboard History while the scratchpad is focused inserts directly
-  without sending synthetic paste events to background apps.
-- **Menu bar**: Open App Search, Clipboard History, or Quick Scratchpad, retry
-  global shortcuts, or quit SweetMX
-- **Clipboard history** keeps plain text and PNG or TIFF images. SweetMX
-  checks for copies about every 200 ms while capture is enabled. If several
-  copies replace each other before a check, only the latest can be captured.
-- **Liquid Glass panel**: The launcher is a glass panel that opens on the screen
-  under the pointer. It does not take focus from the app that will receive a
-  paste.
-- **Escape Key**: Press `Esc` to dismiss the launcher
-- **Uninstall**: Press `Cmd+U` (or choose **Uninstall…** from the row menu) to
-  uninstall the selected app (on by default; opt out with
-  `Uninstall.enabled = false`; see [docs/UNINSTALL.md](docs/UNINSTALL.md)). It
-  works in app search only, moves chosen items to Trash only, and hands off to
-  Finder for macOS administrator authentication when needed.
-- **Window Manager** (off by default): Turn on **Window Manager** in the
-  SweetMX menu to tile windows on an infinite 2D grid of virtual workspaces
-  with zoomable split trees and no SIP changes. See
-  [docs/WINDOW-MANAGER.md](docs/WINDOW-MANAGER.md) and
+- **Global shortcuts:** Open App Search (`Cmd+Space`), Clipboard History
+  (`Opt+Space`), and Quick Scratchpad (`Cmd+Opt+.`), or switch presets under
+  **Global Shortcuts** in the menu bar.
+- **App Search:** Fuzzy-searches installed apps and launches or focuses running
+  apps (switching workspaces when the Window Manager is active).
+- **Clipboard History:** Captures copied text and PNG/TIFF images (`Opt+Space`)
+  for preview, copy (`Opt+Return`), or paste (`Return`). See
+  [docs/CLIPBOARD.md](docs/CLIPBOARD.md).
+- **Quick Scratchpad:** Floating Liquid Glass Markdown to-do pad (`Cmd+Opt+.`)
+  with live formatting, interactive checkboxes, and private `0600` storage. See
+  [docs/SCRATCHPAD.md](docs/SCRATCHPAD.md).
+- **App Uninstall:** Press `Cmd+U` (or right-click → **Uninstall…**) in app
+  search to move an app and chosen `~/Library` files to Trash. See
+  [docs/UNINSTALL.md](docs/UNINSTALL.md).
+- **Window Manager (off by default):** Multi-display 2D workspace grid with
+  zoomable split trees and optional trackpad gestures configured in
+  `window-manager.toml`. See [docs/WINDOW-MANAGER.md](docs/WINDOW-MANAGER.md)
+  and
   [Resources/window-manager.example.toml](Resources/window-manager.example.toml).
-  - **Permission:** Tiling needs the Accessibility permission (**System
-    Settings → Privacy & Security → Accessibility** on macOS 26, or **Device
-    Control & Data Access** on macOS 27). Turning the switch on prompts once if
-    not yet granted.
-  - **Menu bar indicator:** While active, SweetMX shows the focused display's
-    workspace name and zoom depth (such as `1`, `W`, or `1 z2`) right beside
-    its menu bar icon.
-  - **Shortcuts & config:** Customize gaps, named workspaces, key bindings, and
-    per-app `[[rules]]` in
-    `~/Library/Application Support/SweetMX/window-manager.toml` and reload live
-    with `Ctrl+Opt+R`. Default shortcuts use `Cmd+1`–`Cmd+9`/`Cmd+0` for
-    workspaces `1`–`10` (disable conflicting macOS **Switch to Desktop** or
-    Screenshot shortcuts in **System Settings → Keyboard → Keyboard
-    Shortcuts** if enabled), `Opt+<letter>` for letter workspaces, and
-    `Ctrl+Opt` for grid navigation, splits, and zoom.
-  - **Trackpad gestures:** Supports 4-finger swipes for grid navigation and
-    4- or 5-finger pinches for zoom when bound in `[bindings]`. Disable
-    competing macOS multi-finger gestures under **System Settings → Trackpad →
-    More Gestures** (SweetMX checks read-only and shows a one-time notice if
-    conflicts are enabled).
-- **No Dock Icon**: Runs as a background application (LSUIElement style)
+- **Menu bar & Glass Panel:** Runs without a Dock icon (`LSUIElement`),
+  manages **Global Shortcuts**, **Window Manager**, **Launch at Login**, and
+  **Relaunch to Enable Paste** when needed, and dismisses with `Esc`.
 
 ## Project Structure
 
-- `Sources/SweetMX/` - Domain-grouped app target (`main.swift` entry point at
-  root):
-  - `App/` - `AppDelegate.swift`, `AppStatusMenuController.swift`,
-    `AppTelemetry.swift`, global hotkeys, and relaunch/login helpers
-  - `Clipboard/` - `@MainActor` `ClipboardManager.swift`, `ClipboardHistoryStore.swift`,
-    clip models, image storage, search index, and replay
-  - `Search/` - `FuzzyMatcher.swift`, `ApplicationIndexer.swift`,
-    `SearchService.swift`, scan roots, and recent apps
-  - `Settings/` - `AppSettingsSnapshot.swift`, `AppSettingsReconciler.swift`,
-    `AppSettingsStore.swift`, and `LegacyDataMigration.swift`
-  - `Scratchpad/` - Markdown engine, `ScratchpadTokens.swift`, editor/pasteboard
-    hardening, styling/drawing, store, and `#if DEBUG` `Dogfood/`
-  - `WindowManager/` - `WindowManagerController.swift`, `WMConfigController.swift`,
-    `WMSystemEventBridge.swift`, `WindowManagerMenu.swift`, gestures, and
-    `#if DEBUG` control socket
-  - `Models/`, `Shell/`, `Uninstall/`, `UI/`, `Protocols/`, `System/` -
-    Observable launcher models, panel shell, uninstaller, SwiftUI views, and
-    system seams
-- `Sources/WMCore/` - Acyclic Foundation-only window manager model, layout math,
-  versioned session snapshot and replay, TOML config loader, and per-app rules
-- `Sources/WMPlatform/` - Off-main-actor Accessibility window engine, owned
-  tiling collaborators, multi-display topology, Carbon hotkey registry,
-  isolated `Touch.swift` / `TouchMonitor.swift`, hardened storage, and rescue
+- `Sources/SweetMX/` - `@MainActor` app shell, launcher UI, search, settings,
+  clipboard, scratchpad, uninstall, and WM bridge.
+- `Sources/WMCore/` - Foundation-only window manager state, reducer, layout
+  math, session replay, and TOML config parser.
+- `Sources/WMPlatform/` - Nonisolated Accessibility engine, display topology,
+  Carbon hotkeys, trackpad gesture driver, crash rescue, and hardened storage.
+- `Sources/WMControl/`, `Sources/wm-sim/`, `Sources/wmctl/`,
+  `Sources/wm-windows/` - Development and `#if DEBUG` simulation and test tools
+  (excluded from Release builds).
+
+See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for target isolation,
+startup/exit lifecycle, domain DAGs, and data storage paths.
 
 ## Contributing
 

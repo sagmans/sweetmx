@@ -2,60 +2,126 @@
 
 ## Supported versions
 
-Only the latest release gets security fixes.
+Only the latest release receives security fixes.
 
 ## Report a vulnerability
 
 Do not report a security problem in a public issue, pull request, or
-discussion.
+discussion. Report it privately through
+[GitHub private vulnerability reporting](https://github.com/sagmans/sweetmx/security/advisories/new)
+with:
 
-Report it privately through
-[GitHub private vulnerability reporting](https://github.com/sagmans/sweetmx/security/advisories/new).
-Include:
-
-- The SweetMX version and the macOS version
-- The steps that cause the problem
-- What an attacker can do with it, for example read clipboard history
+- The SweetMX version and macOS version
+- Minimal steps to reproduce the issue
+- Impact (for example, exposing clipboard history or bypassing file checks)
 
 ## What happens next
 
-1. You get an answer within 7 days.
-2. We confirm the problem and agree on a fix plan with you.
-3. We release the fix, then publish an advisory. If you agree, the advisory
-   gives you credit.
+1. We acknowledge your report within 7 days.
+2. We confirm the issue and agree on a fix plan.
+3. We release the fix and publish an advisory (with credit if you choose).
 
-SweetMX stores clipboard history on your Mac, so problems that expose that
-history to other apps or users have high priority.
+SweetMX handles local clipboard history and Scratchpad notes, so issues that
+expose stored content or weaken local file or bundle checks carry high
+priority.
+
+## Application & storage security model
+
+- **`PrivateFileStore` (`Sources/WMPlatform/PrivateFileStore.swift`):**
+  Protects `app-settings.json` (`64 KiB`), `scratchpad.md` (`512 KiB`),
+  `wm-session.json` (`256 KiB`), and `wm-rescue.json` (`256 KiB`) under
+  `~/Library/Application Support/SweetMX/`. Enforces `0700` owner-only
+  directories (`O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC`, tightening loose owned
+  directories with `fchmod`), atomic `0600` temp replacements
+  (`O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC`, `st_nlink == 1`, `geteuid()`,
+  `fsync`, `renameat`), pre-write/unlink `fstatat` (`AT_SYMLINK_NOFOLLOW`),
+  bounded `O_NONBLOCK` reads, and fail-closed `.refusedUnsafe` latches (see
+  [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)).
+- **`SystemFileManager` private files (`Sources/SweetMX/System/SystemFileManager.swift`):**
+  Protects `clipboard_history.json` (`64 MiB` read cap) and `clipboard_images/`
+  (`8 MiB`/image) with `0700`/`0600` (`fchmod` tightening on read/write), atomic
+  temp writes (`O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC`, `st_nlink == 1`,
+  `fsync`, `renameat`), and `O_NOFOLLOW | O_NONBLOCK` reads; on load errors,
+  `storageWritesAllowed` stays `false` until a confirmed **Clear History**.
+  `recent_applications.json` is written via `writePrivateFile` and read via
+  `FileSystemProtocol`.
+- **Clipboard privacy & integrity ([docs/CLIPBOARD.md](docs/CLIPBOARD.md)):**
+  Excludes `org.nspasteboard.ConcealedType`, `org.nspasteboard.TransientType`,
+  and `.generatedClipboardContent`; validates `sourceBundleID` (<=255 chars,
+  allowlisted character set); verifies stored image files by byte length and
+  SHA-256 digest before display or replay; performs zero network sync.
+- **Quick Scratchpad isolation ([docs/SCRATCHPAD.md](docs/SCRATCHPAD.md)):**
+  `ScratchpadTextView+Pasteboard.swift` restricts copy, cut, paste, and
+  drag-and-drop strictly to plain `.string` (`public.utf8-plain-text`),
+  failing closed on HTML, RTF/RTFD, attachments, and file drops;
+  `MarkdownSyntax.safeHTTPURL` links only `http://`/`https://` URLs with a
+  host.
+- **App Uninstall safety ([docs/UNINSTALL.md](docs/UNINSTALL.md)):**
+  Trash-only removal (never `FileManager.removeItem` on user targets); refuses
+  `/System/`, required Apple apps, SweetMX itself, symlinks, and bad plists;
+  checks `SecStaticCode` bundle-ID binding; re-validates target and ancestor
+  symlinks before quit and move; uses structured Apple Events (`core`/`delo`,
+  never AppleScript text or shells) for Finder hand-off.
+- **Log hygiene:** `OSLog` relies on default redaction for queries, clip
+  payloads, and migration details (`PasteRelaunch.swift` explicitly logs the
+  app bundle path publicly on relaunch failures); release SAST
+  (`.semgrep-swift.yml`) forbids `print` and `NSLog` in shipped targets.
 
 ## Window manager security model
 
-SweetMX's tiling window manager is designed for daily use without weakening
-macOS system protections:
+SweetMX's tiling window manager ([docs/WINDOW-MANAGER.md](docs/WINDOW-MANAGER.md))
+runs without weakening macOS protections:
 
-- **No SIP changes:** Virtual workspaces run entirely in user space through
-  standard Accessibility APIs and never require disabling System Integrity
-  Protection.
-- **No global key event tap:** Bound window manager shortcuts register through
-  Carbon's `RegisterEventHotKey` against a fixed allowlist of key names in
-  `WMCore`. Raw numeric key codes are rejected, unbound keystrokes never enter
-  SweetMX, and turning the window manager off unregisters every shortcut
-  immediately.
-- **Untrusted configuration handling:** `window-manager.toml` is opened
-  non-blocking, verified to be a regular file owned by the current user and not
-  world-writable, capped at 256 KiB, and parsed by a strict zero-dependency
-  TOML subset with exact line-numbered diagnostics. Configuration cannot
-  execute shell commands or open network connections.
-- **Off-main-actor isolation and timeouts:** Every cross-process Accessibility
-  call runs off the main actor with a 250 ms per-call timeout and exponential
-  backoff for stalled apps so a hung application never freezes App Search or
-  Clipboard History.
-- **Development-only control socket:** `wmctl` communicates over a Unix socket
-  inside a `0700` user-owned directory (`0600` socket) with peer-UID
-  verification (`getpeereid`). The entire control socket module compiles only
-  under `#if DEBUG` and is proven absent from release executables by
-  `make release-check`.
-- **Guaranteed window recovery:** Turning tiling off, quitting SweetMX,
-  `SIGTERM`/`SIGINT`/`SIGHUP`, fault signal handlers, and next-launch crash
-  rescue (`wm-rescue.json` written atomically with `0700`/`0600` permissions
-  and `O_NOFOLLOW`) restore hidden windows back onto a connected visible
-  display and delete the rescue file once recovery completes.
+- **No SIP changes:** Virtual workspaces run in user space via standard
+  Accessibility (`AXUIElement`) APIs; System Integrity Protection stays enabled.
+- **No global key event tap:** Carbon `RegisterEventHotKey`
+  (`Sources/WMPlatform/KeyRegistry.swift`) registers only chords validated
+  against `WMCore.KeyNames` (raw numeric key codes rejected; non-function keys
+  require `cmd`/`opt`/`ctrl`). Unbound keystrokes never enter SweetMX, and
+  disabling tiling unregisters every shortcut immediately.
+- **Isolated private touch loader:** `Sources/WMPlatform/Touch.swift` is the
+  sole file calling `dlopen(..., RTLD_NOW | RTLD_LOCAL)` / `dlsym` on
+  `MultitouchSupport.framework` (never linked in `Package.swift`). Contact
+  callbacks bound frame sizes with non-nil buffer checks, `GestureRecognizer`
+  requires finite non-degenerate contacts, teardown unregisters and drains
+  before `MTDeviceStop`, missing/changed symbols fail closed to `.unavailable`
+  while keyboard bindings stay active, and macOS gesture conflict checks are
+  strictly read-only.
+- **Untrusted configuration handling:** `ConfigFile.swift` opens
+  `window-manager.toml` with `O_RDONLY | O_NONBLOCK | O_CLOEXEC`, fails closed
+  on broken symlinks (`lstat`), and verifies regular file, `geteuid()` owner,
+  `S_IWOTH == 0`, UTF-8, and `<= 256 KiB`. `TOMLReader` enforces bounded
+  subset limits, `ASCIIScalar` escapes control characters in diagnostics, and
+  `AppRules` accepts only reverse-DNS ASCII bundle IDs (no regex, wildcards,
+  shell, or network access).
+- **Off-main-actor AX isolation & timeouts:** `WMPlatform` disables default
+  main-actor isolation; AX calls execute on `WindowEngine`'s serial queue with
+  250 ms timeouts, `CFGetTypeID` guards before `unsafeDowncast`, isolated
+  `_AXUIElementGetWindow`, exponential backoff for stalled apps, 500 ms App
+  Search focus timeout, and fail-closed lock-screen/fast-user-switching pauses.
+- **Guaranteed window recovery:** `wm-rescue.json` and `wm-session.json` use
+  `PrivateFileStore` plus `kern.bootsessionuuid` and WindowServer `ownerPID`
+  validation with non-PII schemas. Turning WM off, quitting,
+  `SIGTERM`/`SIGINT`/`SIGHUP`, fault signal handlers (with a 2 s `alarm`), and
+  launch rescue restore hidden windows and delete `wm-rescue.json` once empty.
+- **Development-only control socket:** Control-socket wire and server code
+  compile only under `#if DEBUG`. The Unix socket enforces a `0700` dir
+  (`lstat` symlink refusal), `0600` mode, `getpeereid` UID matching, bounded
+  reads/writes, socket timeouts, and `SO_NOSIGPIPE`, and is proved absent from
+  Release builds by `make bundle` and `make release-check`.
+
+## Build, supply chain & release integrity
+
+- **Hook gates (`.githooks/`):** Enforce `gitleaks` secret scans,
+  `.semgrep-swift.yml` SAST (`--disable-nosem`), `osv-scanner`,
+  `scripts/audit-swift-dependencies.sh` (queries `Package.resolved` Git
+  revisions against `api.osv.dev` over HTTPS), `actionlint`/`zizmor`, and
+  `lizard` complexity/duplication checks.
+- **Signed & notarized releases ([RELEASE.md](RELEASE.md),
+  [docs/RELEASE-REFERENCE.md](docs/RELEASE-REFERENCE.md)):**
+  `scripts/release-env.sh` parses `.env` without `source`/`eval` and rejects
+  symlinks and placeholders. Distribution builds sign with Developer ID
+  (`--options runtime --timestamp`), pass 9-point `scripts/notary-check.sh`,
+  notarize and staple both the app and `.dmg`, pass `make release-check`, and
+  verify the GitHub `.dmg` signature and ticket before publishing the Homebrew
+  cask.
