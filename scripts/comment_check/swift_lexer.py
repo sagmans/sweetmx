@@ -26,6 +26,7 @@ REGEX_PREFIX_KEYWORDS = frozenset(
     }
 )
 REGEX_DISALLOW_PREV = frozenset(")]}\"'?!`")
+HORIZONTAL_SPACE = " \t\r\f\v"
 
 
 @dataclass(slots=True)
@@ -100,7 +101,7 @@ def _prev_token_before_regex(chunks: list[str]) -> tuple[str, str]:
     in_word = False
     after_word = False
     for ch in _iter_code_chars_reversed(chunks):
-        if ch in " \t\r":
+        if ch in HORIZONTAL_SPACE:
             if in_word:
                 in_word = False
                 after_word = True
@@ -261,7 +262,7 @@ def _try_lex_hash_literal(st: _LexerState) -> bool:
 
 def _find_bare_regex_end(source: str, start: int, length: int) -> int:
     idx = start + 1
-    if idx >= length or source[idx] in " \t\r\n/*":
+    if idx >= length or source[idx] in HORIZONTAL_SPACE + "\n/*":
         return -1
     in_class = False
     while idx < length and source[idx] != "\n":
@@ -276,7 +277,7 @@ def _find_bare_regex_end(source: str, start: int, length: int) -> int:
         elif ch == "]":
             in_class = False
         elif ch == "/" and not in_class:
-            return idx if source[idx - 1] not in " \t\r" else -1
+            return idx if source[idx - 1] not in HORIZONTAL_SPACE else -1
         idx += 1
     return -1
 
@@ -320,7 +321,7 @@ def _lex_code_char(st: _LexerState) -> None:
         st.flush_line()
         st.idx += 1
         return
-    if ch in (" ", "\t", "\r"):
+    if ch in HORIZONTAL_SPACE:
         st.append_both(ch)
         st.idx += 1
         return

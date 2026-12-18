@@ -31,6 +31,19 @@ def _is_comment_hash(line: str, idx: int, quote: str | None) -> bool:
     )
 
 
+def _step_general_char(
+    ch: str, quote: str | None, dollar_run: int
+) -> tuple[str | None, bool, int]:
+    if ch == "\\":
+        return quote, True, 0
+    if ch == '"':
+        return (None if quote == "double" else "double"), False, 0
+    if ch == "'" and quote is None:
+        return ("ansi_single" if dollar_run % 2 == 1 else "single"), False, 0
+    next_dollars = dollar_run + 1 if ch == "$" and quote is None else 0
+    return quote, False, next_dollars
+
+
 def extract_shell_comments(line: str) -> str | None:
     """Returns trailing or standalone comment text, honoring single, double, and $'...' quotes.
 
@@ -39,24 +52,19 @@ def extract_shell_comments(line: str) -> str | None:
     """
     quote: str | None = None
     escaped = False
+    dollar_run = 0
     for idx, ch in enumerate(line):
         if escaped:
             escaped = False
+            dollar_run = 0
             continue
         if quote in ("single", "ansi_single"):
             quote, escaped = _step_quote_mode(ch, quote)
-            continue
-        if ch == "\\":
-            escaped = True
-            continue
-        if ch == '"':
-            quote = None if quote == "double" else "double"
-            continue
-        if ch == "'" and quote is None:
-            quote = "ansi_single" if idx > 0 and line[idx - 1] == "$" else "single"
+            dollar_run = 0
             continue
         if _is_comment_hash(line, idx, quote):
             return line[idx + 1 :]
+        quote, escaped, dollar_run = _step_general_char(ch, quote, dollar_run)
     return None
 
 

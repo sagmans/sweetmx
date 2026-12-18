@@ -1,4 +1,4 @@
-# Entry point for scripts/check-comments.sh running under isolated Python >=3.11 (-I).
+# Entry point for scripts/check-comments.sh running under isolated Python >=3.11 (-I -B).
 # Verifies sibling module integrity without following symlinks before importing comment_check.
 
 from __future__ import annotations
@@ -23,18 +23,17 @@ def _verify_and_enable_package() -> str:
     pkg_dir = os.path.join(script_dir, PACKAGE_NAME)
     if os.path.islink(pkg_dir) or not os.path.isdir(pkg_dir):
         raise RuntimeError(f"missing or symlinked package directory: {pkg_dir}")
-    for entry in os.listdir(pkg_dir):
-        full = os.path.join(pkg_dir, entry)
-        if entry.endswith(".py") and os.path.islink(full):
-            raise RuntimeError(f"refusing symlinked module: {full}")
+    unexpected = sorted(set(os.listdir(pkg_dir)) - set(PACKAGE_MODULES))
+    if unexpected:
+        raise RuntimeError(f"unexpected entries in {pkg_dir}: {', '.join(unexpected)}")
     for name in PACKAGE_MODULES:
         mod_path = os.path.join(pkg_dir, name)
         st = os.lstat(mod_path)
         if not stat.S_ISREG(st.st_mode) or st.st_size == 0:
             raise RuntimeError(f"missing, empty, or symlinked module: {mod_path}")
-    # Safe to append only after verifying script_dir/comment_check contains regular local modules.
+    # Append after stdlib paths so a sibling module such as scripts/re.py cannot shadow stdlib.
     if script_dir not in sys.path:
-        sys.path.insert(0, script_dir)
+        sys.path.append(script_dir)
     return os.path.realpath(os.path.join(script_dir, os.pardir))
 
 
