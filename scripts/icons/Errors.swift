@@ -15,8 +15,7 @@ enum RenderFailure: LocalizedError {
     case repositoryRootNotFound(checked: String)
     case unreadableInput(path: String, reason: String)
     case renderFailed(path: String, reason: String)
-    /// `pixel` is free-form detail (a pixel and its samples, the size, the
-    /// format or the visible-pixel count): the task brief fixed this signature.
+    /// Free-form diagnostic detail (bad pixel samples, dimensions, format, or visible-pixel count).
     case badTemplate(path: String, pixel: String)
     case toolMissing(tool: String, path: String)
     case toolLaunchFailed(tool: String, cause: Error)

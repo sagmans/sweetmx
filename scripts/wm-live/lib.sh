@@ -7,6 +7,7 @@
 # own and with tiling off at its start, and is stopped by process ID, so a
 # check never moves a window or ends a process that belongs to the person at
 # the Mac.
+# Sourced-only library; helper functions return 0 on success and 1 on failure.
 
 [[ -z "${WM_LIVE_LIB_LOADED:-}" ]] || return 0
 WM_LIVE_LIB_LOADED=1
@@ -117,6 +118,7 @@ launch_app() {
 	mkdir -p "$scratch/$SIMULATED_HOME"
 	[[ -d "$scratch/$SOCKET_FOLDER" ]] || mkdir -m "$SOCKET_FOLDER_MODE" "$scratch/$SOCKET_FOLDER"
 	export SWEETMX_WM_SOCKET="$scratch/$SOCKET_FOLDER/control.sock"
+	# CFFIXED_USER_HOME isolates FileManager/UserDefaults lookups from the user's real home.
 	CFFIXED_USER_HOME="$scratch/$SIMULATED_HOME" "$bin_dir/SweetMX" \
 		"-$TILING_SETTING" NO \
 		"-$APP_SHORTCUT_SETTING" commandSpace \
@@ -151,6 +153,7 @@ end_started() {
 	force_kill_pids=()
 	for pid in "${started_pids[@]:-}"; do
 		[[ -n "$pid" ]] || continue
+		# SIGCONT wakes helpers left SIGSTOP'd by a failed check so SIGTERM can terminate them.
 		kill -CONT "$pid" 2>/dev/null || true
 		kill "$pid" 2>/dev/null || true
 	done

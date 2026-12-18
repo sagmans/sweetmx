@@ -13,6 +13,9 @@
 #
 # `cert`, `app-ticket`, and `all` load `TEAM_ID` (and `DEVELOPER_ID` for cert
 # checks) via `scripts/release-env.sh` (environment precedence, `.env` fallback).
+#
+# Environment: requires git, gh, security, codesign, xcrun, swift, and timeout per subcommand.
+# Exit: 0 when checks pass; 1 on failed checks; 2 on usage or missing-env errors.
 set -euo pipefail
 
 script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
@@ -62,6 +65,7 @@ check_signing_cert() {
 	local identities matched=''
 	identities="$(security find-identity -v -p codesigning)"
 	if release_env_is_sha1 "$DEVELOPER_ID"; then
+		# `security find-identity` prints certificate SHA-1 fingerprints in uppercase hex.
 		local sha1_upper
 		sha1_upper="$(printf '%s' "$DEVELOPER_ID" | LC_ALL=C tr '[:lower:]' '[:upper:]')"
 		matched="$(printf '%s\n' "$identities" | grep -F -- " $sha1_upper \"Developer ID Application: " | grep -F -- "($TEAM_ID)\"" || true)"

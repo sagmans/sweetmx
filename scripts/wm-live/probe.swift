@@ -1,7 +1,3 @@
-import AppKit
-import ApplicationServices
-import Foundation
-
 // The live checks' own eyes and hands. It reads window frames from the window server, which is a
 // second source beside what SweetMX reports, so a check never compares SweetMX with itself. It
 // also closes one window the way a user does, with the window's close button.
@@ -17,6 +13,11 @@ import Foundation
 //        probe focused                print "<pid> <window>" for the system-wide focused window
 //        probe ax-text <pid> [window] print the first AXTextArea value of the process or window
 //        probe has-panel <pid>        exit 0 when the process shows a panel >= 200x100 pt
+// Exit: 0 on success; 1 on failed query/action or locked screen; 64 (EX_USAGE) on bad arguments.
+
+import AppKit
+import ApplicationServices
+import Foundation
 
 private enum Exit {
     static let usage: Int32 = 64
@@ -27,8 +28,10 @@ private enum Exit {
 private let lockedKey = "CGSSessionScreenIsLocked"
 /// Normal windows are on layer 0; menus, the Dock and overlays are on other layers.
 private let normalLayer = 0
+/// Minimum footprint distinguishing the SweetMX launcher panel from tiny helper windows.
 private let panelMinimumWidth = 200.0
 private let panelMinimumHeight = 100.0
+/// Pace synthetic Unicode events so target text views do not reorder or drop characters.
 private let keystrokePauseMicros: useconds_t = 3_000
 /// Wait after priming the HID tap with a no-op `.null` event so WindowServer finishes its
 /// one-time per-process connection and TCC check before the measured keystroke timestamp starts.
@@ -37,6 +40,7 @@ private let postKeyPrimeMicros: useconds_t = 25_000
 /// verifying the sender's audit token and delivers the hotkey before process exit tears down
 /// the Mach connection.
 private let postKeyFlushMicros: useconds_t = 20_000
+/// Bounds recursive AX tree walks so malformed or cyclic UI hierarchies cannot hang `ax-text`.
 private let maxAccessibilityDepth = 12
 
 /// The private call that names the window behind an Accessibility element; see
@@ -80,6 +84,7 @@ private func copyElement(_ element: AXUIElement, attribute: String) -> AXUIEleme
     return unsafeDowncast(value, to: AXUIElement.self)
 }
 
+/// Fails closed when the expected window or button is missing rather than acting on a sibling.
 private func pressWindowButton(_ attribute: String, label: String, window: CGWindowID, of process: pid_t) {
     guard let element = windowElement(id: window, of: process) else {
         fail("cannot find accessible window \(window) of process \(process); is the screen locked, or the terminal not allowed?")
@@ -91,6 +96,7 @@ private func pressWindowButton(_ attribute: String, label: String, window: CGWin
     guard error == .success else { fail("the \(label) button of window \(window) refused: \(error.rawValue)") }
 }
 
+/// Moves a window via Accessibility so live checks exercise the same reposition events as a drag.
 private func move(window: CGWindowID, of process: pid_t, toX x: Double, y: Double) {
     guard let element = windowElement(id: window, of: process) else {
         fail("cannot find accessible window \(window) of process \(process)")
@@ -229,6 +235,7 @@ private func findTextArea(in element: AXUIElement, depth: Int) -> String? {
     return nil
 }
 
+/// Filters out tiny status-item helpers and hidden zero-alpha windows when checking launcher visibility.
 private func hasPanel(process: Int) -> Bool {
     let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
     return windows.contains { window in

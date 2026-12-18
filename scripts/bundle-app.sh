@@ -10,6 +10,10 @@
 #     ICON_BINARY=... ICON_TIMEOUT=... ICON_KILL_AFTER=... \
 #     LOCAL_SIGNING_NAME=... LOCAL_SIGNING_SETUP=... \
 #     [LOCAL_SIGNING_IDENTITY=...] scripts/bundle-app.sh
+#
+# Environment: expects Xcode (for actool icon compilation), codesign, and timeout;
+# validates APP_BUNDLE is a relative .build/*.app path before any removal.
+# Exit: 0 on valid bundle/check; 1 on guard, icon, release-check, or signing failure; 2 on usage error.
 set -euo pipefail
 
 # Refuse `rm -rf` on anything outside a relative `.build/...*.app` path.
@@ -25,6 +29,7 @@ readonly INFO_PLIST='Resources/Info.plist'
 readonly APP_ICON_ICNS='Resources/AppIcon.icns'
 readonly ICON_CATALOG_REL='.build/app-icon'
 readonly ICON_CATALOG_NAME='Assets.car'
+# `-` is codesign's sentinel for ad-hoc signing when no local identity exists.
 readonly ADHOC_SIGNING_IDENTITY='-'
 
 readonly GREEN=$'\033[0;32m'
@@ -114,6 +119,7 @@ create_bundle() {
 	cp "$icon_catalog" "$app_bundle/Contents/Resources/"
 	cp "$APP_ICON_ICNS" "$app_bundle/Contents/Resources/"
 	cp "${MENU_BAR_ICONS[@]}" "$app_bundle/Contents/Resources/"
+	# Refresh the bundle mtime so Finder invalidates cached icon/metadata after updates.
 	touch "$app_bundle"
 	if [ -f "$entitlements" ]; then
 		cp "$entitlements" "$app_bundle/Contents/Resources/"

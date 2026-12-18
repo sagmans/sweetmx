@@ -9,6 +9,8 @@
 # It fails closed: a name that is no longer in the sources fails the check too,
 # because a stale list would silently pass any program.
 # Usage: scripts/check-release-binary.sh <program>   (make release-check)
+# Environment: requires nm, otool, strings, swift, and repository source directories.
+# Exit: 0 when no dev-only symbols, strings, or frameworks appear; 1 on leaks, stale lists, or errors.
 set -euo pipefail
 
 # Types that exist only in development-only code. A type that was compiled in
@@ -76,6 +78,7 @@ done
 # file, and a file that compiled to nothing is still listed there.
 symbols=$(nm "$program") || fail "cannot read the symbols of $program"
 demangled=$(swift demangle <<<"$symbols") || fail "cannot demangle symbols of $program"
+# Strip `.o` references so object-file debug paths cannot cause false matches on dead files.
 text=$(strings -a - "$program" | grep -v '\.o$') || fail "cannot read $program"
 linked=$(otool -L "$program") || fail "cannot read linked libraries of $program"
 

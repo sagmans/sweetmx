@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # P6 live daily-use safety checks: SIGKILL multi-workspace crash rescue, native
 # macOS full-screen round-trip, per-app rules, and display topology reconciliation;
-# sourced by run.sh.
+# sourced by run.sh. Each check_* function returns 0 on pass and 1 on failure.
 
 # shellcheck source=scripts/wm-live/lib.sh
 [[ -n "${WM_LIVE_LIB_LOADED:-}" ]] || . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib.sh"

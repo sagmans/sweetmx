@@ -1,3 +1,7 @@
+# Primary developer entrypoint for building, testing, linting, bundling, and local
+# installation. Release packaging lives in release.mk to keep the two-file layout
+# pinned by .githooks/pre-commit.d/10-staged-style.
+
 .PHONY: build test wm-scenarios wm-live scratchpad-dogfood release-check benchmark-windows \
         python-policy format format-check swiftformat-version swiftlint-version lint lint-scripts \
         hooks bundle bundle-check run stop status logs install uninstall clean icons \
@@ -35,6 +39,7 @@ ICON_BINARY := $(ICON_BUILD_DIR)/render-icons
 LOCAL_SIGNING_NAME := SweetMX Local Development
 LOCAL_SIGNING_SETUP := scripts/setup-local-signing
 LOCAL_SIGNING_IDENTITY ?=
+# Poll interval and retry cap so `stop` waits for graceful exit and window restore.
 STOP_POLL_SECONDS := 1
 STOP_POLL_LIMIT := 10
 LOG_DIR := $(HOME)/Library/Logs/$(APP_NAME)
@@ -50,6 +55,7 @@ BENCHMARK_FILTER := SweetMXBenchmarks
 BENCHMARK_RESULTS := $(BENCHMARK_SCRATCH)/results.json
 # Binary-size gate reads the shipped release executable, not `-enable-testing`.
 RELEASE_BINARY := $(BUILD_DIR)/$(APP_NAME)
+# Outer cap prevents hung benchmark runs from blocking pre-push indefinitely.
 BENCHMARK_TIMEOUT := 900
 BENCHMARK_RUN = SWEETMX_BENCHMARK=1 SWEETMX_BENCHMARK_BINARY="$(CURDIR)/$(RELEASE_BINARY)" \
 	SWEETMX_BENCHMARK_RESULTS="$(CURDIR)/$(BENCHMARK_RESULTS)" \
@@ -221,6 +227,7 @@ format:
 	@$(MISE_TOOL) run swiftformat -- $(SWIFT_STYLE_PATHS)
 	@echo "$(GREEN)Formatting complete$(NC)"
 
+# Keeps stdout/stderr readable and lets CI log reporters activate when set.
 format-check:
 	@echo "$(BLUE)Checking formatting (SwiftFormat --lint)...$(NC)"
 	@if [ "$$GITHUB_ACTIONS" = "true" ]; then \
@@ -285,6 +292,7 @@ run: stop bundle
 
 # Shell fragment (not sub-make) so `install` runs it mid-recipe without invoking
 # $(MAKE), which would execute real commands during `make -n install`.
+# Matches only the exact SweetMX process name so helpers/scripts are not signaled.
 STOP_APP = if pkill -x "$(APP_NAME)" 2>/dev/null; then \
 	for _ in $$(seq $(STOP_POLL_LIMIT)); do pgrep -x "$(APP_NAME)" >/dev/null || break; sleep $(STOP_POLL_SECONDS); done; \
 	if pgrep -x "$(APP_NAME)" >/dev/null; then \
@@ -334,6 +342,7 @@ include $(RELEASE_MAKEFILE)
 
 # --- Utilities & Clean ---
 
+# Refuse empty V before editing Info.plist so release metadata cannot be blanked.
 version-bump:
 	@if [ -z "$(V)" ]; then \
 		echo "$(RED)Usage: make version-bump V=x.y.z$(NC)"; \
@@ -349,6 +358,8 @@ version-bump:
 	@echo "  git add Resources/Info.plist"
 	@echo "  git commit -s -S -m \"chore: bump version to $(V)\""
 
+# Stop first so cleaning does not delete files under a running app; BUILD_ROOT is
+# locked with `override` above so a caller cannot aim rm -rf outside `.build`.
 clean: stop
 	@echo "$(BLUE)Cleaning build artifacts...$(NC)"
 	@swift package clean 2>/dev/null || true

@@ -8,6 +8,11 @@
 #   scripts/scratchpad-dogfood.sh [scenario-filter...]
 #   DOGFOOD_OUT=/path/to/dir make scratchpad-dogfood
 #   make scratchpad-dogfood SCENARIOS="D01,D05"
+#
+# Environment: requires macOS with Retina display, Screen Recording permission,
+# swift, jq, timeout, stat, id, and tr. DOGFOOD_OUT must stay outside live
+# Application Support/SweetMX and any pre-existing directory must be user-owned 0700.
+# Exit: propagates the debug runner exit status (0 on all passed); 1 on safety or missing-output failures.
 set -euo pipefail
 
 readonly DEFAULT_OUT_DIR='.build/scratchpad-dogfood/latest'
@@ -27,6 +32,8 @@ strip_trailing_slashes() {
 	printf '%s' "$p"
 }
 
+# Resolves the deepest existing ancestor through symlinks while rejecting traversal
+# segments so symlinked or not-yet-created output paths cannot target live user data.
 resolve_canonical_future_path() {
 	local target
 	target=$(strip_trailing_slashes "$1")
@@ -70,6 +77,7 @@ resolve_canonical_future_path() {
 	fi
 }
 
+# Compare lowercased paths because macOS default APFS volumes are case-insensitive.
 assert_outside_live_data() {
 	local candidate live_root
 	candidate=$(printf '%s' "$1" | LC_ALL=C tr '[:upper:]' '[:lower:]')
@@ -79,6 +87,8 @@ assert_outside_live_data() {
 	fi
 }
 
+# Existing output dirs must be user-owned mode 0700 so screenshots and text metrics
+# are never written into a symlinked or shared directory.
 verify_existing_private_dir() {
 	local dir="$1"
 	[[ ! -L "$dir" ]] || fail "refusing symlink output path: $dir"

@@ -1,3 +1,9 @@
+// Read-only kernel-counter profiler for a running SweetMX instance (`make profile-app`).
+// Samples CPU time, idle wakeups, memory footprint, disk I/O, and on-disk data size without
+// signaling or mutating the running app.
+// Usage: swift scripts/profile-app.swift <bundle-id> <seconds> <data-folder-name>
+// Exit: 0 on success; EXIT_FAILURE on bad arguments, missing process, or counter read failure.
+
 import AppKit
 import Darwin
 
@@ -24,6 +30,7 @@ private enum ProfileApp {
 
     /// Below this the window holds too few 0.5 s clipboard polls for a wakeup rate to mean anything.
     private static let minimumSeconds: UInt32 = 2
+    /// Caps one sampling session at 10 minutes so accidental invocations cannot hang forever.
     private static let maximumSeconds: UInt32 = 600
     private static let nanosecondsPerMillisecond = 1_000_000.0
     private static let bytesPerKibibyte = 1024.0
@@ -111,6 +118,7 @@ private enum ProfileApp {
         return proc_pidinfo(pid, PROC_PIDTASKINFO, 0, &info, size) == size ? info.pti_threadnum : nil
     }
 
+    /// Resolves Application Support using the folder name passed by Makefile (`AppDataLocation.folderName`).
     private static func dataFolder(named name: String) -> URL {
         FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent(name, isDirectory: true)

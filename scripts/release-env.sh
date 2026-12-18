@@ -23,6 +23,8 @@
 # Usage (direct CLI, used by `make sign`):
 #   [RELEASE_ENV_FILE=.env] [DEVELOPER_ID=...] [TEAM_ID=...] \
 #     scripts/release-env.sh get <DEVELOPER_ID|TEAM_ID>
+#
+# Exit: 0 when requested key(s) are loaded and valid; 1 on missing, invalid, symlinked, or mismatched values.
 set -euo pipefail
 
 if [ "${_RELEASE_ENV_LOADED:-0}" -ne 1 ]; then

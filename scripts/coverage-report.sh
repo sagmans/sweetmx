@@ -11,6 +11,9 @@
 #   --html          Generate HTML coverage report (opens in browser)
 #   --summary       Show only the summary line
 #   --help          Show this help message
+#
+# Environment: requires swift, xcrun llvm-cov, and jq (for --badge only).
+# Exit: 0 on success; 1 on missing tools/data or test failure; 2 on unknown option.
 set -euo pipefail
 
 readonly GREEN=$'\033[0;32m'
@@ -109,6 +112,7 @@ emit_badge() {
 
 	printf '%s\n' "$badge_json"
 	printf '\nBadge JSON saved to: %s\n' "$BADGE_OUTPUT_PATH" >&2
+	# LC_ALL=C keeps decimal output dot-separated regardless of user locale.
 	LC_ALL=C printf 'Coverage: %.2f%%\n' "$coverage_pct" >&2
 }
 
@@ -152,7 +156,7 @@ main() {
 		}
 	fi
 
-	# Keep stdout clean for machine-readable modes (--json and --badge).
+	# Keep stdout clean for machine-readable modes (--json and --badge); status goes to stderr.
 	if [ "$json_output" = true ] || [ "$badge_output" = true ]; then
 		printf '%sRunning tests with code coverage...%s\n' "$CYAN" "$NC" >&2
 	else

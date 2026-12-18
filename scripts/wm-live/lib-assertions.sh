@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Geometry, frame, display, visibility, and menu-bar indicator assertions for
 # live window manager checks; sourced by run.sh and check modules.
+# Sourced-only library; assertion functions return 0 when matched and 1 otherwise.
 
 [[ -z "${WM_LIVE_ASSERTIONS_LOADED:-}" ]] || return 0
 WM_LIVE_ASSERTIONS_LOADED=1
@@ -157,6 +158,7 @@ hide_two() {
 	! all_on_screen "$1" || fail 'no window is hidden, so the check would prove nothing' || return 1
 }
 
+# Matches the menu bar title and, when provided, the dropdown workspace line.
 indicator_matches() {
 	local title=$1 menu_line=${2:-}
 	query || return 1

@@ -1,3 +1,8 @@
+// Local install/uninstall helper for `~/Applications/SweetMX.app`, kept separate from
+// release packaging so local rebuilds swap atomically and never disturb saved user history.
+// Usage: swift scripts/install-local.swift <check|install|uninstall> <src> <dst> <id> <legacy-id>...
+// Exit: 0 on success; EXIT_FAILURE on guard refusal, running app conflict, or I/O error.
+
 import AppKit
 import Darwin
 
@@ -29,7 +34,9 @@ private enum LocalInstall {
     }
 
     private static let fileManager = FileManager.default
+    /// Unique prefix inside the destination parent so swaps stay on one volume and never collide.
     private static let stagingPrefix = ".sweetmx-install-"
+    /// Restricts staging access to the current user until the atomic swap completes.
     private static let privateDirectoryMode = 0o700
     /// Program, action, source, destination and identifier come first; legacy identifiers follow.
     private static let legacyIdentifiersStart = 5

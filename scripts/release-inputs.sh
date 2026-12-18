@@ -23,6 +23,9 @@
 # `TEAM_ID` and `DEVELOPER_ID` (from `scripts/release-env.sh`) into the hash
 # without writing either identifier to the stamp file, so changing signing
 # identity invalidates any cached notarized bundle.
+#
+# Environment: requires shasum, find, sort, xargs, and TEAM_ID/DEVELOPER_ID via scripts/release-env.sh.
+# Exit: 0 on record/commit/current match; 3 when inputs differ on `current`; 1 on any error.
 set -euo pipefail
 
 script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)

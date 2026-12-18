@@ -1,5 +1,7 @@
 # Signing, notarization, packaging, Homebrew cask, and release targets for SweetMX.
-# Included by Makefile after shared app and path variables are defined. See RELEASE.md.
+# Included exclusively by Makefile after shared app and path variables are defined,
+# preserving the two-file layout pinned by .githooks/pre-commit.d/10-staged-style.
+# See RELEASE.md.
 
 .PHONY: sign verify-sign check-adhoc check-cert notarize check-notarize \
         check-notarize-creds notary-check zip dmg dist preflight tag tag-push \
@@ -107,6 +109,7 @@ HELP_RELEASE = \
 
 # --- Code Signing & Notarization ---
 
+# Fails fast on ad-hoc or local self-signed bundles before distribution steps.
 check-adhoc:
 	@echo "$(BLUE)Checking for ad-hoc signature...$(NC)"
 	@if [ -d "$(APP_BUNDLE)" ]; then \
@@ -146,6 +149,7 @@ sign: bundle check-cert
 	@echo "$(GREEN)Signed: $(APP_BUNDLE)$(NC)"
 	@$(MAKE) verify-sign --no-print-directory
 
+# Prints signing identity details; Gatekeeper rejection is expected until `notarize` staples.
 verify-sign:
 	@echo "$(BLUE)Verifying signature...$(NC)"
 	@echo ""
@@ -182,6 +186,7 @@ notarize: record-release-inputs sign
 	@$(RELEASE_INPUTS_CHECK) commit "$(RELEASE_INPUTS_STAMP)"
 	@echo "$(GREEN)Notarization ACCEPTED!$(NC)"
 
+# Empty prerequisite forces Make to re-check input hashes instead of trusting mtimes.
 FORCE:
 
 # Reuses the existing ticket only when input hashes match; compares contents, not mtimes.
@@ -203,6 +208,7 @@ check-notarize:
 	@echo "$(BLUE)Fetching detailed log...$(NC)"
 	@xcrun notarytool log "$(ID)" --keychain-profile "$$NOTARIZE_PROFILE" 2>/dev/null || echo "$(YELLOW)Log not available yet$(NC)"
 
+# Depends on `sign` so readiness checks inspect a freshly signed bundle.
 notary-check: sign
 	@bash "$(NOTARY_CHECK_SCRIPT)" "$(APP_BUNDLE)"
 
@@ -246,6 +252,7 @@ check-release-tools:
 preflight:
 	@$(RELEASE_PREFLIGHT) all "$(VERSION)" "$(REMOTE_TAG_TIMEOUT)"
 
+# Signed annotated tags are required by release verification and GitHub release creation.
 tag:
 	@echo "$(BLUE)Creating git tag v$(VERSION)...$(NC)"
 	@git tag -s -a "v$(VERSION)" -m "Release v$(VERSION)"
@@ -300,7 +307,7 @@ cask-render:
 	@mkdir -p "$(CASK_RENDER_DIR)"
 	@$(HOMEBREW_CASK_SCRIPT) render "$(CASK_RENDER_DIR)/$(HOMEBREW_CASK_TOKEN).rb"
 
-# Complete pipeline: notes check -> clean -> preflight -> test -> notarize -> release (dist -> tag-push -> GitHub release -> cask).
+# Fails fast on missing notes before `clean` discards build outputs or Apple waits start.
 # Usage: make ship VERSION=1.2.0 NOTES="..." (or NOTES_FILE=CHANGELOG.md)
 ship: check-release-notes clean preflight test notarize release
 	@echo ""

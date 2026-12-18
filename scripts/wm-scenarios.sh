@@ -11,6 +11,8 @@
 # result line by line before committing it: the expected file is the proof.
 # Usage: WM_SCENARIO_TIMEOUT=<s> WM_FUZZ_TIMEOUT=<s> scripts/wm-scenarios.sh
 #        (make wm-scenarios)
+# Environment: requires swift, timeout, diff, grep, WM_SCENARIO_TIMEOUT, and WM_FUZZ_TIMEOUT.
+# Exit: 0 when all scenarios, golden files, fuzzers, and CLI checks pass; 1 on any failure.
 set -euo pipefail
 
 readonly RUN_SECONDS="${WM_SCENARIO_TIMEOUT:?set by make wm-scenarios}"

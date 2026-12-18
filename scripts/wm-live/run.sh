@@ -9,6 +9,8 @@
 # that changes how windows are found, moved or restored; see docs/TESTING.md.
 # Usage: scripts/wm-live/run.sh [check...]   (make wm-live CHECKS="...")
 #        WM_LIVE_EVIDENCE=<folder> sets where the screenshot goes.
+# Environment: requires unlocked macOS session, Accessibility permission, jq, perl, swiftc, screencapture.
+# Exit: 0 when all selected checks pass; 1 on locked screen, missing tool, unknown check, or failure.
 set -euo pipefail
 
 readonly CHECKS=(tile_three tile_and_restore float app_killed sigterm crash permission stopped_app stranded stranded_restart release_program timing hotkeys_defaults hotkeys_reload hotkeys_unbound_text hotkeys_switch_off hotkeys_launcher hotkeys_timing grid_switch zoom_create grid_empty_cell app_search_workspace clipboard_paste_zoomed quit_zoomed_restore close_hidden_sibling sigkill_multi_workspace_rescue native_fullscreen_roundtrip app_rule_placement display_reconcile_smoke multi_display_synced screen_lock_and_overlap_heal)

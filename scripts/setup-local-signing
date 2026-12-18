@@ -16,6 +16,9 @@
 # Safe to run again: it does nothing when the identity already exists.
 # --resolve: create nothing; print the name when exactly one such identity exists, print
 # nothing when none does, and fail on duplicates. `make bundle` uses it to pick the identity.
+#
+# Environment: macOS only; uses /usr/bin/openssl, /usr/bin/codesign, and /usr/bin/security.
+# Exit: 0 when identity exists, is created, or resolves cleanly; 1 on errors, wrong OS, or duplicates.
 set -euo pipefail
 
 # Long-lived on purpose: a new certificate changes the app's identity and resets its grants.

@@ -9,7 +9,7 @@
 --indentstrings false
 --self-required debug,info,notice,warning,error,fault
 
-# Don't format build artifacts / vendored deps
+# Exclude generated build outputs and SwiftPM caches so lint never scans third-party or transient trees.
 --exclude .build
 --exclude .swiftpm
 --exclude DerivedData

@@ -17,6 +17,7 @@ cask "@TOKEN@" do
     strategy :github_latest
   end
 
+  # Matches LSMinimumSystemVersion (macOS 26 Tahoe) in Resources/Info.plist.
   depends_on macos: :tahoe
 
   app "SweetMX.app"

@@ -6,6 +6,10 @@
 # Usage:
 #   scripts/lint-scripts.sh [--] [paths...]   # check all tracked scripts or given paths
 #   scripts/lint-scripts.sh --filter          # filter NUL-delimited repo-relative paths on stdin
+#
+# Environment: resolves exact shellcheck, shfmt, and ruff pins from mise.toml via
+# scripts/mise-tool.sh; refuses symlinks and paths outside the repository root.
+# Exit: 0 when checks pass (or --filter finishes); 1 on lint/pin/target errors; 2 on usage errors.
 set -euo pipefail
 
 # Explicit isolated Ruff rules so host user configs cannot alter hook results.
@@ -127,6 +131,7 @@ if [ "$#" -eq 0 ]; then
 	while IFS= read -r -d '' entry; do
 		mode=${entry%% *}
 		path=${entry#*	}
+		# Restrict to regular git file modes so symlinks and submodules are never linted.
 		case "$mode" in
 		100644 | 100755) ;;
 		*) continue ;;

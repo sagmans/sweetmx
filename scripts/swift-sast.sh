@@ -8,6 +8,8 @@
 # and each one is printed so it stays visible. Any finding, any other scanner
 # error, or a longer gap fails closed.
 # Usage: SWIFT_SCAN_TIMEOUT=<s> scripts/swift-sast.sh <path>...   (make swift-sast)
+# Environment: requires SWIFT_SCAN_TIMEOUT, .semgrep-swift.yml, semgrep, jq, and timeout.
+# Exit: 0 with 0 findings and only short tolerated partial parses; 1 on findings/errors; 2 on usage error.
 set -euo pipefail
 
 readonly CONFIG=.semgrep-swift.yml

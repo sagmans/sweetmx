@@ -12,6 +12,7 @@ let package = Package(
         .executable(name: "SweetMX", targets: ["SweetMX"]),
     ],
     dependencies: [
+        // Reference PNG snapshot assertions guard launcher and uninstall sheet layouts from unintended drift.
         .package(url: "https://github.com/pointfreeco/swift-snapshot-testing", from: "1.19.6"),
     ],
     targets: [
@@ -20,6 +21,7 @@ let package = Package(
             dependencies: ["WMCore", "WMPlatform", "WMControl"],
             path: "Sources/SweetMX",
             swiftSettings: [
+                // App shell, UI, and models are main-actor-bound; default isolation catches cross-actor races at compile time.
                 .defaultIsolation(MainActor.self),
             ]
         ),

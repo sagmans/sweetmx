@@ -7,6 +7,8 @@
 # https://developer.apple.com/documentation/security/resolving-common-notarization-issues
 #
 # Usage: scripts/notary-check.sh <app-bundle>
+# Environment: requires macOS codesign and spctl against a signed .app bundle.
+# Exit: 0 when all checks pass (pre-notarization Gatekeeper warning allowed); 1 on failures or usage errors.
 set -euo pipefail
 
 readonly RED=$'\033[0;31m'
@@ -34,6 +36,7 @@ main() {
 
 	local pass=0 fail=0 warn=0
 	local dvv_out dv_out entitlements
+	# Collect all codesign outputs up front with `|| true` so every check reports in one pass.
 	dvv_out="$(codesign -dvv "$app_bundle" 2>&1 || true)"
 	dv_out="$(codesign -dv "$app_bundle" 2>&1 || true)"
 	entitlements="$(codesign -d --entitlements :- "$app_bundle" 2>&1 || true)"
@@ -118,6 +121,7 @@ main() {
 	printf '\n'
 
 	printf '%s[7/%d] Entitlements Format (must NOT be binary plist)%s\n' "$BLUE" "$TOTAL_CHECKS" "$NC"
+	# Apple notarization rejects binary-encoded entitlements; XML must be embedded instead.
 	if grep -q 'bplist00' <<<"$entitlements"; then
 		printf '%s  ✗ FAIL: Binary plist entitlements detected%s\n' "$RED" "$NC"
 		printf '%s    Fix: Use XML format for entitlements file%s\n' "$YELLOW" "$NC"

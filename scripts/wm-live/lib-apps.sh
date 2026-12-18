@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Launcher shortcut, external window manager conflict, and TextEdit app harness
 # helpers for live window manager checks; sourced by run.sh and check modules.
+# Sourced-only library; functions return 0 on success and 1 on failure.
 
 [[ -z "${WM_LIVE_APPS_LOADED:-}" ]] || return 0
 WM_LIVE_APPS_LOADED=1
@@ -73,6 +74,7 @@ start_textedit() {
 	before=$(pgrep -x "$TEXTEDIT" || true)
 	# A new copy with no saved state: the windows of a copy that already runs stay as they are.
 	open -n -F -a "$TEXTEDIT" "$@"
+	# Diff sorted PID lists so only the newly launched TextEdit instance is tracked and stopped.
 	wait_for "$START_SECONDS" eval "[[ -n \$(comm -13 <(printf '%s\n' $before | sort) <(pgrep -x $TEXTEDIT | sort)) ]]" ||
 		fail "$TEXTEDIT did not start" || return 1
 	after=$(pgrep -x "$TEXTEDIT" | sort)

@@ -10,6 +10,10 @@
 #
 # Usage (sourced by scripts/lint-scripts.sh):
 #   . "$script_dir/mise-tool.sh"
+#
+# Environment: requires offline uv-managed Python >=3.11 for safe TOML parsing
+# and exact pinned tool binaries (via mise bin-paths or PATH).
+# Exit: 0 on match/success; 1 on missing/mismatched pin or invalid mise.toml; 2 on usage errors.
 set -euo pipefail
 
 readonly MISE_CONFIG_REL='mise.toml'
@@ -80,6 +84,7 @@ check_tool_version() {
 		printf '%s\n' "$out" >&2
 		exit 1
 	fi
+	# Restrict to the first output line so multi-line tool banners cannot spoil version equality.
 	actual=$(printf '%s\n' "$out" | sed -n "$sed_expr" | sed -n '1p')
 	if [ "$actual" != "$expected" ]; then
 		echo "mise-tool: $tool version mismatch: expected $expected, got ${actual:-unknown} ($install_hint)" >&2
@@ -143,6 +148,7 @@ _mise_tool_main() {
 	esac
 }
 
+# Guard CLI execution so sibling scripts can source the helper functions without running main.
 if [ "${BASH_SOURCE[0]}" = "$0" ]; then
 	_mise_tool_main "$@"
 fi

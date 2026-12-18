@@ -6,6 +6,8 @@
 # Tests are left out on purpose: their setup repeats so that each test reads
 # on its own, and that repetition is not a maintenance risk.
 # Usage: DUPLICATION_TIMEOUT=<s> scripts/check-duplication.sh <path>...   (make duplication)
+# Environment: requires DUPLICATION_TIMEOUT, lizard, and timeout.
+# Exit: 0 when no duplicate blocks exist; 1 on duplicates, missing tools, or scanner failure; 2 on usage error.
 set -euo pipefail
 
 readonly SCANNER=lizard

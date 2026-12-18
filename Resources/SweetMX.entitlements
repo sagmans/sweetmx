@@ -2,11 +2,11 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-    <!-- Allow app to run with hardened runtime -->
+    <!-- Disable App Sandbox so SweetMX can inspect/control other apps and trash bundles outside a container; hardened runtime is enabled separately during release signing. -->
     <key>com.apple.security.app-sandbox</key>
     <false/>
-    
-    <!-- Required for accessibility features (keyboard shortcuts, window management) -->
+
+    <!-- Authorize Apple Events so SystemFinderTrash can ask Finder to move apps to Trash when administrator approval is needed (matches NSAppleEventsUsageDescription). -->
     <key>com.apple.security.automation.apple-events</key>
     <true/>
 </dict>

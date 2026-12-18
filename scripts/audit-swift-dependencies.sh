@@ -1,5 +1,10 @@
 #!/usr/bin/env bash
-# Query SwiftPM's exact Git revisions because scanners can skip Package.resolved.
+# Query SwiftPM's exact Git revisions against OSV because generic scanners can
+# skip Package.resolved. Fails closed on unpinned revisions, network/TLS errors,
+# malformed responses, or missing result entries.
+#
+# Environment: reads Package.resolved in the current directory; requires jq and curl.
+# Exit: 0 when all pinned revisions have zero advisories; 1 on advisories or errors.
 set -euo pipefail
 
 readonly LOCKFILE=Package.resolved
@@ -22,6 +27,7 @@ if ! jq -e --argjson count "$pin_count" '.queries | length == $count' <<<"$reque
 fi
 
 # A partial or malformed response cannot clear a dependency for push.
+# --disable ignores user ~/.curlrc so local settings cannot alter TLS, proxy, or timeout behavior.
 if ! response=$(curl --disable --silent --show-error --fail --proto '=https' \
 	--connect-timeout "$CONNECT_SECONDS" --max-time "$REQUEST_SECONDS" \
 	--header 'Content-Type: application/json' --data-binary "$request" "$ADVISORY_URL") ||

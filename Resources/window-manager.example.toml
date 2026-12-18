@@ -148,7 +148,8 @@ Z = [15, 1]
 "opt+z" = "goto Z"
 "opt+shift+z" = "send Z"
 
-# Trackpad gestures (4-finger swipes move across the grid naturally; 4/5-finger pinches zoom).
+# Trackpad gestures (4-finger swipes move across the grid naturally; 4- or 5-finger
+# pinches zoom because macOS pinches often include the thumb plus four fingers).
 # Disable macOS's conflicting 4-finger gestures under System Settings -> Trackpad -> More Gestures.
 "swipe-left-4" = "grid right"
 "swipe-right-4" = "grid left"

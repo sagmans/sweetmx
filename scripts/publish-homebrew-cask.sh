@@ -37,6 +37,9 @@
 # release builds: when it is set, the address in the cask must end with that
 # name, in every mode. Its content is compared only when the file is there,
 # so the same call works in the release pipeline and later from a clean clone.
+#
+# Environment: requires curl, shasum, codesign, xcrun stapler, git, timeout, and brew (for check).
+# Exit: 0 on success (including unchanged tap); 1 on any validation, trust, downgrade, or git error.
 set -euo pipefail
 
 script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)

@@ -17,6 +17,9 @@
 # wraps it. <work-parent> is where the private folder is made. <answer-file>
 # and the two environment values go to scripts/notarize-artifact.sh unchanged.
 # `DEVELOPER_ID` is loaded via `scripts/release-env.sh` (environment or `.env`).
+#
+# Environment: requires diskutil, codesign, timeout, NOTARIZE_PROFILE, NOTARIZE_TIMEOUT, and DEVELOPER_ID.
+# Exit: 0 when signed, notarized, stapled, and moved to output; 1 on any failure or usage error.
 set -euo pipefail
 
 readonly BUNDLE_SUFFIX='.app'

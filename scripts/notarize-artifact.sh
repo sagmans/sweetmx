@@ -23,6 +23,9 @@
 # <staple-target> is what receives the ticket. For the disk image it is the
 # submitted file. For the app it is the bundle, because Apple takes an archive
 # of the bundle but a ticket cannot be attached to an archive.
+#
+# Environment: requires xcrun notarytool/stapler, jq, NOTARIZE_PROFILE, and NOTARIZE_TIMEOUT.
+# Exit: 0 when Accepted, stapled, and validated; 1 on any submission, parse, staple, or usage error.
 set -euo pipefail
 
 # Apple's answer is read as JSON, not as text: the JSON field names are a

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # P4 live workspace grid, zoom, App Search, Clipboard History, and quit-restore
-# checks; sourced by run.sh.
+# checks; sourced by run.sh. Each check_* function returns 0 on pass and 1 on failure.
 
 # shellcheck source=scripts/wm-live/lib.sh
 [[ -n "${WM_LIVE_LIB_LOADED:-}" ]] || . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib.sh"
