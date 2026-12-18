@@ -26,4 +26,4 @@ fi
 
 export MISE_IGNORED_CONFIG_PATHS="${MISE_IGNORED_CONFIG_PATHS:+$MISE_IGNORED_CONFIG_PATHS:}$repo_root"
 exec uv --no-config run --offline --no-project --managed-python --python '>=3.11' \
-	python -I "$checker" "$@"
+	python -I -B "$checker" "$@"
