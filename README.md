@@ -45,6 +45,37 @@ step 3. The first launch of SweetMX copies your data; see
 [Moving from Bitekey or AppleBox](#moving-from-bitekey-or-applebox), step 4
 onward.
 
+### Update checks
+
+SweetMX checks for new releases at most once a day and on demand via
+**Updates → Check for Updates Now** in the menu bar. Notices never download or
+install anything: Homebrew installs get `brew upgrade --cask sweetmx`, and
+disk-image installs get a link to the GitHub release page.
+
+**What SweetMX sends:** one unauthenticated HTTPS `HEAD` request to
+`https://github.com/sagmans/sweetmx/releases/latest` using an ephemeral session
+(no cookies, cache, or credentials), fixed headers (`User-Agent: SweetMX`,
+`Accept: */*`, `Accept-Language: *`, `Accept-Encoding: identity`,
+`Cache-Control: no-cache`), no redirect following, a 10-second timeout, a
+128-byte `Location` header cap, and a 4 KiB response limit. It reads only the
+redirect target matching
+`https://github.com/sagmans/sweetmx/releases/tag/v<major>.<minor>.<patch>` and
+sends nothing about you, your Mac, your macOS version, your locale, or your
+installed SweetMX version (GitHub sees only standard network transport metadata
+such as your IP address).
+
+**How to turn it off:** uncheck **Updates → Check for Updates Automatically**
+in the SweetMX menu, or run:
+
+```bash
+defaults write com.sagmans.sweetmx UpdateCheck.enabled -bool false
+```
+
+When turned off, SweetMX makes no network requests unless you explicitly click
+**Check for Updates Now**. Failed, malformed, or oversized responses leave the
+menu unchanged and are logged once per repeated failure reason until a check
+succeeds.
+
 ## Building
 
 SweetMX requires macOS 26 or later and Swift 6.2 or later.
@@ -163,13 +194,14 @@ and `make profile-app`.
   and
   [Resources/window-manager.example.toml](Resources/window-manager.example.toml).
 - **Menu bar & Glass Panel:** Runs without a Dock icon (`LSUIElement`),
-  manages **Global Shortcuts**, **Window Manager**, **Launch at Login**, and
-  **Relaunch to Enable Paste** when needed, and dismisses with `Esc`.
+  manages **Global Shortcuts**, **Window Manager**, **Launch at Login**,
+  **Updates**, and **Relaunch to Enable Paste** when needed, and dismisses with
+  `Esc`.
 
 ## Project Structure
 
 - `Sources/SweetMX/` - `@MainActor` app shell, launcher UI, search, settings,
-  clipboard, scratchpad, uninstall, and WM bridge.
+  clipboard, scratchpad, uninstall, updates, and WM bridge.
 - `Sources/WMCore/` - Foundation-only window manager state, reducer, layout
   math, session replay, and TOML config parser.
 - `Sources/WMPlatform/` - Nonisolated Accessibility engine, display topology,

@@ -8,6 +8,13 @@ Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- Notice-only release update checks (at most daily and on demand from
+  **Updates → Check for Updates Now**), with an opt-out menu switch, silent
+  single-log failure handling, zero telemetry, and tailored instructions for
+  Homebrew (`brew upgrade --cask sweetmx`) and disk-image installs
+
 ## [1.2.5] - 2026-12-16
 
 ### Changed

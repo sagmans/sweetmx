@@ -125,3 +125,30 @@ runs without weakening macOS protections:
   notarize and staple both the app and `.dmg`, pass `make release-check`, and
   verify the GitHub `.dmg` signature and ticket before publishing the Homebrew
   cask.
+
+## Update check security and privacy model
+
+SweetMX's release update check is notice-only and fails closed at every network
+and parsing boundary:
+
+- **Fixed HTTPS endpoint and system TLS:** Requests target only
+  `https://github.com/sagmans/sweetmx/releases/latest` over `HEAD` using the
+  system's default TLS trust evaluation (TLS 1.2 minimum, no certificate or
+  ATS exceptions).
+- **Minimal stateless requests:** Each check uses a transient ephemeral
+  `URLSession` (no cookies, disk cache, or credential storage) with fixed
+  minimal headers (`User-Agent: SweetMX`, `Accept: */*`,
+  `Accept-Language: *`, `Accept-Encoding: identity`, and
+  `Cache-Control: no-cache`), sending no user, host, OS, locale, or installed
+  app version data. Disabling automatic checks performs zero network requests.
+- **Unfollowed redirects and zero-body reads:** Redirects are inspected and
+  never followed, cookies are discarded, zero body bytes are read, responses
+  require a redirect status with a `Location` header at most 128 bytes (4 KiB
+  content-length cap) within a 10-second timeout.
+- **Strict version allowlist and safe destinations:** Only `Location` targets
+  matching
+  `https://github.com/sagmans/sweetmx/releases/tag/v<major>.<minor>.<patch>`
+  are accepted (no prereleases, query strings, fragments, or external hosts).
+  Release page URLs are constructed from the constant prefix plus the
+  validated version, and Homebrew upgrade commands require a validated local
+  Caskroom symlink receipt.

@@ -34,7 +34,7 @@ links are absent from Release builds.
 
 | Domain | Codebase | Authoritative Doc |
 | --- | --- | --- |
-| App, Launcher, Search & Settings | `Sources/SweetMX/` (core shell, models, search, settings, UI, seams) | [README.md](README.md), [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) |
+| App, Launcher, Search, Settings & Updates | `Sources/SweetMX/` (core shell, models, search, settings, `Updates/`, UI, seams) | [README.md](README.md), [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) |
 | Clipboard History | `Sources/SweetMX/Clipboard/`, `Sources/SweetMX/UI/` | [docs/CLIPBOARD.md](docs/CLIPBOARD.md) |
 | Quick Scratchpad | `Sources/SweetMX/Scratchpad/` (`Dogfood/` `#if DEBUG`) | [docs/SCRATCHPAD.md](docs/SCRATCHPAD.md), [docs/SCRATCHPAD-DOGFOOD.md](docs/SCRATCHPAD-DOGFOOD.md) |
 | App Uninstall | `Sources/SweetMX/Uninstall/`, `Sources/SweetMX/Protocols/`, `Sources/SweetMX/System/` | [docs/UNINSTALL.md](docs/UNINSTALL.md) |

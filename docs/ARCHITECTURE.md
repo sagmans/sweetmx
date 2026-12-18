@@ -47,6 +47,9 @@ routes to the isolated dogfood runner instead of `AppDelegate`.
    status bar menu. `ScratchpadController` initializes lazily on first open.
 5. **Window manager:** Attach `#if DEBUG` control-socket hooks and start
    `WindowManagerController` if tiling is enabled.
+6. **Update checks:** Start `UpdateController` last (after `AppSettingsStore`
+   replays settings) with a 15 s launch settle delay; guarantees zero network
+   requests when `UpdateCheck.enabled` is `false`.
 
 ### Exit Flush Order
 
@@ -55,7 +58,7 @@ even when tiling is off:
 
 1. Stop `WindowManagerController` and restore managed windows to connected
    displays.
-2. Unregister global shortcuts via `HotkeyManager`.
+2. Stop `UpdateController` and unregister global shortcuts via `HotkeyManager`.
 3. Flush Quick Scratchpad edits and geometry before syncing `AppSettingsStore`
    from `UserDefaults`, then flush clipboard history and recent app launches.
 
@@ -91,6 +94,7 @@ and protocols below coordinators and views:
 | --- | --- |
 | `Sources/SweetMX/Protocols/` & `System/` | Protocol seams above AppKit/Foundation globals; `FileSystemProtocol` owns local/standardized URL and ancestor symlink checks |
 | `Sources/SweetMX/Settings/` | Pure `AppSettingsSnapshot` and `AppSettingsReconciler` below `AppSettingsStore` (`PrivateFileStore`) and `LegacyDataMigration` |
+| `Sources/SweetMX/Updates/` | Strict `ReleaseVersion` and zero-body `HEAD` `UpdateFetcher.swift` below `InstallSource` (reusing `HomebrewReceipt.findCaskToken`), `UpdateController`, and `UpdateMenu` |
 | `Sources/SweetMX/Search/` | Pure `FuzzyMatcher` and scan roots below FSEvents monitoring, `ApplicationIndexer`, locked `SearchService`, and `RecentApplicationsStore` |
 | `Sources/SweetMX/Clipboard/` | Retention limits and external SHA-256 image storage below `ClipboardHistoryStore`, `@MainActor ClipboardManager`, and replay ([CLIPBOARD.md](CLIPBOARD.md)) |
 | `Sources/SweetMX/Scratchpad/` | Pure UTF-16 `Markdown*` parsers below TextKit 1 viewport styling, `.string`-only pasteboard isolation, `ScratchpadStore`, and `#if DEBUG` `Dogfood/` ([SCRATCHPAD.md](SCRATCHPAD.md)) |
@@ -130,6 +134,9 @@ All durable user files live under `~/Library/Application Support/SweetMX/`
 | `Uninstall.enabled` | `Bool` | Yes | Enables `Cmd+U` / **Uninstall…** in app search |
 | `WindowManager.tiling` | `Bool` | Yes | Enables tiling window manager on launch |
 | `WindowManager.gestureGuidanceShown` | `Bool` | Yes | One-time trackpad conflict banner flag |
+| `UpdateCheck.enabled` | `Bool` | Yes | Enables automatic at-most-daily release checks (defaults to `true`) |
+| `UpdateCheck.lastCheckedAt` | `Double` | No (local cadence) | Epoch timestamp enforcing at-most-daily automatic checks |
+| `UpdateCheck.lastKnownVersion` | `String` | No (local cache) | Cached canonical version shown on launch while auto-checks are enabled |
 
 For trust boundaries, threat controls, and storage hardening details across all
 subsystems, see [SECURITY.md](../SECURITY.md).
