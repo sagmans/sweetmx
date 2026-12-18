@@ -1,3 +1,8 @@
+// Clipboard history result row and per-row thumbnail wrapper for the launcher list.
+//
+// Separates pure row rendering (`ClipRow`) from `ClipboardImageCache` observation (`ThumbnailClipRow`)
+// so each finished decode redraws only its matching image row instead of the entire list.
+
 import SwiftUI
 
 /// One clipboard result: a kind badge or image thumbnail, the highlighted first line of the clip, and
@@ -71,6 +76,7 @@ struct ClipRow: View, Equatable {
         isSelected ? Color.primary : DesignTokens.Palette.badge(for: data.kind)
     }
 
+    /// Compares thumbnails by identity because decoded cache images are immutable once stored.
     static func == (lhs: ClipRow, rhs: ClipRow) -> Bool {
         lhs.data == rhs.data && lhs.isSelected == rhs.isSelected && lhs.thumbnail === rhs.thumbnail && lhs.reference == rhs.reference
     }

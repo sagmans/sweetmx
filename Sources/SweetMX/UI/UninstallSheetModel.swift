@@ -1,3 +1,8 @@
+// Observable presentation state machine for the uninstall confirmation and result sheets.
+//
+// Isolates row selection, size aggregation, path sanitization, and Trash execution coordination from
+// SwiftUI views and AppKit panels so uninstall policy stays testable without rendering UI.
+
 import Foundation
 import Observation
 
@@ -13,8 +18,11 @@ final class UninstallSheetModel {
     enum Phase: Equatable {
         /// Resolving the app and scanning its related files.
         case scanning
+        /// Scan finished (either selectable or blocked/refused); awaiting user action.
         case ready
+        /// Trash executor is running; cancellation and sheet dismissal are inhibited.
         case moving
+        /// Executor returned outcomes; sheet closes if all moved or displays `UninstallResultView`.
         case finished
     }
 
@@ -241,6 +249,7 @@ final class UninstallSheetModel {
         let installedApps = dependencies.installedApps()
         let workspace = dependencies.workspace
         loadTask = Task { [weak self] in
+            // `UninstallInspection.resolve` throws only `CancellationError` when the sheet closes early.
             guard let resolved = try? await UninstallInspection.resolve(path: path, resolver: resolver) else { return }
             switch resolved {
             case let .failure(refusal):
@@ -252,6 +261,7 @@ final class UninstallSheetModel {
                 // Asked on the main actor between the two disk steps: the workspace is a main-actor seam,
                 // and the answer needs the bundle ID only the resolver knows.
                 let copies = workspace.urlsForApplications(withBundleIdentifier: target.bundleID)
+                // `UninstallInspection.inspect` throws only `CancellationError` between disk steps.
                 guard let report = try? await UninstallInspection.inspect(
                     target, library: library, fileSystem: fileSystem, installedApps: installedApps, registeredCopies: copies
                 ), !Task.isCancelled, let self else { return }
@@ -344,6 +354,7 @@ final class UninstallSheetModel {
         launcher.uninstall.finish(isShown ? [] : results)
         guard isShown else {
             onFinishedWithoutSheet()
+            // When closed, reveal the app directly because the sheet's Finder button is unavailable.
             if !launcher.isPresented, let app = results.first(where: \.isApp),
                app.outcome == .notMoved(.finderConsentRefused)
             {

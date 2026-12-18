@@ -1,3 +1,8 @@
+// Launcher footer displaying mode-aware keyboard hints or the active status feedback line.
+//
+// Swaps hints out whenever a status message is active so transient errors and guidance never
+// compete with stale shortcut instructions.
+
 import SwiftUI
 
 /// Key hints for the current mode, replaced by a status line when there is feedback to give.
@@ -38,6 +43,7 @@ struct FooterBar: View {
                 KeyCapHint(keys: [.symbol(DesignTokens.Symbol.optionKey), .symbol(DesignTokens.Symbol.returnKey)], action: DesignTokens.Copy.actionCopy)
             }
         }
+        // Advertise ⌘U only when uninstall is enabled and an app row is highlighted.
         if model.uninstall.isEnabled, model.selectedAppPath != nil {
             KeyCapHint(keys: [.text(DesignTokens.Copy.uninstallKeyCap, spokenAs: DesignTokens.Copy.uninstallKeySpoken)], action: DesignTokens.Copy.actionUninstall)
         }
@@ -55,6 +61,7 @@ struct FooterBar: View {
         .foregroundStyle(style.color)
         // The message rises into place so a failure is noticed; Reduce Motion gets a plain fade.
         .transition(DesignTokens.motion(.offset(y: DesignTokens.Motion.errorRise).combined(with: .opacity), reduceMotion: reduceMotion))
+        // Combine icon and text so VoiceOver reads one status announcement instead of a symbol name first.
         .accessibilityElement(children: .combine)
     }
 

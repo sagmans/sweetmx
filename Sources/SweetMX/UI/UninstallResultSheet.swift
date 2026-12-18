@@ -1,3 +1,8 @@
+// Post-move outcome sheet rendered when an uninstall leaves one or more items behind.
+//
+// Reuses `UninstallRowLayout` inside the same sheet host so users see moved and unmoved items
+// alongside the exact reason and a Finder reveal action for anything still on disk.
+
 import SwiftUI
 
 /// What happened to each item after a move that left something behind, so the person knows exactly
@@ -23,6 +28,7 @@ struct UninstallResultView: View {
                         UninstallResultRow(result: result, model: model)
                     }
                 }
+                // Shrink-wrap short result lists instead of reserving `uninstallResultListMaxHeight`.
                 .onGeometryChange(for: CGFloat.self, of: \.size.height) { contentHeight = $0 }
             }
             .frame(height: min(contentHeight, DesignTokens.Metrics.uninstallResultListMaxHeight))

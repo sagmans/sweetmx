@@ -1,3 +1,8 @@
+// Uninstall sheet copy, byte-size formatting, layout limits, colors, and SF Symbols.
+//
+// Keeps every destructive prompt sentence and exhaustive domain-enum mapping in one place so new
+// refusal, lock, or result reasons fail to compile until given explicit user-facing wording.
+
 import Foundation
 import SwiftUI
 
@@ -264,6 +269,7 @@ extension DesignTokens.Palette {
 }
 
 extension DesignTokens.Symbol {
+    /// SF Symbols distinguishing selectable state, locks, Trash success, failures, and blocked removals.
     static let uninstallChecked = "checkmark.square.fill"
     static let uninstallUnchecked = "square"
     static let uninstallLocked = "lock.fill"

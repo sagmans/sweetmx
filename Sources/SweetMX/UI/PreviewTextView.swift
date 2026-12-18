@@ -1,3 +1,8 @@
+// AppKit-backed read-only text preview with incremental fuzzy-match highlight updates.
+//
+// Avoids rebuilding attributed strings up to 256 KiB on every search keystroke and inherits
+// `ClipboardSourceTextView` so copies made from the preview stay attributed to SweetMX.
+
 import AppKit
 import SwiftUI
 
@@ -24,6 +29,7 @@ struct PreviewTextView: NSViewRepresentable {
     func makeNSView(context: Context) -> NSScrollView {
         // The factory wires size tracking between the scroll view, text view and container, which is easy
         // to get subtly wrong by hand and shows up as text that never wraps or never scrolls.
+        // Use `ClipboardSourceTextView` so copies from this non-activating pane tag `.clipSource`.
         let scrollView = ClipboardSourceTextView.scrollableTextView()
         scrollView.drawsBackground = false
         scrollView.hasVerticalScroller = true
@@ -36,6 +42,7 @@ struct PreviewTextView: NSViewRepresentable {
         }
         textView.isEditable = false
         textView.isSelectable = true
+        // Plain text keeps stored clip content from rendering embedded rich-text styles or attachments.
         textView.isRichText = false
         textView.drawsBackground = false
         textView.textContainerInset = DesignTokens.PreviewText.inset
@@ -86,6 +93,7 @@ struct PreviewTextView: NSViewRepresentable {
                 return
             }
 
+            // Batch restyles into one editing transaction so large clips trigger only a single layout pass.
             storage.beginEditing()
             for range in shownRanges {
                 storage.setAttributes(styles.base, range: range)

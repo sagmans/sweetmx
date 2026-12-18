@@ -1,3 +1,8 @@
+// Clipboard preview pane showing metadata header, image decode states, and selectable text.
+//
+// Reads the active clip by ID so the detail view tracks list selection and defers heavy work
+// (image decoding, character counting, and large attributed string rebuilds) away from keystrokes.
+
 import SwiftUI
 
 /// The clip detail shown beside the list: a header with kind, time and size, then the full text or image.
@@ -18,6 +23,7 @@ struct ClipPreviewPane: View {
     /// state reads the cache again.
     @State private var imageLoads = 0
 
+    /// Guards against transient index drift while async search results swap `model.clips.rows`.
     private var selectedRow: ClipRowData? {
         guard let index = model.selection, model.clips.rows.indices.contains(index) else { return nil }
         return model.clips.rows[index]
@@ -168,6 +174,7 @@ private final class CharacterCountMemo {
     /// and cannot outgrow the history it describes.
     private static let limit = ClipboardHistoryLimits.itemCount
 
+    /// Drops all counts at capacity instead of tracking LRU order; recounting is rare and bounded.
     func characters(in item: ClipboardItem) -> Int {
         if let known = counts[item.id] {
             return known

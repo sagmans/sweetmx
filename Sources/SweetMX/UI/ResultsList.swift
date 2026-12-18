@@ -1,3 +1,8 @@
+// Scrolling launcher results list with section headers, context menus, and selection capsule.
+//
+// Keeps row views pure and `Equatable` by isolating selection tracking, scroll following, pointer
+// hit targets, and VoiceOver phrasing in this container.
+
 import SwiftUI
 
 /// The scrolling result list with one glass selection capsule that glides between rows.

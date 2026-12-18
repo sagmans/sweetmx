@@ -19,6 +19,7 @@ struct UninstallNoticeStack: View {
                     UninstallNoticeView(notice: notice, model: model)
                 }
             }
+            // Shrink-wrap short notice stacks instead of reserving `maxHeight` of blank space.
             .onGeometryChange(for: CGFloat.self, of: \.size.height) { contentHeight = $0 }
         }
         .frame(height: min(contentHeight, maxHeight))
@@ -39,6 +40,7 @@ struct UninstallRowList: View {
                     section(DesignTokens.Copy.uninstallSelectableSection, locked: false)
                     section(DesignTokens.Copy.uninstallLockedSection, locked: true)
                 }
+                // Shrink-wrap short lists instead of reserving `maxHeight` of blank space.
                 .onGeometryChange(for: CGFloat.self, of: \.size.height) { contentHeight = $0 }
             }
             .frame(height: min(contentHeight, maxHeight))
@@ -97,6 +99,7 @@ private struct UninstallRowView: View {
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(spokenLabel)
         .accessibilityValue(spokenState)
+        // Omit `.isToggle` on locked rows so VoiceOver never implies they can be checked.
         .accessibilityAddTraits(row.isLocked ? [] : .isToggle)
         .accessibilityActions {
             // A locked row cannot change, so it offers no action that would do nothing.
@@ -167,10 +170,12 @@ private struct UninstallNoticeView: View {
             case let .homebrew(command):
                 Text(command)
                     .font(DesignTokens.Typography.uninstallCommand)
+                    // Allow direct copying since SweetMX does not invoke Homebrew itself.
                     .textSelection(.enabled)
             case let .vendorUninstaller(_, page):
                 Button(DesignTokens.Copy.uninstallOpenInstructions) { model.openInstructions(page) }
                     .buttonStyle(.link)
+                    // Avoid closing the sheet via `leave()` during scanning or an active move.
                     .disabled(model.phase != .ready)
             case .blocked:
                 EmptyView()

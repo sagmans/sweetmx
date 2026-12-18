@@ -1,3 +1,8 @@
+// Asynchronous application icon and dominant-color cache for launcher rows and preview headers.
+//
+// Keeps disk icon lookups and 16x16 bitmap averaging off the main actor so list scrolling and search
+// typing stay responsive while injected providers run synchronously for deterministic snapshots.
+
 import AppKit
 import SwiftUI
 
@@ -19,7 +24,8 @@ nonisolated struct SystemAppIconProvider: AppIconProviding {
 /// `@unchecked Sendable` is safe because `inFlight` is only touched through `inFlightQueue`, and the
 /// remaining properties are immutable or NSCache, which is documented as thread-safe.
 final nonisolated class AppIconCache: @unchecked Sendable {
-    /// Posted on the main queue when an icon finishes loading, so views showing the placeholder can redraw.
+    /// Posted on the main queue when an icon or its derived average color finishes loading, so views
+    /// showing the placeholder or missing glow can redraw.
     static let didLoad = Notification.Name("sweetmx.appIconCache.didLoad")
     /// Key of the bundle path in the load notification's user info.
     static let pathKey = "bundlePath"
@@ -41,6 +47,7 @@ final nonisolated class AppIconCache: @unchecked Sendable {
     /// block or re-trigger icon loading. The box lets "icon has no usable color" be cached too.
     private let averages = NSCache<NSString, AverageColorBox>()
 
+    /// Reference wrapper required by `NSCache` so an icon with no usable color stays distinct from a cache miss.
     private final class AverageColorBox {
         let color: Color?
         init(_ color: Color?) {
@@ -48,6 +55,7 @@ final nonisolated class AppIconCache: @unchecked Sendable {
         }
     }
 
+    /// Shared empty image (zero representations) returned while loading so views show the fallback symbol without allocating.
     private let placeholder: NSImage
 
     init(loader: AppIconProviding) {
@@ -93,6 +101,7 @@ final nonisolated class AppIconCache: @unchecked Sendable {
         return nil
     }
 
+    /// Computes the average color off-main, sharing `inFlight` with icon loads via `inFlightAveragePrefix`.
     private func scheduleAverageIfNeeded(bundlePath: String, icon: NSImage) {
         let key = Self.inFlightAveragePrefix + bundlePath
         let shouldStart = inFlightQueue.sync { inFlight.insert(key).inserted }
@@ -174,6 +183,7 @@ final nonisolated class AppIconCache: @unchecked Sendable {
         }
     }
 
+    /// Enqueues one background icon load per path; `notify: false` avoids redraw storms during prewarming.
     private func scheduleLoadIfNeeded(bundlePath: String, notify: Bool) {
         let shouldStart = inFlightQueue.sync { () -> Bool in
             if inFlight.contains(bundlePath) {

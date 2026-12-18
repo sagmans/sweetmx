@@ -1,3 +1,8 @@
+// Sheet presenter and keyboard router for the uninstall confirmation and result flows.
+//
+// Translates key events outside `UninstallSheetModel` so the model stays free of AppKit window
+// APIs, and enforces ⌘Return (never plain Return) for destructive confirmation.
+
 import AppKit
 import OSLog
 import SwiftUI

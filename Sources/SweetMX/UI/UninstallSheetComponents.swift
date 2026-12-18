@@ -1,7 +1,9 @@
-import SwiftUI
+// Shared building blocks for uninstall confirmation and result sheets.
+//
+// Accepts plain values rather than `UninstallSheetModel` so notice boxes and row layouts render
+// identically across confirmation, refusal, and partial-failure states.
 
-// The building blocks the confirmation and result sheets share. They take plain values, never the
-// sheet model, so each one draws the same way for every state that fills it.
+import SwiftUI
 
 /// How strongly a notice speaks: a fact, a caution, or the reason nothing can move.
 enum UninstallNoticeSeverity {
@@ -91,7 +93,7 @@ struct UninstallRowLayout: View {
                 .frame(width: DesignTokens.Metrics.uninstallMarkWidth)
                 .accessibilityHidden(true)
             if let kind {
-                // A kind column, like the spec's sheet, so paths line up and each row takes two lines.
+                // A fixed kind column aligns paths across rows and keeps each row compact at two lines.
                 VStack(alignment: .leading, spacing: DesignTokens.Metrics.uninstallLineSpacing) {
                     Text(kind)
                         .font(DesignTokens.Typography.uninstallRowTitle)

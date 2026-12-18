@@ -1,3 +1,8 @@
+// Non-activating glass sheet host shared by launcher confirmation prompts.
+//
+// Centralizes window flags, key-monitor lifecycle, and Escape handling so clipboard and uninstall
+// sheets behave consistently without pulling SweetMX in front of the user's active application.
+
 import AppKit
 import SwiftUI
 
@@ -56,6 +61,7 @@ final class ConfirmationSheetPanel: NSPanel {
         sheet.isOpaque = false
         sheet.backgroundColor = .clear
         sheet.isMovable = false
+        // Keep ownership under ARC until `beginSheet`'s completion block finishes cleanup.
         sheet.isReleasedWhenClosed = false
 
         let host = NSHostingView(rootView: content(sheet))
@@ -65,6 +71,7 @@ final class ConfirmationSheetPanel: NSPanel {
         sheet.setContentSize(host.fittingSize)
 
         guard let monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown, handler: { [weak sheet] event in
+            // Scope interception strictly to this sheet so unrelated windows keep their keystrokes.
             guard let sheet, event.window === sheet else { return event }
             return keyHandler(event, sheet) ? nil : event
         }) else { return false }

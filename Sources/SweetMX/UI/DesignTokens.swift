@@ -1,3 +1,8 @@
+// Shared launcher copy, layout geometry, color palette, and motion tokens.
+//
+// Lives beneath both models and views so sizes, timing, and user-facing strings stay synchronized
+// across the app shell and SwiftUI surface without cross-module duplication.
+
 import AppKit
 import Foundation
 import SwiftUI
@@ -46,7 +51,7 @@ enum DesignTokens {
         static let launchTimeout: Duration = .seconds(10)
     }
 
-    /// Geometry of the launcher panel and its rows (spec section 4, "Layout"). One home keeps the panel,
+    /// Geometry of the launcher panel and its rows. One home keeps the panel,
     /// the list and the preview agreeing on sizes instead of each view guessing its own.
     enum Layout {
         /// Panel size while searching apps; narrower because there is no preview pane.
@@ -72,7 +77,7 @@ enum DesignTokens {
         static let verticalAnchor: CGFloat = 1.0 / 3.0
     }
 
-    /// Colors for tint, highlight and clip kinds (spec section 4, "Palette"). Semantic names let a theme
+    /// Colors for tint, highlight and clip kinds. Semantic names let a theme
     /// change happen here without touching views.
     enum Palette {
         /// Accent fill of apps mode: the deep violet behind the bonbon in the app icon (dark value; the
@@ -121,6 +126,7 @@ enum DesignTokens {
         @inline(never)
         static func dynamicNSColor(_ swatch: DesignTokens.DynamicRGBA) -> NSColor {
             NSColor(name: nil) { appearance in
+                // Include high-contrast aqua variants so Increase Contrast keeps the matching light/dark swatch.
                 let isDark = appearance.bestMatch(from: [.darkAqua, .aqua, .accessibilityHighContrastDarkAqua, .accessibilityHighContrastAqua])
                     .map { $0 == .darkAqua || $0 == .accessibilityHighContrastDarkAqua } ?? false
                 let value = isDark ? swatch.dark : swatch.light
@@ -150,7 +156,7 @@ enum DesignTokens {
         }
     }
 
-    /// Animation timing and travel (spec section 4, "Motion"). Springs are `Animation` values and plain
+    /// Animation timing and travel. Springs are `Animation` values and plain
     /// durations are `Double` seconds because SwiftUI animations take seconds; distances are points.
     enum Motion {
         /// Spring for presenting the panel and morphing it between modes. Kept as a `Spring` so the shell

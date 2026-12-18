@@ -1,3 +1,8 @@
+// Off-main-actor LRU cache for downsampled clipboard thumbnails and preview images.
+//
+// Decodes ImageIO bitmaps eagerly at display size so SwiftUI never runs multi-megabyte decodes on
+// the main thread during selection changes, and avoids `NSCache` purge-and-redecode loops.
+
 import AppKit
 import ImageIO
 import OSLog
@@ -6,8 +11,11 @@ import Synchronization
 /// What the cache holds for a clip image right now. A view tells "still decoding" from "cannot be
 /// decoded", because an empty pane reads as loading while a failure must say so.
 nonisolated enum ClipImageLookup {
+    /// Background decoding has not finished yet; render nothing so the pane reads as loading.
     case pending
+    /// Downsampled bitmap paired with the clip's original post-EXIF pixel dimensions.
     case ready(ClipPreviewImage)
+    /// Missing file, unreadable bytes, or unsupported image data; cached so redraws do not retry.
     case unavailable
 }
 
@@ -116,6 +124,7 @@ final nonisolated class ClipboardImageCache: @unchecked Sendable {
     }
 
     private let state: Mutex<State>
+    /// Runs at `.userInitiated` because preview and thumbnail decodes sit directly behind user selection.
     private let decodeQueue = DispatchQueue(label: "sweetmx.clipImages.decode", qos: .userInitiated)
 
     /// Thumbnails keep one entry per clip the history can hold, so scrolling the whole list never
@@ -232,7 +241,9 @@ final nonisolated class ClipboardImageCache: @unchecked Sendable {
     /// decode again during the first draw, on the main thread.
     private static func downsample(source: CGImageSource, maxPixelSize: CGFloat) -> NSImage? {
         let options: [CFString: Any] = [
+            // Generate from full pixel data so stale or missing embedded thumbnails never blur previews.
             kCGImageSourceCreateThumbnailFromImageAlways: true,
+            // Bake EXIF rotation into the bitmap so displayed dimensions match `displayedPixelSize`.
             kCGImageSourceCreateThumbnailWithTransform: true,
             kCGImageSourceShouldCacheImmediately: true,
             kCGImageSourceThumbnailMaxPixelSize: maxPixelSize,
@@ -255,6 +266,7 @@ final nonisolated class ClipboardImageCache: @unchecked Sendable {
         return ClipPreviewImage(image: image, pixelWidth: Int(size.width), pixelHeight: Int(size.height))
     }
 
+    /// Deduplicates queued decodes and drops stale completions whose `generation` predates a release.
     private func schedule<Value: Sendable>(
         _ job: Job,
         into store: WritableKeyPath<State, LRUStore<Value>> & Sendable,

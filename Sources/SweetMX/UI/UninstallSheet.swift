@@ -1,3 +1,8 @@
+// Top-level uninstall sheet view coordinating confirmation layout budgeting and result handoff.
+//
+// Measures notice and list heights dynamically so the sheet stays within the launcher panel height
+// while guaranteeing at least one full row remains visible before notices begin scrolling.
+
 import SwiftUI
 
 /// The content of the uninstall sheet: the confirmation while the person decides, the result list
@@ -145,6 +150,7 @@ private struct UninstallConfirmationView: View {
         } else {
             UninstallRowList(model: model, maxHeight: listLimit)
                 .onGeometryChange(for: CGFloat.self, of: \.size.height) { listHeight = $0 }
+                // Drop focus outside `.ready` so Space cannot toggle items while scanning or moving.
                 .focusable(model.phase == .ready)
                 .focused($listFocused)
                 .onKeyPress(.space) {

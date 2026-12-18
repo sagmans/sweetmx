@@ -1,3 +1,8 @@
+// View-only launcher design tokens: copy, symbols, accessibility IDs, spacing, and typography.
+//
+// Extends `DesignTokens` in a separate file so view-specific constants and VoiceOver strings stay
+// separate from the shared tokens read by both launcher models and views.
+
 import AppKit
 import Foundation
 import SwiftUI
@@ -207,7 +212,7 @@ extension DesignTokens {
         static let bodyID = "body"
     }
 
-    /// Spacing and sizes inside the launcher views (spec section 4.5), beyond the geometry in `Layout`.
+    /// Spacing and sizes inside the launcher views, beyond the geometry in `Layout`.
     enum Metrics {
         /// Horizontal inset of the search bar and footer content from the panel edge.
         static let barHorizontalPadding: CGFloat = 20
@@ -272,7 +277,7 @@ extension DesignTokens {
         /// Space between rows in the list, so adjacent selection capsules never touch.
         static let rowSpacing: CGFloat = 2
         /// Distance within which glass shapes in the container merge. Zero keeps the preview a separate
-        /// shape from the body until a later polish step tunes the morph.
+        /// shape from the body.
         static let glassMergeSpacing: CGFloat = 0
         /// Width of the single-clip delete confirmation sheet, matching system alert sheet proportions.
         static let confirmationWidth: CGFloat = 260

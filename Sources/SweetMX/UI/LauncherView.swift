@@ -1,3 +1,8 @@
+// Root SwiftUI layout composing search bar, results list, clipboard preview pane, and footer.
+//
+// Hosts body and preview inside one `GlassEffectContainer` so mode switches animate panel width
+// and surface merging cohesively around the shared panel presentation modifier.
+
 import SwiftUI
 
 /// Root of the launcher: one glass body that holds search, list and footer, plus a second glass shape
@@ -59,9 +64,11 @@ struct LauncherView: View {
             .overlay {
                 RoundedRectangle(cornerRadius: DesignTokens.Layout.cornerRadius)
                     .strokeBorder(tint.opacity(hairlineOpacity), lineWidth: DesignTokens.Metrics.hairline)
+                    // Keep the decorative border from intercepting clicks along panel edges.
                     .allowsHitTesting(false)
             }
         }
+        // Top alignment keeps the search bar anchored while mode changes resize the panel height/width.
         .frame(width: size.width, height: size.height, alignment: .top)
         .panelPresentation(isPresented: model.isPresented)
         .animation(DesignTokens.motion(DesignTokens.Motion.open, reduceMotion: reduceMotion), value: model.mode)

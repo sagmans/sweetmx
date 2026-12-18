@@ -1,3 +1,8 @@
+// Shared environment entries, Liquid Glass wrappers, button styling, and panel transitions.
+//
+// Centralizes `launcherSnapshotMode` substitutions so snapshot tests replace live backdrop sampling
+// uniformly across every panel, button, and selection capsule.
+
 import SwiftUI
 
 /// Process-wide fallbacks for views that were not given caches. Held once, because a default built
@@ -76,7 +81,9 @@ private struct PanelPresentationModifier: ViewModifier {
     @State private var phase = Phase.leaving
     @State private var openTask: Task<Void, Never>?
 
+    /// Lifecycle phases separating the unscaled initial frame from the animated open and close states.
     private enum Phase {
+        /// Initial scale/opacity before the spring commits so opening never starts already full size.
         case entering
         case shown
         case leaving
@@ -87,6 +94,7 @@ private struct PanelPresentationModifier: ViewModifier {
     }
 
     private var scale: CGFloat {
+        // Reduce Motion replaces scale travel with a pure opacity fade.
         guard !reduceMotion else { return 1 }
         return switch displayedPhase {
         case .entering: DesignTokens.Motion.openScale
@@ -113,6 +121,7 @@ private struct PanelPresentationModifier: ViewModifier {
         openTask = nil
         if presented {
             phase = .entering
+            // Yield one main-actor turn so SwiftUI commits `.entering` before animating to `.shown`.
             openTask = Task { @MainActor in
                 guard !Task.isCancelled else { return }
                 withAnimation(DesignTokens.motion(DesignTokens.Motion.open, reduceMotion: reduceMotion)) {

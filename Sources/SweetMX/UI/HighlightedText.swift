@@ -1,3 +1,8 @@
+// Single-line fuzzy-match text renderer for launcher app and clip rows.
+//
+// Styles the entire line inside one `AttributedString` so tail truncation preserves runs, and
+// windows around distant matches so the matched substring stays visible instead of eliding away.
+
 import SwiftUI
 
 /// One line of text with its fuzzy-match runs marked, so rows show matches the same way everywhere.

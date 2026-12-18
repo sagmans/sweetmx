@@ -1,3 +1,8 @@
+// Launcher search bar hosting mode indicator, query field, result count, and capture toggle.
+//
+// Reasserts keyboard focus across reused panel presentations and routes edits through
+// `LauncherModel.setQuery` so off-main-actor search starts for every change.
+
 import SwiftUI
 
 /// The query field with the mode symbol, result count and capture control.

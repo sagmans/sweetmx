@@ -1,3 +1,8 @@
+// Confirmation sheets for deleting one clipboard entry or clearing saved clipboard history.
+//
+// Presents single-clip deletion on `ConfirmationSheetPanel` for red prominent styling and explicit
+// Return/Escape handling, while keeping Cancel as the safe default on bulk history clears.
+
 import AppKit
 import OSLog
 import SwiftUI
@@ -82,6 +87,7 @@ enum ClipboardRemovalPrompt {
                 case LauncherKeyCode.returnKey, LauncherKeyCode.keypadEnter:
                     // A Return held before opening the sheet must not confirm it.
                     guard !event.isARepeat else { return true }
+                    // Modified Return chords (such as copy) must not confirm deletion.
                     guard event.modifierFlags.isDisjoint(with: CopyClipShortcut.relevantModifiers) else { return false }
                     confirm(sheet)
                     return true

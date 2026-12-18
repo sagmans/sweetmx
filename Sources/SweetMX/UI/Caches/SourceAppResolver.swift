@@ -1,3 +1,8 @@
+// Main-actor memo mapping clipboard source bundle identifiers to localized app display names and paths.
+//
+// Separate from `AppIconCache` because it answers app identity via Launch Services rather than
+// artwork loading, and retries negative lookups after `missingRetryInterval` for Universal Clipboard.
+
 import AppKit
 
 /// The app a clip was copied from, resolved from its bundle id for the preview header.
@@ -26,6 +31,7 @@ final class SourceAppResolver {
     /// Joins a file name and its extension; used to strip ".app" when Finder shows extensions.
     private static let extensionSeparator = "."
 
+    /// Reference wrapper required by `NSCache` so missing-app timestamps live beside negative results.
     private final class Box {
         let app: SourceApp?
         let resolvedAt: Date

@@ -1,11 +1,19 @@
+// Non-activating floating toast notification for clipboard copy/paste feedback.
+//
+// Displays confirmations, guidance, and failures above the destination app without stealing focus
+// or interrupting typing, and announces messages explicitly for VoiceOver.
+
 import AppKit
 import SwiftUI
 
 /// What a paste notice tells the user. Drives the icon, its color and how long the notice stays, because
 /// a plain confirmation needs a glance while guidance and failures ask the user to act.
 enum PasteToastKind {
+    /// Brief success notice when a clip is copied or pasted.
     case confirmation
+    /// Longer actionable notice such as permission or fallback instructions.
     case guidance
+    /// Longer error notice when copying or pasting fails.
     case failure
 
     /// Short for confirmations so they never linger over the destination app; longer when the user has to
@@ -116,8 +124,8 @@ struct PasteToastView: View {
     }
 }
 
-/// Hosts `PasteToastView` in a floating non-activating panel so fallback instructions stay visible
-/// without stealing focus from the destination app.
+/// Hosts `PasteToastView` in a floating non-activating panel so copy/paste confirmations, guidance,
+/// and failure notices stay visible without stealing focus from the destination app.
 final class ClipboardPasteFeedback {
     private static let bottomInset: CGFloat = 32
     private let state = PasteToastState()
@@ -133,7 +141,9 @@ final class ClipboardPasteFeedback {
     init() {
         host = NSHostingView(rootView: PasteToastView(state: state))
         panel.level = .floating
+        // Pass clicks straight through so the toast never blocks the destination app.
         panel.ignoresMouseEvents = true
+        // Keep the toast visible after the launcher panel closes or deactivates.
         panel.hidesOnDeactivate = false
         // The glass capsule is not rectangular, so a window shadow or background would show square corners.
         panel.isOpaque = false

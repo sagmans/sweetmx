@@ -45,6 +45,7 @@ struct KeyCapHint: View {
                 .fixedSize(horizontal: true, vertical: false)
         }
         .foregroundStyle(.secondary)
+        // Combine key caps and action text so VoiceOver announces one shortcut hint.
         .accessibilityElement(children: .combine)
     }
 

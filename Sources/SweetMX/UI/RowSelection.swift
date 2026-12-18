@@ -1,3 +1,8 @@
+// Selection memos, scroll follower, selectable row wrapper, and section grouping for `ResultsList`.
+//
+// Isolates per-row selection reads and synchronous caption memoization so moving the highlight
+// invalidates only the entering and leaving rows while avoiding blank-header layout jumps.
+
 import SwiftUI
 
 /// A row value paired with its list position, which selection, pointer handling and the spoken
@@ -130,11 +135,13 @@ struct SelectableRow<Content: View>: View {
                 }
                 .animation(capsuleAnimation, value: isSelected)
             }
+            // Expand tap hit-testing across empty trailing row space, not just rendered glyphs.
             .contentShape(Rectangle())
             // With a double-tap gesture present, the single tap waits for the double tap to fail, so selection
             // lands after the system double-click interval; registering the double tap first keeps both working.
             .onTapGesture(count: DesignTokens.Metrics.activationClickCount, perform: onActivate)
             .onTapGesture(perform: onSelect)
+            // Ignore child accessibility nodes so VoiceOver speaks `ResultsList`'s composed label once per row.
             .accessibilityElement(children: .ignore)
             .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
     }

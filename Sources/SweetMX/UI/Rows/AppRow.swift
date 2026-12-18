@@ -1,3 +1,8 @@
+// Application search result row and notification-driven icon view for the launcher list.
+//
+// Keeps row equality scoped to displayed data and selection so typing skips unchanged rows, while
+// `AppIconView` handles placeholder-to-icon swaps and derived glow updates in one reusable place.
+
 import SwiftUI
 
 /// One application result: icon, highlighted name, and a caption that tells same-named apps apart.
@@ -35,6 +40,7 @@ struct AppRow: View, Equatable {
         data.location
     }
 
+    /// Ignores the environment icon cache because it stays constant for the lifetime of the list.
     static func == (lhs: AppRow, rhs: AppRow) -> Bool {
         lhs.data == rhs.data && lhs.isSelected == rhs.isSelected
     }
@@ -86,6 +92,7 @@ struct AppIconView: View {
             color: (glows ? icons.averageColor(forBundlePath: bundlePath) : nil)?.opacity(DesignTokens.Palette.iconGlowOpacity) ?? .clear,
             radius: DesignTokens.Metrics.iconGlowRadius
         )
+        // Changing identity forces the icon and derived glow to re-read from cache once loaded.
         .id(loadCount)
         .onReceive(NotificationCenter.default.publisher(for: AppIconCache.didLoad)) { note in
             if note.userInfo?[AppIconCache.pathKey] as? String == bundlePath {
