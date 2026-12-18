@@ -41,3 +41,13 @@ disabled_rules:
 # Prefer SwiftFormat for whitespace/indentation.
   - trailing_whitespace
 
+# Opt-in rules chosen for high signal and zero repo noise:
+# - local_doc_comment: flags `///` inside function bodies where DocC ignores it.
+# Intentionally NOT enabled:
+# - missing_docs: SweetMX is an app executable whose core types are internal or
+#   private, test helpers stay lightweight, and missing_docs only checks
+#   open/public symbols (49 hits today, mostly trivial conformances/wrappers).
+#   `scripts/check-comments.sh` enforces file headers, doc attachment, and
+#   `- Parameter` drift instead.
+opt_in_rules:
+  - local_doc_comment

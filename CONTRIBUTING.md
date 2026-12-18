@@ -44,6 +44,28 @@ linting, commit rules, dependency/SAST/duplication/complexity checks, build,
 See [AGENTS.md](AGENTS.md#git-hooks--tool-pins) for the full gate contract and
 required tool pins.
 
+### Comments
+
+Comments explain **why** (purpose, invariants, ownership, failure modes, and
+macOS/tooling constraints), never **what** the code already states. Update or
+remove affected comments in the same commit as code changes so documentation
+does not go stale.
+
+- **Swift:** lead every file with a concise `//` purpose header before imports;
+  use DocC `///` on types, methods, properties, and enum cases; include
+  `- Parameter`, `- Returns`, or `- Throws` only when they carry non-obvious
+  constraints, units, or failure semantics, keeping parameter names synced with
+  the signature.
+- **Shell and Make:** lead every script under `scripts/` with a purpose header
+  covering intent, environment/trust assumptions, and exit codes; use `#` inline
+  for non-obvious flags, traps, security checks, and target dependencies.
+- **No boilerplate or tool banners:** keep comments free of author/date headers,
+  dead commented-out code, and attribution trailers or generation icons.
+
+Run `make check-comments` locally; `pre-commit` checks staged files and
+`pre-push` checks the full repository tree (alongside SwiftLint's
+`comment_spacing`, `orphaned_doc_comment`, and `local_doc_comment` rules).
+
 ### Commits
 
 Follow [.githooks/GIT_CONVENTION.md](.githooks/GIT_CONVENTION.md):

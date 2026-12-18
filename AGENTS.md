@@ -69,6 +69,10 @@ links are absent from Release builds.
   env or git-ignored `.env` (`.env.example`); keep `./scripts/coverage-report.sh
   --badge` `jq`-only. Never raise `benchmarks/baseline.json` limits just to
   pass `make benchmark`; use `make benchmark-baseline` only for intended shifts.
+- **Comment freshness:** Explain WHY, not WHAT; update comments in the same
+  commit as code changes. Run `make check-comments` (`scripts/check-comments.sh`)
+  for headers, doc attachment, `- Parameter` drift, and attribution rules; see
+  [CONTRIBUTING.md](CONTRIBUTING.md#comments).
 - **Shared hook template:** Do not modify generic shared files in
   `.githooks/` (top-level hook scripts and `.githooks/lib/`) or
   `scripts/setup-hooks` for repo-specific checks; add repo checks under
@@ -86,7 +90,7 @@ links are absent from Release builds.
 | Scratchpad dogfood | `make scratchpad-dogfood` | Isolated `#if DEBUG` run; needs Retina display + Screen Recording |
 | Release binary check | `make release-check` | Fails if `#if DEBUG` control or dogfood symbols ship |
 | Performance gate | `make benchmark`, `make benchmark-windows` | `benchmark-windows` adds real-window timing |
-| Style & script checks | `make format`, `make format-check`, `make lint`, `make lint-scripts`, `make cask-check` | Cover `Package.swift`, `Sources/`, `Tests/`, scripts, and cask template |
+| Style & script checks | `make format`, `make format-check`, `make lint`, `make lint-scripts`, `make check-comments`, `make cask-check` | Cover `Package.swift`, `Sources/`, `Tests/`, scripts, comments, and cask template |
 | Dependency, SAST & duplication | `make audit-swift-dependencies`, `make swift-sast`, `make duplication` | Advisory lookup, `.semgrep-swift.yml`, production duplication |
 
 ## Git Hooks & Tool Pins
@@ -98,13 +102,14 @@ scanners listed in `.githooks/lib/checks`):
 
 - **`pre-commit` / `pre-merge-commit`:** Generic secret, whitespace/conflict,
   and Markdown checks, plus `.githooks/<hook>.d/` (`10-staged-style` runs
-  `make format-check lint` and `scripts/lint-scripts.sh` on an index snapshot).
+  `make format-check lint` and `scripts/lint-scripts.sh`, and
+  `20-staged-comments` runs `scripts/check-comments.sh` on staged snapshots).
 - **`prepare-commit-msg` / `commit-msg`:** Injects `Signed-off-by`; enforces
   Conventional subject, WHY body, and DCO ([.githooks/GIT_CONVENTION.md](.githooks/GIT_CONVENTION.md)).
 - **`pre-push`:** Per-commit verification (signature, DCO, message, secret scan),
   followed on each pushed tip by generic workflow/dependency/SAST/complexity
   checks and `.githooks/pre-push.d/10-swift-test` (`format-check`, `lint`,
-  `lint-scripts`, `cask-check`, `audit-swift-dependencies`, `swift-sast`,
+  `lint-scripts`, `check-comments`, `cask-check`, `audit-swift-dependencies`, `swift-sast`,
   `duplication`, `swift build`, `make test release-check benchmark`).
 - **Tool pin sync:** Keep `mise.toml` tool pins synced with `--minversion` in
   `.swiftformat` and `swiftlint_version` in `.swiftlint.yml`; pin checks

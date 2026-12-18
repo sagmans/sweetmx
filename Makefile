@@ -4,7 +4,7 @@
 
 .PHONY: build test wm-scenarios wm-live scratchpad-dogfood release-check benchmark-windows \
         python-policy format format-check swiftformat-version swiftlint-version lint lint-scripts \
-        hooks bundle bundle-check run stop status logs install uninstall clean icons \
+        check-comments hooks bundle bundle-check run stop status logs install uninstall clean icons \
         audit-swift-dependencies swift-sast duplication benchmark benchmark-baseline \
         profile-app profile-trace local-signing version-bump help
 
@@ -112,6 +112,7 @@ help:
 	@echo "  make format-check - Fail if formatting is needed (SwiftFormat --lint)"
 	@echo "  make lint         - Run SwiftLint"
 	@echo "  make lint-scripts - Format-check and lint repo shell and Python scripts"
+	@echo "  make check-comments - Verify comment headers, doc attachment, param drift, and attribution"
 	@echo "  make hooks        - Enable tracked git hooks (run once per clone)"
 	@echo "  make icons        - Regenerate the committed icon files"
 	@echo "  make bundle       - Create .app bundle"
@@ -254,6 +255,11 @@ lint-scripts:
 	@echo "$(BLUE)Checking repo shell and Python scripts (shellcheck, shfmt, ruff)...$(NC)"
 	@bash scripts/lint-scripts.sh
 	@echo "$(GREEN)Scripts OK$(NC)"
+
+# Fails closed on missing file headers, orphaned `///`, parameter drift, and banned attribution.
+check-comments:
+	@echo "$(BLUE)Checking comment freshness...$(NC)"
+	@bash scripts/check-comments.sh
 
 # Compiles the icon generator atomically via a temp binary so a killed compile
 # never leaves a partial output that Make treats as up to date.
