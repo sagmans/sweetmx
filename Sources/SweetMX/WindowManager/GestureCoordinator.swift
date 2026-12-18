@@ -8,10 +8,14 @@ import Foundation
 import WMCore
 import WMPlatform
 
-/// Mutually exclusive trackpad gesture status surfaced in the SweetMX menu.
+/// Mutually exclusive trackpad gesture status surfaced in the SweetMX menu so conflict guidance is
+/// never shown when the multitouch framework itself is unavailable.
 enum GestureNotice: Equatable {
+    /// Gestures are inactive, hardware is absent, or no conflicting system gestures are enabled.
     case none
+    /// One or more macOS 4-finger settings overlap active SweetMX gesture bindings.
     case conflicts([SystemGestureConflict])
+    /// The private multitouch framework could not be loaded for this session.
     case unavailable
 
     var conflicts: [SystemGestureConflict] {
@@ -52,7 +56,10 @@ final class GestureCoordinator {
     private let touchMonitor: TouchMonitor
     private let guidancePanel = GestureGuidancePanel()
     private var activeBindings: BindingTable = .empty
+    /// Incremented on stop or unavailability so queued callbacks from an earlier session are ignored.
     private var sessionGeneration: UInt64 = 0
+    /// Defers first-enable conflict guidance until the monitor confirms `.active`, avoiding prompts
+    /// when no trackpad is attached or multitouch loading fails.
     private var pendingFirstEnableGuidance = false
 
     init(preferences: UserDefaults, logSubsystem: String) {
@@ -69,6 +76,7 @@ final class GestureCoordinator {
         }
         activeBindings = table
 
+        // Avoid retrying a framework load that already failed permanently for this session.
         if touchMonitor.status.unavailableReason != nil {
             markUnavailable()
             return
@@ -84,6 +92,7 @@ final class GestureCoordinator {
 
         sessionGeneration &+= 1
         let generation = sessionGeneration
+        // Hop via DispatchQueue.main so gesture and status callbacks preserve strict FIFO order.
         touchMonitor.onGesture = { [weak self] gesture, recognizedAtNs in
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
@@ -103,7 +112,8 @@ final class GestureCoordinator {
         _ = touchMonitor.start()
     }
 
-    /// Stops trackpad gesture monitoring and clears all gesture UI state.
+    /// Stops trackpad gesture monitoring and clears all gesture UI state. Pass `forExit: true` during
+    /// app termination so teardown skips non-essential cleanup that would slow quitting.
     func stop(forExit: Bool = false) {
         sessionGeneration &+= 1
         activeBindings = .empty
@@ -132,14 +142,17 @@ final class GestureCoordinator {
         notice = detected.isEmpty ? .none : .conflicts(detected)
     }
 
+    /// Suspends touch capture across system sleep so waking starts from a clean device handle.
     func pauseForSleep() {
         touchMonitor.pauseForSleep()
     }
 
+    /// Re-attaches touch capture after system wake when gesture monitoring is enabled.
     func resumeAfterWake() {
         touchMonitor.resumeAfterWake()
     }
 
+    /// Clears partial finger state on screen lock, unlock, or session changes so stale swipes never fire.
     func resetRecognizer() {
         touchMonitor.resetRecognizer()
     }
@@ -164,6 +177,7 @@ final class GestureCoordinator {
         }
     }
 
+    /// Latches permanent unavailability for the session and invalidates queued callbacks from earlier runs.
     private func markUnavailable() {
         sessionGeneration &+= 1
         pendingFirstEnableGuidance = false

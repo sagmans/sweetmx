@@ -1,3 +1,8 @@
+// Status menu presentation layer for window manager toggle, reload, config error, gesture, and permission items.
+//
+// Keeps menu state derived strictly from `WindowManagerController`, `WMConfigController`, and
+// `GestureCoordinator` callbacks so displayed items never drift from runtime status.
+
 import AppKit
 
 /// The window manager in the status menu: the on and off switch, and a line that says why tiling
@@ -42,6 +47,7 @@ final class WindowManagerMenu: NSObject {
     /// opens to see why windows stopped moving.
     let permissionItem = NSMenuItem(title: Title.permission, action: #selector(openSettings), keyEquivalent: "")
 
+    /// Wires menu items to controller callbacks; `onWorkspaceChange` lets the host update the status-bar title.
     init(controller: WindowManagerController, onWorkspaceChange: @escaping () -> Void = {}) {
         self.controller = controller
         super.init()
@@ -110,6 +116,7 @@ final class WindowManagerMenu: NSObject {
         permissionItem.isHidden = status != .needsPermission
     }
 
+    /// Keeps `configErrorItem`'s title compact while preserving the exact line and reason in its tooltip.
     private func showConfigError(_ error: String?) {
         configErrorItem.isHidden = error == nil
         configErrorItem.toolTip = error

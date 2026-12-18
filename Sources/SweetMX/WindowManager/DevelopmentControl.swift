@@ -10,6 +10,7 @@
     import WMPlatform
 
     /// Faults that a development build can act out on request, for the live checks.
+    /// Relaxed atomic ordering suffices because each flag is an independent boolean with no coupled payload.
     nonisolated enum DevelopmentFault {
         private static let withdrawn = Atomic<Bool>(false)
         private static let locked = Atomic<Bool>(false)
@@ -86,7 +87,7 @@
             let windows: [ReportWindow]
         }
 
-        /// One connected display in a `Report`.
+        /// One connected display in a `Report`, scoped to the synced active workspace (`state.currentCoord`).
         private struct ReportDisplay: Encodable {
             let id: UInt32
             let focused: Bool
@@ -106,7 +107,8 @@
             }
         }
 
-        /// Metadata captured synchronously when a window manager hotkey dispatches.
+        /// Metadata captured synchronously when a window manager hotkey dispatches, using
+        /// `CLOCK_UPTIME_RAW` nanoseconds so latency checks exclude engine queueing and AX work.
         private struct ReportHotkey: Encodable {
             let sequence: UInt64
             let chord: String
@@ -114,7 +116,8 @@
             let dispatchedAtNs: UInt64
         }
 
-        /// Metadata captured when a trackpad gesture dispatches, including recognition and dispatch uptime.
+        /// Metadata captured when a trackpad gesture dispatches, pairing recognition and dispatch
+        /// `CLOCK_UPTIME_RAW` timestamps so live checks can measure gesture-to-dispatch overhead.
         private struct ReportGesture: Encodable {
             let sequence: UInt64
             let gesture: String
@@ -206,10 +209,13 @@
         /// Opens and closes the launcher, for the check that app search stays fast.
         private let exerciseLauncher: () -> Void
         private let logger = Logger(subsystem: LogSubsystem.name, category: "control-socket")
+        /// Retained only to keep the Unix domain socket alive for the lifetime of the app.
         private var socket: ControlSocket?
         private var lastHotkey: ReportHotkey?
+        /// Wrapping counter so live checks distinguish repeated identical chords from stale reports.
         private var hotkeySequence: UInt64 = 0
         private var lastGesture: ReportGesture?
+        /// Wrapping counter so live checks distinguish repeated identical gestures from stale reports.
         private var gestureSequence: UInt64 = 0
 
         init(
@@ -224,6 +230,8 @@
             self.menuBarTitle = menuBarTitle
             self.menuWorkspaceLine = menuWorkspaceLine
             self.exerciseLauncher = exerciseLauncher
+            // Install fault and telemetry hooks before opening the socket so even the first client
+            // request observes them.
             controller.overrides.permissionWithdrawn = { DevelopmentFault.permissionWithdrawn }
             controller.overrides.screenLocked = { DevelopmentFault.screenLocked }
             controller.onHotkeyDispatched = { [weak self] chord, action in
@@ -258,7 +266,8 @@
             }
         }
 
-        /// A line that is not a request changes nothing.
+        /// A line that is not a request changes nothing. Called from `ControlSocket`'s background
+        /// `Task`; Swift actor isolation hops execution onto the main actor automatically.
         private func answer(_ line: String) async -> ControlSocket.Reply {
             guard let request = ControlRequest(line: line) else { return .failed("unknown request '\(line)'") }
             switch request {
@@ -302,12 +311,14 @@
             })
         }
 
+        /// Refuses live scope changes while running so managed windows are never orphaned mid-session.
         private func setScope(_ processes: Set<pid_t>?) -> ControlSocket.Reply {
             guard controller.engine == nil else { return .failed("turn the window manager off before the scope changes") }
             controller.overrides.scope = processes
             return .ok()
         }
 
+        /// Starts tiling without prompting for permissions or persisting the toggle into user defaults.
         private func turnOn() async -> ControlSocket.Reply {
             controller.enable(interactive: false, remember: false)
             guard controller.status == .on else { return .failed("the window manager is \(statusText)") }
@@ -323,11 +334,13 @@
             return .ok()
         }
 
+        /// Measures synchronous open/close latency on the main actor without leaving tiling state altered.
         private func timeLauncher() -> ControlSocket.Reply {
             let milliseconds = ContinuousClock().measure(exerciseLauncher) / .milliseconds(1)
             return .ok("\(milliseconds)\n")
         }
 
+        /// Triggers simulated fault paths without modifying macOS permissions or locking the developer's Mac.
         private func act(out fault: ControlRequest.Fault) -> ControlSocket.Reply {
             switch fault {
             case .permission:
@@ -338,6 +351,7 @@
                 DevelopmentFault.setScreenLocked(true)
                 controller.engine?.willSleep()
             case .wake:
+                // Deliberately leaves the lock flag untouched so checks can verify wake-while-locked guards.
                 controller.engine?.didWake(display: Display.current())
             case .unlock:
                 DevelopmentFault.setScreenLocked(false)
@@ -397,6 +411,7 @@
                 }
             )
             let encoder = JSONEncoder()
+            // Sorted keys keep JSON output deterministic across runs for automated diffs.
             encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
             guard let data = try? encoder.encode(report), let text = String(data: data, encoding: .utf8) else {
                 return .failed("the state could not be written as JSON")

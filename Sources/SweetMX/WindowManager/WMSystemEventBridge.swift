@@ -1,6 +1,6 @@
 // Bridges macOS workspace, sleep/wake, screen-lock, and display notifications into `WindowEngine`.
 //
-// Extracted from `WindowManagerController` so all 12 `NSWorkspace`, `DistributedNotificationCenter`,
+// Extracted from `WindowManagerController` so all `NSWorkspace`, `DistributedNotificationCenter`,
 // and `NSApplication` observer subscriptions and `NSRunningApplication` conversions live in one
 // isolated lifecycle-managed collaborator.
 
@@ -15,14 +15,17 @@ final class WMSystemEventBridge {
     private static let screenLocked = Notification.Name("com.apple.screenIsLocked")
     private static let screenUnlocked = Notification.Name("com.apple.screenIsUnlocked")
 
+    /// Pairs each token with its originating center so `DistributedNotificationCenter` tokens are
+    /// never removed against the wrong center (which would silently leak observers).
     private var observers: [(center: NotificationCenter, token: NSObjectProtocol)] = []
 
-    /// Ensures observer tokens never outlive the bridge even if torn down unexpectedly.
+    /// Isolated because `stop()` touches main-actor state under `SweetMX`'s default `@MainActor` isolation.
     isolated deinit {
         stop()
     }
 
     /// Converts an `NSRunningApplication` into the platform-neutral `WindowEngine.Application` DTO.
+    /// Marked `nonisolated` so background or test callers can convert without actor hops.
     nonisolated static func application(_ running: NSRunningApplication) -> WindowEngine.Application {
         WindowEngine.Application(
             processID: running.processIdentifier,
@@ -48,6 +51,7 @@ final class WMSystemEventBridge {
         })
     }
 
+    /// Resolves symlinks and standardizes path components so equivalent app bundle paths compare equal.
     private static func normalizedPath(_ url: URL) -> String {
         url.resolvingSymlinksInPath().standardizedFileURL.path
     }
@@ -102,6 +106,8 @@ final class WMSystemEventBridge {
         gestureCoordinator: GestureCoordinator
     ) {
         let distributed = DistributedNotificationCenter.default()
+        // Lock, session, and display-sleep events reset only the recognizer rather than tearing down
+        // touch hardware, preventing half-drawn swipes from firing without sleep-resume overhead.
         for (center, name) in [
             (workspace, NSWorkspace.screensDidSleepNotification),
             (workspace, NSWorkspace.sessionDidResignActiveNotification),
@@ -112,6 +118,8 @@ final class WMSystemEventBridge {
                 MainActor.assumeIsolated { gestureCoordinator?.resetRecognizer() }
             }
         }
+        // Lock, session, and display-sleep events reset only the recognizer rather than tearing down
+        // touch hardware, preventing half-drawn swipes from firing without sleep-resume overhead.
         for (center, name) in [
             (workspace, NSWorkspace.screensDidWakeNotification),
             (workspace, NSWorkspace.sessionDidBecomeActiveNotification),
@@ -132,6 +140,7 @@ final class WMSystemEventBridge {
         }
     }
 
+    /// Delivers on `.main` so callbacks can safely enter main-actor collaborators via `assumeIsolated`.
     private func observe(_ name: Notification.Name, in center: NotificationCenter, _ handler: @escaping @Sendable (Notification) -> Void) {
         observers.append((center, center.addObserver(forName: name, object: nil, queue: .main, using: handler)))
     }

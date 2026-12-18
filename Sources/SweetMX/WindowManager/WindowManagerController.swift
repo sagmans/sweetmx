@@ -15,6 +15,7 @@ import WMPlatform
 /// The engine does all work with windows on its own queue. This type only passes news to it, so
 /// nothing here can make app search or the clipboard history wait for a window.
 final class WindowManagerController {
+    /// Distinguishes disabled intent from enabled intent blocked by missing Accessibility permission.
     enum Status: Equatable {
         case off
         case on
@@ -22,7 +23,7 @@ final class WindowManagerController {
         case needsPermission
     }
 
-    /// Formatted workspace status rendered in the macOS menu bar and SweetMX dropdown menu.
+    /// Formatted workspace status: compact label for the menu bar and full line for the dropdown menu.
     struct WorkspaceIndicator: Equatable {
         let menuBarLabel: String
         let menuStatusLine: String
@@ -248,6 +249,7 @@ final class WindowManagerController {
         // arriving right after a locked-at-launch defer is never missed.
         eventBridge.start(engine: engine, gestureCoordinator: gestures)
         engine.start(engineConfig, applications: NSWorkspace.shared.runningApplications.map(WMSystemEventBridge.application))
+        // Seed origin immediately so the menu bar shows a label before the engine's first callback.
         currentWorkspaceSummary = WorkspaceSummary(coord: .origin, zoomDepth: 0)
         status = .on
         if let bindings = config.activeConfig?.bindings {
@@ -256,6 +258,7 @@ final class WindowManagerController {
         refreshWorkspaceIndicator()
     }
 
+    /// Tears down hotkeys, gestures, and observers immediately while window restoration runs asynchronously.
     private func stop(whenStopped: @escaping @Sendable () -> Void) {
         if let engine {
             engine.stop(completion: whenStopped)
@@ -307,6 +310,8 @@ final class WindowManagerController {
 
     // MARK: - Helpers
 
+    /// Runs `engine.focusApplication` under `Timing.focusSwitchLimit` and cancels queued work on timeout
+    /// so a delayed switch never hijacks focus after App Search already fell back.
     private func focusWithTimeout(engine: WindowEngine, processIDs: Set<pid_t>) async -> Bool {
         let cancelToken = TimeoutCancelToken()
         return await withCallbackTimeout(
@@ -325,21 +330,25 @@ final class WindowManagerController {
         )
     }
 
+    /// Evaluated off-main by the engine on each action so mid-session permission revocations take effect.
     private func trustCheck() -> @Sendable () -> Bool {
         let withdrawn = overrides.permissionWithdrawn
         return { AXIsProcessTrusted() && !withdrawn() }
     }
 
+    /// Evaluated off-main by the engine so live lock transitions and simulated lock faults both pause AX work.
     private func screenLockCheck() -> @Sendable () -> Bool {
         let forcedLock = overrides.screenLocked
         return { forcedLock() || WindowEngine.isScreenLocked }
     }
 
+    /// Records dispatch telemetry before running the action so timings exclude AX execution.
     private func handleHotkey(chord: KeyChord, action: BindingAction) {
         onHotkeyDispatched?(chord, action)
         dispatchBindingAction(action)
     }
 
+    /// Guards `status == .on` because an already-queued gesture callback can arrive right after disable.
     private func handleGesture(gesture: TrackpadGesture, action: BindingAction, recognizedAtNs: UInt64) {
         guard status == .on else { return }
         onGestureDispatched?(gesture, action, recognizedAtNs)
@@ -356,6 +365,7 @@ final class WindowManagerController {
         }
     }
 
+    /// Checks simulated withdrawal first so automated fault checks never trigger a real system prompt.
     private func isTrusted(prompt: Bool) -> Bool {
         guard !overrides.permissionWithdrawn() else { return false }
         // The system shows its own request, which names SweetMX and opens the right settings.

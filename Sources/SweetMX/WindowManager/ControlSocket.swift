@@ -13,6 +13,7 @@
     /// this user can enter, it answers only a peer with this user's ID, a request is one short
     /// line, and every read and write has a time limit.
     final nonisolated class ControlSocket: @unchecked Sendable {
+        /// Wire-level response pair; `body` holds the status payload or failure reason.
         struct Reply {
             let ok: Bool
             let body: String
@@ -21,25 +22,33 @@
                 Reply(ok: true, body: body)
             }
 
+            /// Appends a trailing newline so failure lines match the line-oriented wire format.
             static func failed(_ reason: String) -> Reply {
                 Reply(ok: false, body: "\(reason)\n")
             }
         }
 
+        /// Startup failure reasons; each aborts listening rather than falling back to a weaker path.
         enum Failure: Error {
+            /// The system reported no user-scoped temporary folder for the socket.
             case noPath
+            /// The socket path exceeds `sockaddr_un.sun_path` capacity.
             case pathTooLong(String)
             /// The folder is not a folder of this user that others cannot enter.
             case unsafeFolder(String)
             /// Another development build is answering on this path.
             case inUse(String)
+            /// A POSIX socket or directory syscall failed with the captured `errno`.
             case system(operation: String, code: Int32)
         }
 
+        /// Runs off `queue` inside a detached `Task` so slow window queries never block accepting peers.
         typealias Handler = @Sendable (String) async -> Reply
 
         private enum Limit {
+            /// Owner-only directory permissions prevent other local users from swapping or reaching the socket.
             static let folderMode: mode_t = 0o700
+            /// Restricts the socket inode itself to the owner as defense in depth beside the folder check.
             static let socketMode: mode_t = 0o600
             /// Access bits of anyone but the owner; all of them must be clear on the folder.
             static let othersMask: mode_t = 0o077
@@ -49,6 +58,7 @@
 
         private let descriptor: Int32
         private let source: DispatchSourceRead
+        /// Dedicated serial queue keeps blocking `accept` and socket reads off the main actor.
         private let queue = DispatchQueue(label: "com.sagmans.sweetmx.control-socket")
         private let logger = Logger(subsystem: LogSubsystem.name, category: "control-socket")
 
@@ -105,6 +115,8 @@
             guard Darwin.listen(descriptor, Limit.backlog) == 0 else { throw .system(operation: "listen", code: errno) }
         }
 
+        /// Validates peer identity and request framing synchronously under `ControlWire`'s socket
+        /// timeouts, then hands work to an async `Task` so the accept queue stays responsive.
         private func accept(_ handler: @escaping Handler) {
             let client = Darwin.accept(descriptor, nil, nil)
             guard client >= 0 else { return }

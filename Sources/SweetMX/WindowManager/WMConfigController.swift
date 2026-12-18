@@ -24,8 +24,11 @@ final class WMConfigController {
         case failed(String)
     }
 
+    /// User-editable TOML configuration file loaded on start and hot-reload.
     static let configFileName = "window-manager.toml"
+    /// Crash-recovery record written while windows are hidden so relaunch restores them.
     static let rescueFileName = "wm-rescue.json"
+    /// Persisted workspace and tiling snapshot replayed when tiling restarts.
     static let sessionFileName = "wm-session.json"
 
     /// Active validated config while tiling is on; nil while off or after a failed initial load.
@@ -89,7 +92,8 @@ final class WMConfigController {
     }
 
     /// Reads `window-manager.toml` (falling back to defaults if absent), validates against reserved
-    /// launcher shortcuts, and atomically swaps active Carbon hotkeys and config state.
+    /// launcher shortcuts, and atomically swaps active Carbon hotkeys and config state. Parse,
+    /// validation, or Carbon registration failures leave the previously active state untouched.
     @discardableResult
     func applyFromDisk(operation: Operation) -> ReloadOutcome {
         let loaded: WMConfig
@@ -120,14 +124,17 @@ final class WMConfigController {
         lastConfigError = nil
     }
 
+    /// Returns the URL under the resolved app data directory so tests and runtime share one location.
     func configURL() -> URL {
         dataDirectoryURL().appendingPathComponent(Self.configFileName)
     }
 
+    /// Returns the crash-rescue file URL alongside `configURL()` under the resolved app data directory.
     func rescueFileURL() -> URL {
         dataDirectoryURL().appendingPathComponent(Self.rescueFileName)
     }
 
+    /// Returns the session snapshot URL alongside `configURL()` under the resolved app data directory.
     func sessionFileURL() -> URL {
         dataDirectoryURL().appendingPathComponent(Self.sessionFileName)
     }
@@ -153,6 +160,7 @@ final class WMConfigController {
         )
     }
 
+    /// Falls back to built-in defaults only when the file is absent; unreadable or invalid files throw.
     private func loadFromDisk() throws(ConfigError) -> WMConfig {
         let reserved = reservedShortcuts()
         let url = configURL()
@@ -166,6 +174,7 @@ final class WMConfigController {
         AppDataLocation.directoryURL(fileManager: fileManager)
     }
 
+    /// Logs the error as `.private` because TOML diagnostics can quote user config contents.
     private func reportConfigError(_ message: String, operation: Operation) {
         lastConfigError = message
         logger.error("Window manager config failed: operation=\(operation.rawValue, privacy: .public) error=\(message, privacy: .private)")

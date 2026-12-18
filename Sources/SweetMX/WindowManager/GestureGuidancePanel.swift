@@ -88,7 +88,9 @@ final class GestureGuidancePanel: NSObject, NSWindowDelegate {
             defer: false
         )
         panel.title = Copy.windowTitle
+        // Non-activating floating level keeps the notice visible without stealing focus from user work.
         panel.level = .floating
+        // Keep ownership with `self.panel` so clicking the close button never double-releases the window.
         panel.isReleasedWhenClosed = false
         panel.delegate = self
         panel.contentView = host
@@ -97,7 +99,7 @@ final class GestureGuidancePanel: NSObject, NSWindowDelegate {
         self.panel = panel
     }
 
-    /// Closes the guidance panel if currently displayed.
+    /// Closes the guidance panel if currently displayed, clearing the delegate first to avoid re-entrant cleanup.
     func close() {
         let current = panel
         panel = nil
@@ -105,6 +107,7 @@ final class GestureGuidancePanel: NSObject, NSWindowDelegate {
         current?.close()
     }
 
+    /// Identity check ensures closing a superseded panel never clears a newer one.
     func windowWillClose(_ notification: Notification) {
         guard let closing = notification.object as? NSPanel, closing === panel else { return }
         panel = nil
@@ -128,6 +131,7 @@ final class GestureGuidancePanel: NSObject, NSWindowDelegate {
                 Text(bodyText)
                     .font(.callout)
                     .foregroundStyle(.secondary)
+                    // Wrap within the fixed width so `host.fittingSize` measures the full bullet list height.
                     .fixedSize(horizontal: false, vertical: true)
                 HStack(spacing: Metrics.buttonSpacing) {
                     Spacer()
