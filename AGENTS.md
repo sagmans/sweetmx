@@ -71,10 +71,11 @@ links are absent from Release builds.
   pass `make benchmark`; use `make benchmark-baseline` only for intended shifts.
 - **Comment freshness:** Explain WHY, not WHAT; update comments in the same
   commit as code changes. Run `make check-comments` (`scripts/check-comments.sh`
-  wrapping `scripts/check_comments.py`) for headers, doc attachment,
-  `- Parameter` drift, and attribution rules across `Package.swift`, `Sources/`,
-  `Tests/` (excl. `__Snapshots__/`), `scripts/`, `.githooks/pre-commit.d/`, and
-  `.githooks/pre-push.d/`; see [CONTRIBUTING.md](CONTRIBUTING.md#comments).
+  wrapping `scripts/check_comments.py` and `scripts/comment_check/`) for
+  headers, doc attachment, `- Parameter` drift, and attribution rules across
+  `Package.swift`, `Sources/`, `Tests/` (excl. `__Snapshots__/`), `scripts/`,
+  `.githooks/pre-commit.d/`, and `.githooks/pre-push.d/`; see
+  [CONTRIBUTING.md](CONTRIBUTING.md#comments).
 - **Shared hook template:** Do not modify generic shared files in
   `.githooks/` (top-level hook scripts and `.githooks/lib/`) or
   `scripts/setup-hooks` for repo-specific checks; add repo checks under

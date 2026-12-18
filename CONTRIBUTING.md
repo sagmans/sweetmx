@@ -65,14 +65,15 @@ does not go stale.
   dead commented-out code, and attribution trailers or generation icons.
 
 Run `make check-comments` locally (`scripts/check-comments.sh` wrapping
-`scripts/check_comments.py`, covering `Package.swift`, `Sources/`, `Tests/`
-outside `__Snapshots__/`, `scripts/` including `scripts/wm-live/probe.swift`,
-and repo hook scripts); `pre-commit` (`10-staged-style`) checks staged files in
-one snapshot (rescanning all tracked files whenever the checker changes), and
-`pre-push` checks the full repository tree alongside SwiftLint's
-`comment_spacing`, `local_doc_comment`, and `orphaned_doc_comment` rules (the
-checker intentionally overlaps `orphaned_doc_comment` to guarantee EOF, `}`,
-`#endif`, and blank-line edge cases fail closed).
+`scripts/check_comments.py` and `scripts/comment_check/`, covering
+`Package.swift`, `Sources/`, `Tests/` outside `__Snapshots__/`, `scripts/`
+including `scripts/wm-live/probe.swift`, and repo hook scripts); `pre-commit`
+(`10-staged-style`) checks staged files in one snapshot (rescanning all tracked
+files whenever the checker changes), and `pre-push` checks the full repository
+tree alongside SwiftLint's `comment_spacing`, `local_doc_comment`, and
+`orphaned_doc_comment` rules (the checker intentionally overlaps
+`orphaned_doc_comment` to guarantee EOF, `}`, `#endif`, and blank-line edge
+cases fail closed).
 
 ### Commits
 

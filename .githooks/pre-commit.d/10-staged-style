@@ -10,6 +10,14 @@ readonly LINT_SCRIPT='scripts/lint-scripts.sh'
 readonly MISE_HELPER='scripts/mise-tool.sh'
 readonly CHECK_COMMENTS_SCRIPT='scripts/check-comments.sh'
 readonly CHECK_COMMENTS_MODULE='scripts/check_comments.py'
+readonly COMMENT_PACKAGE_DIR='scripts/comment_check'
+readonly COMMENT_MODULES=(
+	"$COMMENT_PACKAGE_DIR/__init__.py"
+	"$COMMENT_PACKAGE_DIR/paths.py"
+	"$COMMENT_PACKAGE_DIR/swift_lexer.py"
+	"$COMMENT_PACKAGE_DIR/swift_checks.py"
+	"$COMMENT_PACKAGE_DIR/shell_checks.py"
+)
 
 if [ "$(uname -s)" != Darwin ]; then
 	echo "pre-commit: Swift style checks require macOS" >&2
@@ -34,11 +42,13 @@ staged_git checkout-index -a --prefix="$tree/"
 
 # Control files must resolve within the snapshot, even when they are deleted
 # or replaced by a symlink in a partial commit.
-if [ -L "$tree/scripts" ]; then
-	echo "pre-commit: staged scripts directory must belong to the repository" >&2
-	exit 1
-fi
-for file in Makefile release.mk .swiftformat .swiftlint.yml "$MISE_CONFIG" "$LINT_SCRIPT" "$MISE_HELPER" "$CHECK_COMMENTS_SCRIPT" "$CHECK_COMMENTS_MODULE"; do
+for dir in scripts "$COMMENT_PACKAGE_DIR"; do
+	if [ -L "$tree/$dir" ] || [ ! -d "$tree/$dir" ]; then
+		echo "pre-commit: staged $dir directory must belong to the repository" >&2
+		exit 1
+	fi
+done
+for file in Makefile release.mk .swiftformat .swiftlint.yml "$MISE_CONFIG" "$LINT_SCRIPT" "$MISE_HELPER" "$CHECK_COMMENTS_SCRIPT" "$CHECK_COMMENTS_MODULE" "${COMMENT_MODULES[@]}"; do
 	if [ -L "$tree/$file" ] || [ ! -f "$tree/$file" ] || [ ! -s "$tree/$file" ]; then
 		echo "pre-commit: staged $file must be a nonempty regular file" >&2
 		exit 1
@@ -57,55 +67,35 @@ make -C "$tree" format-check lint
 
 staged_git diff --cached --no-renames --diff-filter=ACMT --name-only -z >"$scratch/changed"
 
-# A changed pin or lint rule can invalidate every script, even an unchanged one.
-all_scripts=0
-if staged_git diff --cached --quiet -- "$MISE_CONFIG" "$LINT_SCRIPT" "$MISE_HELPER"; then
-	cp -- "$scratch/changed" "$scratch/script_candidates"
-else
-	rc=$?
-	[ "$rc" -eq 1 ] || exit "$rc"
-	all_scripts=1
-	staged_git ls-files -z >"$scratch/script_candidates"
-fi
-"$tree/$LINT_SCRIPT" --filter <"$scratch/script_candidates" >"$scratch/script_filtered"
-script_files=()
-while IFS= read -r -d '' path; do
-	if [ -f "$tree/$path" ] && [ ! -L "$tree/$path" ]; then
-		script_files+=("./$path")
+# Run a staged check tool, rescanning every tracked file whenever its triggers change.
+run_staged_tool() {
+	local label="$1"
+	local tool="$2"
+	shift 2
+	local rescan=0 rc=0 path
+	if staged_git diff --cached --quiet -- "$@"; then
+		cp -- "$scratch/changed" "$scratch/candidates"
+	else
+		rc=$?
+		[ "$rc" -eq 1 ] || exit "$rc"
+		rescan=1
+		staged_git ls-files -z >"$scratch/candidates"
 	fi
-done <"$scratch/script_filtered"
-
-# A changed comment checker can invalidate previously passing files across the whole tree.
-all_comments=0
-if staged_git diff --cached --quiet -- "$CHECK_COMMENTS_SCRIPT" "$CHECK_COMMENTS_MODULE"; then
-	cp -- "$scratch/changed" "$scratch/comment_candidates"
-else
-	rc=$?
-	[ "$rc" -eq 1 ] || exit "$rc"
-	all_comments=1
-	staged_git ls-files -z >"$scratch/comment_candidates"
-fi
-"$tree/$CHECK_COMMENTS_SCRIPT" --filter <"$scratch/comment_candidates" >"$scratch/comment_filtered"
-comment_files=()
-while IFS= read -r -d '' path; do
-	if [ -f "$tree/$path" ] && [ ! -L "$tree/$path" ]; then
-		comment_files+=("./$path")
+	"$tree/$tool" --filter <"$scratch/candidates" >"$scratch/filtered"
+	local files=()
+	while IFS= read -r -d '' path; do
+		if [ -f "$tree/$path" ] && [ ! -L "$tree/$path" ]; then
+			files+=("./$path")
+		fi
+	done <"$scratch/filtered"
+	if [ "${#files[@]}" -gt 0 ]; then
+		echo "pre-commit: $label (${#files[@]} staged file(s))" >&2
+		(cd "$tree" && "./$tool" -- "${files[@]}")
+	elif [ "$rescan" -eq 1 ]; then
+		echo "pre-commit: changed $label configuration matched no staged files" >&2
+		exit 1
 	fi
-done <"$scratch/comment_filtered"
+}
 
-cd "$tree"
-if [ "${#script_files[@]}" -gt 0 ]; then
-	echo "pre-commit: shell/python checks (${#script_files[@]} staged file(s))" >&2
-	"./$LINT_SCRIPT" -- "${script_files[@]}"
-elif [ "$all_scripts" -eq 1 ]; then
-	echo "pre-commit: changed lint configuration matched no staged scripts" >&2
-	exit 1
-fi
-
-if [ "${#comment_files[@]}" -gt 0 ]; then
-	echo "pre-commit: comment checks (${#comment_files[@]} staged file(s))" >&2
-	"./$CHECK_COMMENTS_SCRIPT" -- "${comment_files[@]}"
-elif [ "$all_comments" -eq 1 ]; then
-	echo "pre-commit: changed comment checker matched no staged files" >&2
-	exit 1
-fi
+run_staged_tool "shell/python checks" "$LINT_SCRIPT" "$MISE_CONFIG" "$LINT_SCRIPT" "$MISE_HELPER"
+run_staged_tool "comment checks" "$CHECK_COMMENTS_SCRIPT" "$CHECK_COMMENTS_SCRIPT" "$CHECK_COMMENTS_MODULE" "${COMMENT_MODULES[@]}"

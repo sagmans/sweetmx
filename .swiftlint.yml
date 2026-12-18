@@ -48,9 +48,9 @@ disabled_rules:
 # - missing_docs: SweetMX is an app executable whose core types are internal or
 #   private, test helpers stay lightweight, and missing_docs only checks
 #   open/public symbols (49 hits today, mostly trivial conformances/wrappers).
-#   `scripts/check-comments.sh` (`scripts/check_comments.py`) enforces file
-#   headers, doc attachment (overlapping `orphaned_doc_comment` deliberately to
-#   catch EOF, `}`, `#endif`, and `#if`-adjacent cases SwiftLint examples omit),
-#   and `- Parameter` drift instead.
+#   `scripts/check-comments.sh` (`scripts/check_comments.py` + `scripts/comment_check/`)
+#   enforces file headers, doc attachment (overlapping `orphaned_doc_comment`
+#   deliberately to catch EOF, `}`, `#endif`, and `#if`-adjacent cases SwiftLint
+#   examples omit), and `- Parameter` drift instead.
 opt_in_rules:
   - local_doc_comment
