@@ -1,3 +1,8 @@
+// Single standardized `~/Library` boundary shared by uninstall scanning, receipts, checks, and UI.
+//
+// Standardizes the user's home path once so candidate discovery, Homebrew validation, final Trash
+// safety checks, and displayed paths never disagree on spelling or minimum nesting depth.
+
 import Foundation
 
 /// The person's `~/Library`, the only place uninstall takes related items from.
@@ -15,6 +20,7 @@ nonisolated struct UserLibrary: Equatable, Sendable {
 
     /// The home folder, standardized; the sheet shortens it to `~` in shown paths.
     let home: URL
+    /// Standardized `<home>/Library` directory anchoring every permitted related-item path.
     let root: URL
 
     /// Built once per sheet from the file system seam, so tests pass a scripted home folder.
@@ -23,6 +29,7 @@ nonisolated struct UserLibrary: Equatable, Sendable {
         root = self.home.appendingPathComponent(Self.folderName, isDirectory: true)
     }
 
+    /// Keeps `home` aligned with the symlink-resolved Library root used in the final move check.
     private init(resolvedRoot: URL) {
         home = resolvedRoot.deletingLastPathComponent()
         root = resolvedRoot

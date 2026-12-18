@@ -10,8 +10,11 @@ enum UninstallInspection {
     /// Inspected size, related Library items, and notices for one confirmed uninstall target; plain
     /// values so the report crosses back to the main actor cleanly.
     nonisolated struct Report: Sendable {
+        /// `nil` when sizing exceeded `RelatedItemScanner.sizeEntryLimit` or the bundle was unreadable.
         let appSize: Int64?
+        /// Deduplicated Library leftovers paired with their lock verdicts.
         let items: [RelatedItem]
+        /// Ordered pre-removal warnings and blocks (blocks first, then vendor guidance, then Homebrew).
         let notices: [UninstallNotice]
     }
 
@@ -26,7 +29,8 @@ enum UninstallInspection {
     }
 
     /// Runs every Library and bundle size read for one confirmed target off the main actor, stopping
-    /// between steps if the caller cancels (such as when the user closes the sheet early).
+    /// between steps if the caller cancels (such as when the user closes the sheet early). Shares one
+    /// `HomebrewReceipt` lookup between scanning and notice generation so Caskroom is read once.
     @concurrent
     static func inspect(
         _ target: UninstallTarget,

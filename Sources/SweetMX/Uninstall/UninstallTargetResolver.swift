@@ -1,3 +1,8 @@
+// Single admission gate verifying uninstall target eligibility, code identity, and display-text safety.
+//
+// Downstream scanner and executor APIs accept only `UninstallTarget`, ensuring symlink, system,
+// own-app, required-Apple, and bundle-ID checks cannot be bypassed by passing raw paths.
+
 import Foundation
 
 /// Decides whether an app may be removed and gathers the facts the later steps need.
@@ -47,6 +52,7 @@ nonisolated struct UninstallTargetResolver: Sendable {
     private static let hiddenComponentPlaceholder = "\u{FFFD}"
     /// Real Info.plist files are a few KB; the bound stops a crafted bundle from exhausting memory.
     private static let infoPlistMaxBytes = 1_048_576
+    /// Require at least two safe dot-separated segments so bundle IDs cannot collapse to plain names.
     private static let bundleIDSeparator: Character = "."
     private static let minimumBundleIDParts = 2
     private static let bundleIDPartCharacters = CharacterSet(
@@ -123,7 +129,9 @@ nonisolated struct UninstallTargetResolver: Sendable {
     /// bundle ID and the names it calls itself. One reader keeps a single rule for what counts as a
     /// readable ID and for how a name is cleaned, so the scan compares like with like.
     struct ListedIdentity {
+        /// Validated bundle ID, or `nil` when Info.plist is missing, unreadable, or malformed.
         let bundleID: String?
+        /// Sanitized `CFBundleDisplayName` / `CFBundleName` values for shared-name comparisons.
         let names: [String]
     }
 
@@ -137,12 +145,14 @@ nonisolated struct UninstallTargetResolver: Sendable {
         return ListedIdentity(bundleID: id, names: names)
     }
 
+    /// Reads a size-bounded dictionary `Info.plist`; non-dictionary or oversized plists return `nil`.
     private static func readInfo(of bundleURL: URL, fileSystem: FileSystemProtocol) -> [String: Any]? {
         let plistURL = Self.infoPlistComponents.reduce(bundleURL) { $0.appendingPathComponent($1) }
         guard let data = fileSystem.readData(at: plistURL, maxBytes: infoPlistMaxBytes) else { return nil }
         return (try? PropertyListSerialization.propertyList(from: data, options: [], format: nil)) as? [String: Any]
     }
 
+    /// Fails closed on case variants: `com.apple.` is checked lowercased while the allowlist stays exact-case.
     private func isRequiredAppleApp(_ bundleID: String) -> Bool {
         guard bundleID.lowercased().hasPrefix(Self.applePrefix) else { return false }
         return !Self.removableAppleIDs.contains { entry in
@@ -150,11 +160,13 @@ nonisolated struct UninstallTargetResolver: Sendable {
         }
     }
 
+    /// Rejects regular files carrying an `.app` extension so only bundle directories proceed.
     private func isDirectory(_ url: URL) -> Bool {
         var isDirectory: ObjCBool = false
         return fileSystem.fileExists(atPath: url.path, isDirectory: &isDirectory) && isDirectory.boolValue
     }
 
+    /// Falls back from Info.plist display names to the filename stem and full filename so prompts never render blank.
     private func displayName(from info: [String: Any], bundleURL: URL) -> String {
         let candidates = Self.displayNameKeys.compactMap { info[$0] as? String }
             + [bundleURL.deletingPathExtension().lastPathComponent]

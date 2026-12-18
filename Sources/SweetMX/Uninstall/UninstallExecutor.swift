@@ -1,3 +1,8 @@
+// Sole mutation boundary of the uninstall flow: re-verifies targets, quits apps, and moves to Trash.
+//
+// Closes time-of-check/time-of-use gaps between confirmation and execution, refuses forced quits,
+// escalates non-writable app moves to Finder only when enabled, and isolates per-item failures.
+
 import Foundation
 import os
 
@@ -51,6 +56,7 @@ final class UninstallExecutor {
     }
 
     /// Returns one result per item: the app first, then the ticked items in request order.
+    /// Re-verifies the target both before and after quitting so an app swapped during shutdown is never moved.
     func run(_ request: UninstallRequest) async -> [UninstallItemResult] {
         // Checked before the quit request too, so an app that is no longer the confirmed one is never asked to quit.
         guard await targetStillMatches(request.target) else {
@@ -82,6 +88,7 @@ final class UninstallExecutor {
 
     // MARK: - Steps
 
+    /// Distinguishes a clean app exit from a quit timeout or external cancellation.
     private enum QuitResult { case quit, stillRunning }
 
     /// Asks the app to quit and waits a bounded time. Only the timeout decides, because an app that
@@ -143,6 +150,7 @@ final class UninstallExecutor {
         }
     }
 
+    /// Attempts a direct Trash move first, handing off to Finder only on `.permissionDenied` when enabled.
     private func moveApp(_ target: UninstallTarget) async -> UninstallItemResult.Outcome {
         let fileSystem = fileSystem
         let url = target.bundleURL
@@ -185,6 +193,7 @@ final class UninstallExecutor {
         }
     }
 
+    /// Defensively refuses any locked row that bypassed UI gating, then re-checks and trashes off the main actor.
     private func moveRelated(_ item: RelatedItem) async -> UninstallItemResult.Outcome {
         if let lock = item.lock {
             // A locked row must never reach the executor; reaching it is a bug in the caller. The
@@ -273,6 +282,7 @@ final class UninstallExecutor {
 
     // MARK: - Reporting
 
+    /// Reports the same refusal reason across the app and every requested item when pre-move checks fail.
     private func refuseAll(_ request: UninstallRequest, reason: UninstallItemResult.Reason) -> [UninstallItemResult] {
         let app = UninstallItemResult(url: request.target.bundleURL, isApp: true, outcome: .notMoved(reason))
         let items = request.items.map { UninstallItemResult(url: $0.url, isApp: false, outcome: .notMoved(reason)) }

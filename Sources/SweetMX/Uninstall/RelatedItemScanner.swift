@@ -1,3 +1,8 @@
+// Conservative user-Library leftover discovery and fail-closed row locking for app uninstall.
+//
+// Matches exact bundle IDs, unambiguous display names, and validated Homebrew `zap` entries while
+// avoiding reads inside macOS-guarded folders and locking rows whenever ownership is uncertain.
+
 import Foundation
 
 /// Finds the files an app leaves in the user's Library and decides which ones the person may tick.
@@ -82,6 +87,7 @@ nonisolated struct RelatedItemScanner: Sendable {
         Rule(folder: containersFolder, suffix: "", kind: .container),
         Rule(folder: scriptsFolder, suffix: "", kind: .container),
     ]
+    /// Top-level unguarded folders where apps commonly store data named after their display name.
     private static let nameRules = [
         Rule(folder: supportFolder, suffix: "", kind: .appData),
         Rule(folder: cachesFolder, suffix: "", kind: .cache),
@@ -125,6 +131,7 @@ nonisolated struct RelatedItemScanner: Sendable {
     func scan(
         _ target: UninstallTarget, installedApps: [ApplicationInfo]?, registeredCopies: [URL], homebrew: HomebrewReceipt?
     ) -> [RelatedItem] {
+        // Re-check bundle ID validity defensively in case a caller skipped the resolver.
         guard UninstallTargetResolver.isWellFormed(bundleID: target.bundleID) else { return [] }
         let registeredSecondCopy = hasRegisteredSecondCopy(target.bundleURL, in: registeredCopies)
         let others = InstalledApps(apps: installedApps, target: target).others.map { apps in
@@ -141,12 +148,14 @@ nonisolated struct RelatedItemScanner: Sendable {
         candidates += nameCandidates(target, isCertain: nameIsCertain)
         candidates += homebrewCandidates(homebrew, target: target, nameIsCertain: nameIsCertain)
 
+        // Deduplicate overlapping matches in priority order: bundle ID, then name, then Homebrew.
         var seen = Set<String>()
         return candidates.filter { seen.insert($0.url.path).inserted }.map { candidate in
             RelatedItem(
                 url: candidate.url,
                 kind: candidate.kind,
                 match: candidate.match,
+                // Skip sizing guarded items so listing them never triggers a macOS privacy prompt.
                 sizeBytes: candidate.isProtected
                     ? nil : fileSystem.allocatedSize(at: candidate.url, limit: Self.sizeEntryLimit),
                 lock: lock(
@@ -223,6 +232,7 @@ nonisolated struct RelatedItemScanner: Sendable {
         }
     }
 
+    /// Reuses the resolver's Info.plist reader so bundle-ID validity and name sanitization share one rule.
     private func readIdentity(of app: ApplicationInfo) -> UninstallTargetResolver.ListedIdentity {
         UninstallTargetResolver.listedIdentity(ofBundleAt: URL(fileURLWithPath: app.bundlePath), fileSystem: fileSystem)
     }
@@ -279,12 +289,15 @@ nonisolated struct RelatedItemScanner: Sendable {
         }
     }
 
+    /// Missing or unreadable Library folders yield empty so one restricted directory never aborts the scan.
     private func entries(of folder: URL) -> [URL] {
         (try? fileSystem.contentsOfDirectory(
             at: folder, includingPropertiesForKeys: nil, options: [], limit: Self.folderListLimit
         )) ?? []
     }
 
+    /// Matches folder names case-insensitively against `displayName` in unguarded `nameRules` folders;
+    /// rows remain locked unless `isCertain` confirms sufficient name length and uniqueness.
     private func nameCandidates(_ target: UninstallTarget, isCertain: Bool) -> [Candidate] {
         Self.nameRules.flatMap { rule -> [Candidate] in
             let folder = folderURL(rule.folder)
@@ -310,7 +323,7 @@ nonisolated struct RelatedItemScanner: Sendable {
                   let first = parts.first
             else { return nil }
             if Self.guardedFolders.contains(first) {
-                // Never read: the row exists only to tell the person the item is there.
+                // Never touch disk (not even `itemKind`): the row exists only to surface the receipt entry.
                 return Candidate(url: url, kind: .container, match: .homebrew, isUncertain: false, isProtected: true)
             }
             guard let kind = Self.kindsByFolder[first],

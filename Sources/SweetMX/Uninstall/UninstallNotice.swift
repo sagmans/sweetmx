@@ -1,3 +1,8 @@
+// Pre-removal warnings, hard blocks, and curated vendor uninstaller rules for app uninstall.
+//
+// Surfaces system extensions, security software that must use its vendor uninstaller, and Homebrew
+// cask commands before an irreversible half-removal can leave active drivers or filters behind.
+
 import Foundation
 
 /// A warning the confirmation sheet shows before an app is removed, or the reason it cannot be.
@@ -58,8 +63,8 @@ nonisolated enum UninstallNotice: Equatable, Sendable {
     private static let systemExtensionsListLimit = 1
     private static let homebrewCommandFormat = "brew uninstall --cask %@"
 
-    /// Takes the receipt, not a string, so only a token that `HomebrewReceipt.find` validated can
-    /// reach text a person may copy into a terminal.
+    /// Takes the receipt, not a string, so only a token that `HomebrewReceipt.find` validated (no shell
+    /// metacharacters or format specifiers) can reach text a person may copy into a terminal.
     private static func homebrewCommand(for receipt: HomebrewReceipt) -> String {
         String(format: homebrewCommandFormat, receipt.token)
     }
@@ -94,17 +99,21 @@ nonisolated enum UninstallNotice: Equatable, Sendable {
 /// only adds a harmless warning, while one that matches too little lets a half removal through.
 /// Rule values are stored lowercased and compared with the lowercased bundle ID.
 nonisolated struct VendorRule: Sendable {
+    /// Lowercased bundle-ID comparison mode; prefixes cover related helper apps under one vendor family.
     enum Match: Sendable {
         case exact(String)
         case prefix(String)
     }
 
     let match: Match
+    /// Proper product name displayed alongside the vendor's uninstall page.
     let vendor: String
+    /// Official vendor removal guide opened from the sheet.
     let page: URL
     /// True where a half removal is harmful, so the sheet must not offer removal at all.
     let blocksRemoval: Bool
 
+    /// Matches case-insensitively so mixed-case helper bundle IDs stay covered by the same rule.
     func matches(_ bundleID: String) -> Bool {
         let id = bundleID.lowercased()
         switch match {

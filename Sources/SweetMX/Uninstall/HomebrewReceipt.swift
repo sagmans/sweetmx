@@ -1,3 +1,8 @@
+// Homebrew Caskroom receipt discovery, symlink ownership verification, and cleanup-path sanitization.
+//
+// Shared by app uninstall (to list cask `zap` paths safely) and update install-source detection
+// (to emit validated `brew upgrade --cask` guidance) so Caskroom parsing has a single owner.
+
 import Foundation
 
 /// What Homebrew recorded when it installed an app, used to find leftovers that no bundle ID or
@@ -7,10 +12,12 @@ import Foundation
 /// untrusted input, so every path is cut down to plain folders inside the user's Library before the
 /// scanner sees it.
 nonisolated struct HomebrewReceipt: Equatable, Sendable {
+    /// Validated cask identifier (`[a-z0-9]` followed by `[a-z0-9@+._-]`), safe to show in `brew` commands.
     let token: String
     /// Already limited to the user's Library, free of wildcards and parent references.
     let cleanupPaths: [URL]
 
+    /// Standard Apple Silicon and Intel Homebrew Caskroom locations checked for install receipts.
     static let caskroomRoots = ["/opt/homebrew/Caskroom", "/usr/local/Caskroom"]
     private static let metadataFolder = ".metadata"
     private static let receiptFile = "INSTALL_RECEIPT.json"
@@ -26,6 +33,7 @@ nonisolated struct HomebrewReceipt: Equatable, Sendable {
     private static let cleanupKeys = ["trash", "delete", "rmdir"]
     private static let homePrefix = "~/" + UserLibrary.folderName + "/"
     private static let pathSeparator: Character = "/"
+    /// Dot segments and shell globs are rejected because receipts are untrusted and never expanded.
     private static let forbiddenComponents: Set<String> = ["..", "."]
     private static let globCharacters = CharacterSet(charactersIn: "*?[]{}")
 
@@ -54,6 +62,8 @@ nonisolated struct HomebrewReceipt: Equatable, Sendable {
         findSingleMatch(forBundleURL: bundleURL, caskroomRoots: caskroomRoots, fileSystem: fileSystem)?.token
     }
 
+    /// Returns the sole matching cask token and artifacts, failing closed (`nil`) on ambiguity or
+    /// when any token folder, metadata folder, or receipt file is a symbolic link.
     private static func findSingleMatch(
         forBundleURL bundleURL: URL,
         caskroomRoots: [String],
@@ -83,6 +93,7 @@ nonisolated struct HomebrewReceipt: Equatable, Sendable {
         return singleMatch
     }
 
+    /// Missing or unreadable Caskroom folders yield empty so one absent prefix never blocks the other.
     private static func list(_ folder: URL, _ fileSystem: FileSystemProtocol) -> [URL] {
         (try? fileSystem.contentsOfDirectory(
             at: folder, includingPropertiesForKeys: nil, options: [], limit: caskroomListLimit
@@ -130,7 +141,7 @@ nonisolated struct HomebrewReceipt: Equatable, Sendable {
         return namesTarget ? artifacts : nil
     }
 
-    /// Extracts validated Library cleanup paths from Homebrew `zap` entries.
+    /// Extracts deduplicated, Library-confined cleanup paths from Homebrew `zap` entries.
     private static func cleanupPaths(in artifacts: [[String: Any]], library: UserLibrary) -> [URL] {
         let zapEntries = artifacts.flatMap { artifact -> [[String: Any]] in
             guard let zap = artifact[zapKey] else { return [] }

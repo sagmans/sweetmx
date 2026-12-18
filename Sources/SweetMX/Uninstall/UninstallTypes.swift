@@ -12,7 +12,7 @@ import Foundation
 /// The scanner produces these and the confirmation step shows them; carrying the lock on the value
 /// means the UI cannot offer a row the scan decided was unsafe.
 nonisolated struct RelatedItem: Equatable, Identifiable, Sendable {
-    /// Groups rows so the list can explain what each one is.
+    /// Groups rows so the list can explain what each one is; `container` covers macOS-guarded folders.
     enum Kind: Sendable { case settings, cache, webData, logs, appData, container }
 
     /// How the scan tied the item to the app; it tells the person how sure the scan is.
@@ -20,7 +20,14 @@ nonisolated struct RelatedItem: Equatable, Identifiable, Sendable {
 
     /// Why a row cannot be ticked. One reason per row; the scanner picks it in a fixed order.
     enum Lock: Equatable, Sendable {
-        case nameNotCertain, protectedByMacOS, identityNotConfirmed, secondCopyInstalled
+        /// Display name is too short or collides, or a Homebrew row does not tie uniquely to this app.
+        case nameNotCertain
+        /// Item sits in a macOS privacy-guarded folder (`Containers`, `Application Scripts`, `Group Containers`).
+        case protectedByMacOS
+        /// Bundle code signature did not confirm `CFBundleIdentifier`, locking every related row.
+        case identityNotConfirmed
+        /// Another copy sharing the bundle ID (or ambiguous unreadable ID) may rely on these files.
+        case secondCopyInstalled
         /// The app index has not loaded, so the scan cannot rule out another app using the item. Its
         /// own reason, so the sheet does not claim a second copy it has not seen.
         case appListNotReady
@@ -34,6 +41,7 @@ nonisolated struct RelatedItem: Equatable, Identifiable, Sendable {
     /// Nil means the person may tick it.
     let lock: Lock?
 
+    /// Uses `url.path` because the scanner deduplicates all candidate rows by path.
     var id: String {
         url.path
     }
@@ -56,7 +64,16 @@ nonisolated struct UninstallTarget: Equatable, Sendable {
 /// Why an app may not be removed. Each case maps to one message for the person, so a refusal is
 /// explained instead of silently ignored.
 nonisolated enum UninstallRefusal: Error, Equatable, Sendable {
-    case systemApp, requiredAppleApp, sweetMXItself, symlinkedApp, unreadableBundleID
+    /// Bundle resolves inside `/System/`, including sealed system apps.
+    case systemApp
+    /// `com.apple.*` bundle not listed in the removable Apple-installed allowlist.
+    case requiredAppleApp
+    /// Bundle ID matches the running SweetMX copy.
+    case sweetMXItself
+    /// Symbolic link found along the bundle path, `Contents`, or `Contents/Info.plist`.
+    case symlinkedApp
+    /// Info.plist was missing, oversized, unreadable, or carried a malformed bundle ID.
+    case unreadableBundleID
     /// Not an absolute path to an `.app` folder (a preference pane, a plug-in, a stray folder).
     case notAnApplication
 }
@@ -83,7 +100,9 @@ nonisolated enum UninstallPolicy {
 ///
 /// The sheet builds it and the executor consumes it, so nothing outside the ticked rows can move.
 nonisolated struct UninstallRequest: Sendable {
+    /// App previously admitted by `UninstallTargetResolver`.
     let target: UninstallTarget
+    /// Unlocked related items explicitly ticked by the user; never includes locked rows.
     let items: [RelatedItem]
 }
 
@@ -96,6 +115,8 @@ nonisolated struct UninstallItemResult: Equatable, Sendable {
     }
 
     /// One case per message the person can act on; `other` keeps the system's error for the log.
+    /// `protectedByMacOS` guards against a locked privacy-guarded row unexpectedly reaching the
+    /// executor; `appDidNotMove` marks related items skipped because the app bundle itself stayed.
     enum Reason: Equatable, Sendable {
         case appStillRunning, targetChanged, becameSymlink, missing,
              permissionDenied, finderCancelled, finderConsentRefused,

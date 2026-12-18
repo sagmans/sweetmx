@@ -1,3 +1,8 @@
+// Opt-out `UserDefaults` preference gating app uninstall entry points across the launcher.
+//
+// Read live without caching so `defaults write` takes effect immediately; reconciled with
+// `app-settings.json` through `AppSettingsReconciler`.
+
 import Foundation
 
 /// The person's choice to use app uninstall.
@@ -12,6 +17,7 @@ struct UninstallSettings {
 
     private let preferences: UserDefaults
 
+    /// Injected so tests isolate preference reads from the standard defaults domain.
     init(preferences: UserDefaults = .standard) {
         self.preferences = preferences
     }

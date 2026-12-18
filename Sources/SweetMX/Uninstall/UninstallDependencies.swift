@@ -1,3 +1,9 @@
+// Dependency container decoupling the `Uninstall/` subsystem from `Models/` and live system objects.
+//
+// `Sources/SweetMX/Uninstall/` never imports `Models/`; callers pass the live application index
+// lazily through the `installedApps` closure so production shares existing launcher services and
+// tests inject deterministic mocks without touching real apps, Library folders, or the Trash.
+
 import Foundation
 
 /// The system seams one uninstall needs, gathered so the launcher model holds them once and the sheet
@@ -6,6 +12,7 @@ import Foundation
 /// The launcher model owns one value built from the same workspace and file system it already uses
 /// for app search, so the uninstall flow never creates a second set of system objects.
 struct UninstallDependencies {
+    /// Filesystem, workspace, signing, and Trash seams shared in production and mocked in tests.
     let fileSystem: FileSystemProtocol
     let workspace: WorkspaceProtocol
     let codeIdentity: CodeIdentityProtocol
