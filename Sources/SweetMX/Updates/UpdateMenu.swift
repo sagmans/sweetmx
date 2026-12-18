@@ -12,7 +12,9 @@ final class UpdateMenu: NSObject, NSMenuItemValidation {
     struct NoticeContent: Equatable {
         let title: String
         let message: String
+        /// Validated `brew upgrade --cask` command for Homebrew installs, or `nil` for standalone downloads.
         let copyableCommand: String?
+        /// Fixed GitHub release tag URL built from the validated `ReleaseVersion`.
         let releasePageURL: URL
     }
 
@@ -51,10 +53,13 @@ final class UpdateMenu: NSObject, NSMenuItemValidation {
     private let controller: UpdateController
     private let workspace: WorkspaceProtocol
     private let copyToPasteboard: @MainActor (String) -> Void
+    /// Optional presentation seam so tests assert `AlertKind` without blocking on `NSAlert.runModal()`.
     private let presentAlert: ((AlertKind) -> Void)?
     private let noticeIcon: NSImage?
 
+    /// Prevents overlapping clicks from starting duplicate install-source resolutions or stacked alerts.
     private var pendingNoticeTask: Task<Void, Never>?
+    /// Guards against re-entrant `NSAlert.runModal()` presentations while an update dialog is open.
     private var isShowingModal = false
 
     /// Prominent top-level menu bar item shown only while a newer stable release is available.
@@ -94,6 +99,8 @@ final class UpdateMenu: NSObject, NSMenuItemValidation {
         controller.refreshFromPreferences()
     }
 
+    /// Disables manual check while running or unversioned, enables `statusItem` only when idle with an
+    /// update, and keeps the top-level `noticeItem` clickable whenever a newer release is known.
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
         let state = controller.currentState
         if menuItem === checkNowItem {
@@ -284,6 +291,8 @@ final class UpdateMenu: NSObject, NSMenuItemValidation {
         controller.setAutomaticCheckEnabled(!controller.isAutomaticCheckEnabled)
     }
 
+    /// Waits for install-source detection before presenting so clicking a cached update right after
+    /// launch never shows standalone download instructions for a Homebrew-managed install.
     @objc private func openUpdateNotice() {
         guard pendingNoticeTask == nil, !isShowingModal else { return }
         pendingNoticeTask = Task { [weak self] in
@@ -345,6 +354,7 @@ final class UpdateMenu: NSObject, NSMenuItemValidation {
             guard let self else { return }
             defer { isShowingModal = false }
             let alert = Self.makeAlert(title: title, message: message, buttonTitles: actions.map(\.title))
+            // Bring the menu-bar-only app forward so the modal dialog receives focus.
             NSApp.activate()
             let response = alert.runModal()
             let index = response.rawValue - NSApplication.ModalResponse.alertFirstButtonReturn.rawValue
@@ -354,6 +364,7 @@ final class UpdateMenu: NSObject, NSMenuItemValidation {
         }
     }
 
+    /// Writes plain `.string` only so copied commands never carry rich-text attributes.
     private static func writePlainTextToPasteboard(_ text: String) {
         let pasteboard = NSPasteboard.general
         pasteboard.clearContents()

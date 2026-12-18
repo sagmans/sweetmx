@@ -12,16 +12,25 @@ import OSLog
 final class UpdateController {
     /// Preference key synced with `app-settings.json` by `AppSettingsReconciler`.
     static let enabledPreferenceKey = "UpdateCheck.enabled"
+    /// Unix timestamp of the last check attempt (automatic) or completed manual check.
     static let lastCheckedAtKey = "UpdateCheck.lastCheckedAt"
+    /// Canonical newer release cached across restarts while automatic checks remain enabled.
     static let lastKnownVersionKey = "UpdateCheck.lastKnownVersion"
+    /// Minimum spacing between automatic checks (24 hours).
     static let checkInterval: TimeInterval = 24 * 60 * 60
+    /// Grace window after launch before checking an overdue release so startup stays uncontended.
     static let launchSettleDelay: TimeInterval = 15
+    /// Grace window after system wake so Wi-Fi/VPN reconnect before checking an overdue release.
     static let wakeSettleDelay: TimeInterval = 30
+    /// Upper bound on timer coalescing slack for idle power efficiency.
     static let timerTolerance: TimeInterval = 60
     static let logCategory = "updates"
 
+    /// Initiating source controlling pacing timestamps and whether UI feedback is shown.
     enum CheckTrigger: String {
+        /// Scheduled launch, wake, or daily check; silent on up-to-date and failure.
         case automatic
+        /// Explicit user check; surfaces up-to-date or update notices (failures remain silent).
         case manual
     }
 
@@ -29,9 +38,11 @@ final class UpdateController {
     enum Availability: Equatable {
         case unknown
         case upToDate
+        /// `installSource` may be `nil` briefly while lazy Caskroom detection completes for a cached update.
         case updateAvailable(version: ReleaseVersion, installSource: InstallSource?)
     }
 
+    /// Immutable snapshot pushed to `UpdateMenu` whenever check status or availability changes.
     struct State: Equatable {
         let currentVersion: ReleaseVersion?
         let isAutomaticCheckEnabled: Bool
@@ -50,6 +61,7 @@ final class UpdateController {
         static let timerToleranceFraction = 0.1
     }
 
+    /// Result bundle handed from the fetch task back to main, tagged with `generation` to drop stale replies.
     private struct CheckCompletion {
         let result: Result<ReleaseVersion, UpdateCheckError>
         let installSource: InstallSource?
@@ -59,6 +71,7 @@ final class UpdateController {
         let elapsedMs: UInt64
     }
 
+    /// Single-subscriber UI observers wired by `UpdateMenu`.
     var onStateChange: ((State) -> Void)?
     var onManualOutcome: ((ManualOutcome) -> Void)?
 
@@ -76,12 +89,16 @@ final class UpdateController {
     private var wakeObserver: NSObjectProtocol?
     private var inFlightTask: Task<Void, Never>?
     private var inFlightTrigger: CheckTrigger?
+    /// Shared in-flight Caskroom lookup so concurrent callers await one scan instead of duplicating I/O.
     private var installSourceTask: Task<InstallSource, Never>?
+    /// Wrapping token incremented on start, disable, and teardown to discard stale task completions.
     private var checkGeneration: UInt64 = 0
     private var availability: Availability = .unknown
     private var resolvedInstallSource: InstallSource?
     private var hasStarted = false
+    /// Suppresses timers, fetches, and callbacks while stopped; reset if `start()` is called again.
     private var isStopped = false
+    /// Tracks whether automatic timer/observer wiring is active so preference refreshes skip no-ops.
     private var isAutomaticActive = false
     /// Suppresses repeating identical error logs across retries until a check succeeds.
     private var lastLoggedFailureKey: String?
@@ -120,11 +137,13 @@ final class UpdateController {
         self.wakeSettleDelay = Self.clampDelay(wakeSettleDelay, fallback: UpdateController.wakeSettleDelay)
     }
 
+    /// Sanitizes injected delays so `NaN`, infinite, or negative values cannot schedule invalid timers.
     private static func clampDelay(_ delay: TimeInterval, fallback: TimeInterval) -> TimeInterval {
         let resolved = delay.isFinite ? delay : fallback
         return max(0, resolved)
     }
 
+    /// Cancels timers, observers, and tasks directly on the main actor where they were created.
     isolated deinit {
         tearDownAllBackgroundWork()
     }
@@ -212,6 +231,7 @@ final class UpdateController {
             return 0
         }
         let elapsed = currentDate.timeIntervalSince(Date(timeIntervalSince1970: lastTimestamp))
+        // Treat future timestamps (clock jumped backward) conservatively until scheduling rewinds them.
         guard elapsed >= 0 else {
             return Self.checkInterval
         }
@@ -238,6 +258,7 @@ final class UpdateController {
         scheduleAutomaticCheck(minimumDelay: minimumDelay)
     }
 
+    /// Disables automatic scheduling and clears `lastKnownVersionKey` so turning checks off leaves no stale badge.
     private func deactivateAutomaticChecks() {
         isAutomaticActive = false
         preferences.removeObject(forKey: Self.lastKnownVersionKey)
@@ -283,11 +304,13 @@ final class UpdateController {
         timer?.invalidate()
         guard !isStopped, isAutomaticCheckEnabled, currentVersion != nil else { return }
         let nextTimer = Timer(timeInterval: delay, repeats: false) { [weak self] _ in
+            // Scheduled on the main run loop, which Swift cannot infer through the Sendable closure.
             MainActor.assumeIsolated {
                 self?.handleTimerFired()
             }
         }
         nextTimer.tolerance = min(Self.timerTolerance, delay * Constants.timerToleranceFraction)
+        // `.common` keeps scheduled checks firing even while a menu stays open.
         RunLoop.main.add(nextTimer, forMode: .common)
         timer = nextTimer
     }
@@ -331,6 +354,7 @@ final class UpdateController {
         inFlightTask = Task { [weak self, fetcher] in
             let result = await fetcher.fetchLatestRelease()
             guard let self, !Task.isCancelled else { return }
+            // Avoid Caskroom disk I/O unless a newer release was actually found.
             let source: InstallSource? = if case let .success(latest) = result, latest > currentVersion {
                 await resolveInstallSourceIfNeeded()
             } else {
@@ -359,6 +383,7 @@ final class UpdateController {
         switch completion.result {
         case let .success(latest):
             lastLoggedFailureKey = nil
+            // Manual checks stamp only on success so a transient failure does not defer daily checks.
             if completion.initialTrigger == .manual {
                 recordCheckTimestamp()
             }
@@ -384,6 +409,7 @@ final class UpdateController {
         currentVersion: ReleaseVersion,
         finalTrigger: CheckTrigger
     ) {
+        // Drop in-flight automatic results if the user disabled auto-checks before completion.
         guard isAutomaticCheckEnabled || finalTrigger == .manual else {
             publishState()
             return
@@ -416,6 +442,7 @@ final class UpdateController {
         }
     }
 
+    /// Deduplicates identical failure logs by `logKey` until a subsequent check succeeds.
     private func logFailureOnce(_ error: UpdateCheckError, trigger: CheckTrigger, elapsedMs: UInt64) {
         let key = error.logKey
         guard lastLoggedFailureKey != key else { return }
@@ -423,6 +450,7 @@ final class UpdateController {
         logger.error("Update check failed: operation=update-check trigger=\(trigger.rawValue, privacy: .public) reason=\(key, privacy: .public) elapsedMs=\(elapsedMs, privacy: .public)")
     }
 
+    /// Restores a cached update only if it still parses strictly and exceeds the running bundle version.
     private func restoreCachedUpdateIfNewer() {
         guard let currentVersion,
               let raw = preferences.string(forKey: Self.lastKnownVersionKey),
@@ -451,6 +479,7 @@ final class UpdateController {
         return await task.value
     }
 
+    /// Runs Caskroom detection off the main actor at `.utility` priority and updates pending UI state.
     private func startInstallSourceTask() -> Task<InstallSource, Never> {
         let detect = detectInstallSource
         let task = Task<InstallSource, Never> { [weak self] in
@@ -468,6 +497,7 @@ final class UpdateController {
         return task
     }
 
+    /// Invalidates timers, observers, and tasks in one place for both `stop()` and `isolated deinit`.
     private func tearDownAllBackgroundWork() {
         checkGeneration &+= 1
         timer?.invalidate()

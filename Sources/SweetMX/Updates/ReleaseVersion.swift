@@ -27,7 +27,9 @@ nonisolated enum ReleaseEndpoint {
 /// tags, or build metadata are accepted so hostile or unexpected server responses fail closed.
 nonisolated struct ReleaseVersion: Equatable, Hashable, Comparable, Sendable {
     private enum Limits {
+        /// Bounds parsing work on untrusted redirect headers before splitting components.
         static let maxInputUTF8Bytes = 32
+        /// Caps each segment well below `Int.max / 10` so decimal accumulation cannot overflow.
         static let maxComponentValue = 999_999
         static let expectedComponentCount = 3
         static let decimalRadix = 10
@@ -78,6 +80,7 @@ nonisolated struct ReleaseVersion: Equatable, Hashable, Comparable, Sendable {
         return ReleaseVersion(parsing: raw)
     }
 
+    /// Numeric tuple comparison avoids lexical string ordering bugs such as `"1.10.0" < "1.2.0"`.
     static func < (lhs: ReleaseVersion, rhs: ReleaseVersion) -> Bool {
         (lhs.major, lhs.minor, lhs.patch) < (rhs.major, rhs.minor, rhs.patch)
     }

@@ -8,12 +8,19 @@ import Foundation
 
 /// Structured failure reasons for release update checks, kept free of user data and response text.
 nonisolated enum UpdateCheckError: Error, Equatable, Sendable {
+    /// Endpoint failed HTTPS/host validation or fetcher was configured with non-positive limits/timeout.
     case invalidEndpoint
+    /// Server replied with a non-redirect status (such as `200`, `404`, or `5xx`).
     case unexpectedHTTPStatus(Int)
+    /// Redirect status lacked a `Location` header.
     case missingLocation
+    /// Response was not HTTP or `Location` did not start with the fixed repository tag URL prefix.
     case invalidLocation
+    /// Declared content length or `Location` UTF-8 length exceeded the configured ceiling.
     case responseTooLarge(limitBytes: Int)
+    /// Tag suffix after the fixed prefix failed strict `ReleaseVersion` parsing.
     case invalidVersionString
+    /// Network cancellation or URLSession transport error carrying only domain and numeric code.
     case transportFailed(domain: String, code: Int)
 
     /// Low-cardinality non-PII reason string safe to emit in public OSLog fields.
@@ -40,9 +47,11 @@ nonisolated enum UpdateCheckError: Error, Equatable, Sendable {
 /// Validates redirect responses from GitHub's `/releases/latest` endpoint against a strict prefix
 /// and `major.minor.patch` version allowlist without decoding any untrusted body payload.
 nonisolated enum UpdateLocationParser {
+    /// Caps `Location` header length before decoding into a Swift `String`.
     static let maxLocationUTF8Bytes = 128
     /// Rejects unexpectedly large responses even though a HEAD redirect carries zero body bytes.
     static let maxResponseBytes = 4096
+    /// Only standard HTTP redirect statuses are accepted from GitHub's `/releases/latest` endpoint.
     static let expectedRedirectStatuses: Set<Int> = [301, 302, 307, 308]
 
     /// Parses redirect metadata into a validated `ReleaseVersion`.
@@ -95,6 +104,7 @@ final nonisolated class GitHubReleaseFetcher: UpdateReleaseFetching, Sendable {
     private let maxLocationBytes: Int
     private let maxResponseBytes: Int
     private let timeoutSeconds: TimeInterval
+    /// Test-only `URLProtocol` injection hook; `nil` in production so system networking handles TLS.
     private let protocolClasses: [AnyClass]?
 
     init(
@@ -123,10 +133,11 @@ final nonisolated class GitHubReleaseFetcher: UpdateReleaseFetching, Sendable {
         }
 
         let session = URLSession(configuration: makeSessionConfiguration())
+        // Release ephemeral session resources and delegate references on every exit path.
         defer { session.invalidateAndCancel() }
 
         do {
-            // Inspect response headers immediately without consuming body bytes.
+            // Inspect response headers immediately without consuming body bytes; `RedirectBlocker` prevents following to HTML.
             let (_, response) = try await session.bytes(for: makeRequest(), delegate: RedirectBlocker())
             guard let http = response as? HTTPURLResponse else {
                 return .failure(.invalidLocation)
@@ -146,6 +157,7 @@ final nonisolated class GitHubReleaseFetcher: UpdateReleaseFetching, Sendable {
         }
     }
 
+    /// Builds a stateless, fail-fast session with no caches, cookies, or credential storage and TLS 1.2+.
     private func makeSessionConfiguration() -> URLSessionConfiguration {
         let config = URLSessionConfiguration.ephemeral
         config.urlCache = nil

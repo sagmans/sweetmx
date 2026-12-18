@@ -7,10 +7,13 @@ import Foundation
 
 /// How the running copy of SweetMX was installed on this Mac, used to tailor upgrade guidance.
 nonisolated enum InstallSource: Equatable, Sendable {
+    /// Managed by Homebrew; carries a token validated by `HomebrewReceipt.findCaskToken`.
     case homebrew(caskToken: String)
+    /// Standalone disk-image install or unbundled development copy updated manually via GitHub Releases.
     case releaseDownload
 
     private enum Constants {
+        /// Skip Caskroom disk inspection for unbundled dev or test binaries.
         static let bundlePathExtension = "app"
         static let homebrewUpgradeCommandPrefix = "brew upgrade --cask "
     }
