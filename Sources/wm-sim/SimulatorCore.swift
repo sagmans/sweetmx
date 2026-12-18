@@ -1,12 +1,12 @@
-import Foundation
-import WMCore
-
 // Layer-0 shared primitives for `wm-sim`: structured tool failure, deterministic PRNG, bounded
 // regular-file UTF-8 reader, and workspace oracle helpers.
 //
 // Kept below every simulator subcommand (`ScenarioFile`, `ConfigCheck`, `GestureCheck`, `Fuzzer`,
 // `SessionRoundTrip`, `SessionCheck`, and `main`) so `wm-sim` compiles as a strict DAG with zero
 // cross-file cycles.
+
+import Foundation
+import WMCore
 
 /// A reason to stop with a message and an exit status. Every failure of the tool is one of these,
 /// so a scenario check can tell a bad command line from a bad file from a broken model.

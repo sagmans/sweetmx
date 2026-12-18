@@ -1,11 +1,11 @@
-import Foundation
-import WMCore
-
 // Shared session snapshot round-trip and replay soundness oracle for `wm-sim`.
 //
 // Used by both `Fuzzer` (periodic round-trips during `--fuzz`) and `SessionCheck` (`--fuzz-session`),
 // keeping both fuzzers acyclic while exercising same-boot, cross-reboot, and unmatched rule
 // placement invariants against `WMState.violations()`.
+
+import Foundation
+import WMCore
 
 /// Shared encode/decode/replay soundness oracle used by both `Fuzzer` and `SessionCheck`.
 enum SessionRoundTrip {

@@ -1,10 +1,10 @@
-import Foundation
-import WMCore
-
 // Runs one scenario file through the model and prints, after each line, what a user would see:
 // where they are, the tree, the frame of each visible window, the hidden windows, and the effects
 // the line caused. The output is compared with a committed expected file, byte for byte, so it
 // uses whole numbers and one fixed order.
+
+import Foundation
+import WMCore
 
 /// Executes a parsed scenario file and emits deterministic blocks compared byte-for-byte against `.expected` files.
 enum ScenarioFile {

@@ -1,11 +1,11 @@
-import Foundation
-import WMCore
-
 // Offline touch-recording replay and gesture recognizer fuzzing for `wm-sim`.
 //
 // Replays the real MacBook trackpad JSONL recordings from the S1 spike plus synthetic negative
 // streams (2-finger scroll/pinch, 3-finger drag, 5-finger slide, repeated placements) through
 // `WMCore.GestureRecognizer` with no hardware and no private framework.
+
+import Foundation
+import WMCore
 
 /// Offline JSONL touch-stream replayer and seeded fuzzer for `WMCore.GestureRecognizer`.
 enum GestureCheck {

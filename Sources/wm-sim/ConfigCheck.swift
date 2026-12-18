@@ -1,11 +1,11 @@
-import Foundation
-import WMCore
-
 // Config validation and fuzzing commands for `wm-sim`.
 //
 // Proves the TOML reader, key-name allowlist, duplicate detection, and SweetMX shortcut conflict
 // checks offline with no window and no permissions, using the exact same `WMCore.WMConfig` loader
 // that the shipped app runs.
+
+import Foundation
+import WMCore
 
 /// Offline `WMConfig` validator and seeded fuzzer for `wm-sim`.
 enum ConfigCheck {

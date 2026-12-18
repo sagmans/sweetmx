@@ -1,9 +1,9 @@
-import Foundation
-import WMCore
-
 // The property run: many random inputs, with the rules of a sound state checked after each one.
 // Scenario files prove the cases someone thought of; this proves the rules hold in the states
 // nobody thought of. It is seeded, so a failure gives a seed and a step that replay it exactly.
+
+import Foundation
+import WMCore
 
 /// What the platform layer would hold after applying every effect so far. If the effects of each
 /// step are complete, this always equals what the state says the screen must show.

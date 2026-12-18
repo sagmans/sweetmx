@@ -1,9 +1,9 @@
-import Foundation
-import WMCore
-
 // The scenario file format. One line is one step: an input for the model, written the way a
 // person would say it ("zoom in", "move left"). The file is input from outside the tool, so every
 // word is checked, and the limits below keep a wrong or hostile file to minutes of work.
+
+import Foundation
+import WMCore
 
 /// One thing a scenario line does to the model.
 enum ScenarioStep: Equatable {

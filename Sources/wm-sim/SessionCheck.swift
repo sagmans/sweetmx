@@ -1,11 +1,11 @@
-import Foundation
-import WMCore
-
 // Offline session snapshot validation and replay fuzzing driver for `wm-sim`.
 //
 // Proves that malformed, adversarial, or out-of-bounds JSON snapshots fail closed without crashing,
 // and drives randomized valid-state round-trips through `SessionRoundTrip` so every accepted
 // snapshot replays into a `WMState` satisfying `StateCheck.swift`.
+
+import Foundation
+import WMCore
 
 /// Offline `WMSessionSnapshot` malformed-input and round-trip fuzzer for `wm-sim`.
 enum SessionCheck {

@@ -1,11 +1,11 @@
-import AppKit
-
 // Development tool: runs out-of-process with AppKit only so live checks and the window timing gate
 // treat its windows like any third-party app's and never move a window that holds someone's work.
 // It is never copied into `SweetMX.app` (`make bundle` refuses a bundle that holds it).
 //
 // The process starts as an accessory by default so it has no Dock icon and never steals focus;
 // modes that require key events, pasting, or native full-screen transitions promote it to regular.
+
+import AppKit
 
 /// The whole command line in one place, so the usage text and the parser cannot drift apart.
 private struct Invocation {
@@ -41,8 +41,9 @@ private struct Invocation {
     /// When set, runs as a regular app whose resizable windows host editable text views with an
     /// Edit menu so live checks can paste clips into a specific zoomed window.
     var editable = false
-    /// When set, enables native macOS full-screen collection behavior and handles `SIGUSR2` to
-    /// toggle native full screen on the middle resizable window for live full-screen round-trip checks.
+    /// When set, enables native macOS full-screen collection behavior on resizable windows and handles
+    /// `SIGUSR2` to toggle native full screen on the middle tracked window (index `count / 2` across
+    /// all opened windows, including any fixed windows appended after resizable ones).
     var allowFullScreen = false
     /// The process ends by itself after this long, so a check that fails half way cannot leave
     /// windows on the screen for good.
@@ -191,8 +192,8 @@ private final class WindowHost: NSObject, NSApplicationDelegate, NSWindowDelegat
         openSignal = source
     }
 
-    /// Toggles macOS native full screen on the middle resizable window on `SIGUSR2` so live checks
-    /// can prove full-screen leave and return-to-slot deterministically.
+    /// Toggles macOS native full screen on the middle tracked window (`windows.count / 2`) on `SIGUSR2`
+    /// so live checks can prove full-screen leave and return-to-slot deterministically.
     private func installFullScreenSignal() {
         // Ignore the default signal disposition so GCD receives `SIGUSR2` instead of terminating the helper.
         signal(SIGUSR2, SIG_IGN)

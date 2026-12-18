@@ -1,8 +1,8 @@
-import Foundation
-
 // Development tool: sends one request to a development build of SweetMX over the control socket
 // and prints the reply. It deliberately avoids depending on `WMCore` or `WMPlatform` so the client
 // cannot run the model or reach a window by itself, and it is never copied into `SweetMX.app`.
+
+import Foundation
 
 #if DEBUG
     import WMControl
