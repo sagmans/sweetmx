@@ -27,19 +27,15 @@ nonisolated enum MarkdownSyntax {
         let markerRange: NSRange
         /// Single-code-unit cell holding ` `, `x`, or `X` so toggling mutates only one UTF-16 unit.
         let checkboxRange: NSRange
-        /// Current completion state parsed from `checkboxRange`.
         let checked: Bool
-        /// Task text after `markerRange`, excluding any trailing line ending.
+        /// Excludes any trailing line ending.
         let bodyRange: NSRange
     }
 
     /// Unordered bullet markers supported by Scratchpad (`+` is bullet-only; tasks accept `-` and `*`).
     enum BulletMarker: Hashable, Sendable {
-        /// Leading `- ` bullet marker.
         case dash
-        /// Leading `* ` bullet marker.
         case asterisk
-        /// Leading `+ ` bullet marker.
         case plus
     }
 
@@ -68,7 +64,6 @@ nonisolated enum MarkdownSyntax {
 
     /// Classification of a single document line, carrying UTF-16 ranges for its syntax markers.
     enum LineKind: Sendable {
-        /// Plain text line without a recognized block prefix.
         case paragraph
         /// ATX heading capped at `Token.maxHeadingLevel`; `markerRange` includes the separating space.
         case heading(level: Int, markerRange: NSRange)
@@ -80,7 +75,6 @@ nonisolated enum MarkdownSyntax {
         case ordered(indentRange: NSRange, markerRange: NSRange, number: Int)
         /// Quote line at column 0; `markerRange` includes the trailing space when present (`> ` vs `>`).
         case blockquote(markerRange: NSRange)
-        /// Opening or closing backtick fence line.
         case codeFence(CodeFence)
         /// Raw body line inside an active fenced code block (never parsed for inline syntax).
         case codeBlockLine
@@ -96,11 +90,8 @@ nonisolated enum MarkdownSyntax {
 
     /// Inline formatting constructs recognized outside fenced code blocks and inline code.
     enum InlineKind: Equatable, Sendable {
-        /// Double-delimiter strong emphasis (`**...**` or `__...__`).
         case bold
-        /// Single-delimiter emphasis (`*...*` or `_..._`).
         case italic
-        /// Double-tilde strikethrough (`~~...~~`).
         case strikethrough
         /// Backtick-delimited inline code span styled inside a rounded pill.
         case inlineCode

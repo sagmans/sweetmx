@@ -136,12 +136,11 @@ final class HotkeyManager {
         stop()
     }
 
-    /// Saved preset for `mode`, falling back to `defaultPreset` if unset or unrecognized.
+    /// Falls back to `defaultPreset` if unset or unrecognized.
     func preferredPreset(for mode: HotkeyMode) -> HotkeyPreset {
         preferences.string(forKey: Self.preferenceKey(for: mode)).flatMap(HotkeyPreset.init(rawValue:)) ?? mode.defaultPreset
     }
 
-    /// Currently registered preset for `mode`, or nil if registration failed or has not started.
     func activePreset(for mode: HotkeyMode) -> HotkeyPreset? {
         active[mode]?.preset
     }
@@ -155,7 +154,7 @@ final class HotkeyManager {
         }
     }
 
-    /// Registers each mode's preferred preset, trying its fallback only when no working chord is active.
+    /// Tries each mode's fallback only when no working chord is active.
     func start() {
         guard installHandler() else { return }
         for mode in HotkeyMode.allCases {
@@ -176,7 +175,7 @@ final class HotkeyManager {
         return result
     }
 
-    /// Unregisters every hotkey before removing the event handler so teardown cannot leave live callbacks.
+    /// Unregisters hotkeys before removing the event handler so teardown cannot leave live callbacks.
     func stop() {
         for registration in active.values {
             UnregisterEventHotKey(registration.reference)

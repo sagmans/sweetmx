@@ -38,7 +38,6 @@ struct Measurement: Codable, Equatable {
         ceiling = nil
     }
 
-    /// Records a `.rate` cost paired with its explicit design `ceiling`.
     init(rate name: String, unit: String, value: Double, ceiling: Double, summary: String) {
         self.name = name
         kind = .rate
@@ -224,20 +223,16 @@ enum PerformanceGate {
     private static let numberColumnWidth = 13
 
     enum Outcome: Equatable {
-        /// Measurement stayed at or below the committed limit.
         case pass
-        /// Measurement exceeded the committed limit and must fail the gate.
         case regression
-        /// Metric has no committed baseline entry yet.
         case missingBaseline
     }
 
     /// Which metrics a recording rewrites: all of them, or only the named ones, so adding one metric
     /// does not quietly move the limits of all the others to this run's noise.
     enum RecordScope: Equatable {
-        /// Rewrites every measured metric in the baseline file.
         case all
-        /// Rewrites only the named subset, preserving all other committed entries verbatim.
+        /// Preserves all other committed entries verbatim.
         case only(Set<String>)
     }
 
