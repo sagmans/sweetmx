@@ -57,6 +57,7 @@ final class AppStatusMenuController: NSObject, NSMenuDelegate {
     private let actions: Actions
     private let loginItemMenu = LoginItemMenu()
     private let pasteRelaunch = PasteRelaunchMenu()
+    private let updateMenu: UpdateMenu
     private let statusBadge = StatusBadgeView()
     private lazy var windowManagerMenu = WindowManagerMenu(controller: windowManager) { [weak self] in
         self?.updateStatusButton()
@@ -77,9 +78,15 @@ final class AppStatusMenuController: NSObject, NSMenuDelegate {
         return windowManagerMenu.workspaceItem.title
     }
 
-    init(windowManager: WindowManagerController, hotkeyManager: HotkeyManager, actions: Actions) {
+    init(
+        windowManager: WindowManagerController,
+        hotkeyManager: HotkeyManager,
+        updateController: UpdateController,
+        actions: Actions
+    ) {
         self.windowManager = windowManager
         self.hotkeyManager = hotkeyManager
+        updateMenu = UpdateMenu(controller: updateController)
         self.actions = actions
         super.init()
     }
@@ -101,7 +108,8 @@ final class AppStatusMenuController: NSObject, NSMenuDelegate {
         addStatusAction(to: menu, title: MenuTitle.clipboard, action: #selector(openClipboardFromMenu))
         addStatusAction(to: menu, title: MenuTitle.scratchpad, action: #selector(openScratchpadFromMenu))
         menu.addItem(pasteRelaunch.item)
-        // Refreshes paste permission and live trackpad gesture conflicts each time the menu opens.
+        menu.addItem(updateMenu.noticeItem)
+        // Refreshes paste permission, update settings, and live trackpad gesture conflicts on open.
         menu.delegate = self
         menu.addItem(.separator())
         menu.addItem(NSMenuItem(title: MenuTitle.shortcuts, action: nil, keyEquivalent: ""))
@@ -117,6 +125,7 @@ final class AppStatusMenuController: NSObject, NSMenuDelegate {
         menu.addItem(windowManagerMenu.gestureUnavailableItem)
         menu.addItem(windowManagerMenu.permissionItem)
         menu.addItem(.separator())
+        menu.addItem(updateMenu.menuItem)
         menu.addItem(loginItemMenu.item)
         addStatusAction(to: menu, title: MenuTitle.quit, action: #selector(quitFromMenu))
         item.menu = menu
@@ -128,6 +137,7 @@ final class AppStatusMenuController: NSObject, NSMenuDelegate {
 
     func menuNeedsUpdate(_: NSMenu) {
         pasteRelaunch.refresh()
+        updateMenu.refreshOnMenuOpen()
         windowManagerMenu.refreshOnMenuOpen()
     }
 

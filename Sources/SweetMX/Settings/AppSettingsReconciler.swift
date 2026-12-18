@@ -25,6 +25,7 @@ struct AppSettingsReconciler {
         static let uninstallEnabled = UninstallSettings.preferenceKey
         static let windowManagerTiling = WindowManagerController.preferenceKey
         static let gestureGuidanceShown = GestureCoordinator.guidanceShownKey
+        static let updateCheckEnabled = UpdateController.enabledPreferenceKey
     }
 
     private struct SyncContext {
@@ -59,33 +60,30 @@ struct AppSettingsReconciler {
             }
         )
 
-        next.clipboardCapturePaused = syncValue(
+        next.clipboardCapturePaused = syncBool(
             key: DefaultsKey.clipboardCapturePaused,
             fromDisk: base.clipboardCapturePaused,
-            context: &context,
-            read: persistentBool(forKey:),
-            write: { preferences.set($0, forKey: $1) }
+            context: &context
         )
-        next.uninstallEnabled = syncValue(
+        next.uninstallEnabled = syncBool(
             key: DefaultsKey.uninstallEnabled,
             fromDisk: base.uninstallEnabled,
-            context: &context,
-            read: persistentBool(forKey:),
-            write: { preferences.set($0, forKey: $1) }
+            context: &context
         )
-        next.windowManagerTiling = syncValue(
+        next.windowManagerTiling = syncBool(
             key: DefaultsKey.windowManagerTiling,
             fromDisk: base.windowManagerTiling,
-            context: &context,
-            read: persistentBool(forKey:),
-            write: { preferences.set($0, forKey: $1) }
+            context: &context
         )
-        next.gestureGuidanceShown = syncValue(
+        next.gestureGuidanceShown = syncBool(
             key: DefaultsKey.gestureGuidanceShown,
             fromDisk: base.gestureGuidanceShown,
-            context: &context,
-            read: persistentBool(forKey:),
-            write: { preferences.set($0, forKey: $1) }
+            context: &context
+        )
+        next.updateCheckEnabled = syncBool(
+            key: DefaultsKey.updateCheckEnabled,
+            fromDisk: base.updateCheckEnabled,
+            context: &context
         )
         return Result(snapshot: next, deferredReplay: context.deferredReplay)
     }
@@ -131,6 +129,20 @@ struct AppSettingsReconciler {
             }
         }
         return (resolved[0], resolved[1], resolved[2])
+    }
+
+    private func syncBool(
+        key: String,
+        fromDisk: Bool?,
+        context: inout SyncContext
+    ) -> Bool? {
+        syncValue(
+            key: key,
+            fromDisk: fromDisk,
+            context: &context,
+            read: persistentBool(forKey:),
+            write: { preferences.set($0, forKey: $1) }
+        )
     }
 
     private func syncValue<Value>(

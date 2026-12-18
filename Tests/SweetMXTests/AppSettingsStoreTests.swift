@@ -92,7 +92,8 @@ final class AppSettingsStoreTests: XCTestCase {
         var wrongVersion = AppSettingsSnapshot(
             version: AppSettingsSnapshot.currentVersion + 1, applicationShortcut: nil, clipboardShortcut: nil,
             scratchpadShortcut: nil, scratchpadFrame: nil, clipboardCapturePaused: true, uninstallEnabled: nil,
-            windowManagerTiling: nil, gestureGuidanceShown: nil, launchAtLogin: nil, launchAtLoginBundleDigest: nil
+            windowManagerTiling: nil, gestureGuidanceShown: nil, updateCheckEnabled: nil,
+            launchAtLogin: nil, launchAtLoginBundleDigest: nil
         )
         XCTAssertFalse(wrongVersion.isValid)
         XCTAssertNil(wrongVersion.encode())
@@ -148,6 +149,7 @@ final class AppSettingsStoreTests: XCTestCase {
         XCTAssertEqual(preferences.object(forKey: UninstallSettings.preferenceKey) as? Bool, true)
         XCTAssertEqual(preferences.object(forKey: WindowManagerController.preferenceKey) as? Bool, true)
         XCTAssertEqual(preferences.object(forKey: GestureCoordinator.guidanceShownKey) as? Bool, true)
+        XCTAssertEqual(preferences.object(forKey: UpdateController.enabledPreferenceKey) as? Bool, false)
         XCTAssertEqual(store.launchAtLoginIntent.enabled, true)
         XCTAssertEqual(store.launchAtLoginIntent.bundleDigest, Fixture.validDigest)
     }
@@ -382,6 +384,7 @@ final class AppSettingsStoreTests: XCTestCase {
         snapshot.uninstallEnabled = true
         snapshot.windowManagerTiling = true
         snapshot.gestureGuidanceShown = true
+        snapshot.updateCheckEnabled = false
         snapshot.launchAtLogin = true
         snapshot.launchAtLoginBundleDigest = Fixture.validDigest
         return snapshot

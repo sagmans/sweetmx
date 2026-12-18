@@ -32,6 +32,7 @@ struct AppSettingsSnapshot: Codable, Equatable, Sendable {
         uninstallEnabled: nil,
         windowManagerTiling: nil,
         gestureGuidanceShown: nil,
+        updateCheckEnabled: nil,
         launchAtLogin: nil,
         launchAtLoginBundleDigest: nil
     )
@@ -45,6 +46,7 @@ struct AppSettingsSnapshot: Codable, Equatable, Sendable {
     var uninstallEnabled: Bool?
     var windowManagerTiling: Bool?
     var gestureGuidanceShown: Bool?
+    var updateCheckEnabled: Bool?
     var launchAtLogin: Bool?
     /// Lowercase SHA-256 hex digest of the standardized `.app` bundle path when `launchAtLogin`
     /// was recorded, so bundle relocation replays intent without storing paths or usernames.
@@ -76,6 +78,7 @@ struct AppSettingsSnapshot: Codable, Equatable, Sendable {
             || uninstallEnabled != nil
             || windowManagerTiling != nil
             || gestureGuidanceShown != nil
+            || updateCheckEnabled != nil
             || launchAtLogin != nil
     }
 

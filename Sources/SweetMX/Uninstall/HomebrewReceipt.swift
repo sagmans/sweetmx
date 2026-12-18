@@ -11,7 +11,7 @@ nonisolated struct HomebrewReceipt: Equatable, Sendable {
     /// Already limited to the user's Library, free of wildcards and parent references.
     let cleanupPaths: [URL]
 
-    private static let caskroomRoots = ["/opt/homebrew/Caskroom", "/usr/local/Caskroom"]
+    static let caskroomRoots = ["/opt/homebrew/Caskroom", "/usr/local/Caskroom"]
     private static let metadataFolder = ".metadata"
     private static let receiptFile = "INSTALL_RECEIPT.json"
     /// Real receipts are a few KB; the bound stops a crafted file from exhausting memory.
@@ -40,25 +40,47 @@ nonisolated struct HomebrewReceipt: Equatable, Sendable {
     /// to this very copy, so a same-named app elsewhere never inherits another install's cleanup list.
     /// `library` is the scan's own value, so cleanup paths and scan paths share one spelling.
     static func find(for target: UninstallTarget, library: UserLibrary, fileSystem: FileSystemProtocol) -> HomebrewReceipt? {
-        let appFileName = target.bundleURL.lastPathComponent
-        var matches: [HomebrewReceipt] = []
+        findSingleMatch(forBundleURL: target.bundleURL, caskroomRoots: caskroomRoots, fileSystem: fileSystem)
+            .map { HomebrewReceipt(token: $0.token, cleanupPaths: cleanupPaths(in: $0.artifacts, library: library)) }
+    }
+
+    /// Returns the validated Homebrew cask token when exactly one Caskroom receipt names this
+    /// bundle and links directly to it, or nil for non-Homebrew installs.
+    static func findCaskToken(
+        forBundleURL bundleURL: URL,
+        caskroomRoots: [String] = Self.caskroomRoots,
+        fileSystem: FileSystemProtocol
+    ) -> String? {
+        findSingleMatch(forBundleURL: bundleURL, caskroomRoots: caskroomRoots, fileSystem: fileSystem)?.token
+    }
+
+    private static func findSingleMatch(
+        forBundleURL bundleURL: URL,
+        caskroomRoots: [String],
+        fileSystem: FileSystemProtocol
+    ) -> (token: String, artifacts: [[String: Any]])? {
+        let appFileName = bundleURL.lastPathComponent
+        var singleMatch: (token: String, artifacts: [[String: Any]])?
         for root in caskroomRoots {
             let rootURL = URL(fileURLWithPath: root)
             for entry in list(rootURL, fileSystem) {
                 let token = entry.lastPathComponent
                 guard isValid(token: token), !fileSystem.isSymbolicLink(at: entry),
-                      linksToTarget(tokenFolder: entry, target: target, fileSystem: fileSystem)
+                      linksToTarget(tokenFolder: entry, bundleURL: bundleURL, fileSystem: fileSystem)
                 else { continue }
                 let metadataURL = entry.appendingPathComponent(metadataFolder)
                 let receiptURL = metadataURL.appendingPathComponent(receiptFile)
                 guard !fileSystem.isSymbolicLink(at: metadataURL), !fileSystem.isSymbolicLink(at: receiptURL),
                       let data = fileSystem.readData(at: receiptURL, maxBytes: receiptMaxBytes),
-                      let receipt = parse(data, token: token, appFileName: appFileName, library: library)
+                      let artifacts = parseArtifacts(from: data, appFileName: appFileName)
                 else { continue }
-                matches.append(receipt)
+                if singleMatch != nil {
+                    return nil
+                }
+                singleMatch = (token, artifacts)
             }
         }
-        return matches.count == 1 ? matches[0] : nil
+        return singleMatch
     }
 
     private static func list(_ folder: URL, _ fileSystem: FileSystemProtocol) -> [URL] {
@@ -69,9 +91,9 @@ nonisolated struct HomebrewReceipt: Equatable, Sendable {
 
     /// Homebrew leaves `<token>/<version>/<App>.app` as a link to the installed app, sometimes one
     /// folder deeper. That link is the only proof that this receipt belongs to this copy.
-    private static func linksToTarget(tokenFolder: URL, target: UninstallTarget, fileSystem: FileSystemProtocol) -> Bool {
-        let appFileName = target.bundleURL.lastPathComponent
-        let targetPath = fileSystem.resolvingSymlinks(target.bundleURL).standardizedFileURL.path
+    private static func linksToTarget(tokenFolder: URL, bundleURL: URL, fileSystem: FileSystemProtocol) -> Bool {
+        let appFileName = bundleURL.lastPathComponent
+        let targetPath = fileSystem.resolvingSymlinks(bundleURL).standardizedFileURL.path
         func isLink(_ url: URL) -> Bool {
             url.lastPathComponent == appFileName && fileSystem.isSymbolicLink(at: url)
                 && fileSystem.resolvingSymlinks(url).standardizedFileURL.path == targetPath
@@ -99,13 +121,17 @@ nonisolated struct HomebrewReceipt: Equatable, Sendable {
     }
 
     /// Wrong types are skipped rather than trusted, so a hostile receipt can only yield fewer paths.
-    private static func parse(_ data: Data, token: String, appFileName: String, library: UserLibrary) -> HomebrewReceipt? {
+    private static func parseArtifacts(from data: Data, appFileName: String) -> [[String: Any]]? {
         guard let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return nil }
         let artifacts = artifactKeys.flatMap { (root[$0] as? [Any]) ?? [] }.compactMap { $0 as? [String: Any] }
         let namesTarget = artifacts.contains { artifact in
             strings(in: artifact[appKey]).contains { ($0 as NSString).lastPathComponent == appFileName }
         }
-        guard namesTarget else { return nil }
+        return namesTarget ? artifacts : nil
+    }
+
+    /// Extracts validated Library cleanup paths from Homebrew `zap` entries.
+    private static func cleanupPaths(in artifacts: [[String: Any]], library: UserLibrary) -> [URL] {
         let zapEntries = artifacts.flatMap { artifact -> [[String: Any]] in
             guard let zap = artifact[zapKey] else { return [] }
             if let list = zap as? [Any] {
@@ -114,11 +140,10 @@ nonisolated struct HomebrewReceipt: Equatable, Sendable {
             return (zap as? [String: Any]).map { [$0] } ?? []
         }
         var seen = Set<String>()
-        let paths = zapEntries
+        return zapEntries
             .flatMap { entry in cleanupKeys.flatMap { strings(in: entry[$0]) } }
             .compactMap { libraryURL(from: $0, library: library) }
             .filter { seen.insert($0.path).inserted }
-        return HomebrewReceipt(token: token, cleanupPaths: paths)
     }
 
     /// Homebrew accepts a single string or a list for most keys.

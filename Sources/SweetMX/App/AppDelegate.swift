@@ -41,6 +41,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var signalSources: [DispatchSourceSignal] = []
     private var lifecyclePhase: LifecyclePhase = .launching
     private let windowManager = WindowManagerController()
+    private let updateController = UpdateController()
 
     #if DEBUG
         /// Lets `wmctl` drive this build; see `DevelopmentControl`.
@@ -81,6 +82,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let launcher = startLauncherServices()
         let hotkeyManager = startHotkeysAndStatusMenu(settings: settings, launcher: launcher)
         startWindowManager(launcher: launcher, hotkeyManager: hotkeyManager)
+        // Starts last so launcher responsiveness is untouched and AppSettingsStore has replayed settings.
+        updateController.start()
     }
 
     /// Runs legacy data migration, bootstraps durable settings, and arms POSIX exit signal handlers.
@@ -144,6 +147,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let menuController = AppStatusMenuController(
             windowManager: windowManager,
             hotkeyManager: manager,
+            updateController: updateController,
             actions: makeMenuActions(launcher: launcher)
         )
         statusMenuController = menuController
@@ -220,6 +224,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         lifecyclePhase = .terminating
         // Before the stores flush: windows are what the user sees first if quitting is cut short.
         windowManager.stopForExit()
+        updateController.stop()
         hotkeyManager?.stop()
         // Flush scratchpad frame + Markdown before syncing settings so a debounced resize lands in app-settings.json.
         scratchpad?.flushPendingPersistence()
