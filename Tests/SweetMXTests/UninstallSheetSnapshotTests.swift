@@ -1,3 +1,5 @@
+// Visual snapshot tests for uninstall sheet layouts, notices, locked rows, and failure states.
+
 import AppKit
 @testable import SweetMX
 import SwiftUI
@@ -5,8 +7,8 @@ import XCTest
 
 /// Snapshots of the uninstall sheets in light and dark, to catch clipped copy, overlapping controls and
 /// lost marks. Same rules as `SnapshotTests`: glass is swapped for a fixed background, so the
-/// references cover layout, text and colors, not the material. Sizes are formatted in the machine's
-/// locale, like the app does, so references are recorded on the development Mac.
+/// references cover layout, text and colors, not the material. Locale is pinned to `en_US` so formatted
+/// sizes stay deterministic across machines.
 @MainActor
 final class UninstallSheetSnapshotTests: XCTestCase {
     private typealias Path = UninstallSheetFixture.Path

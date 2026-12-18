@@ -1,6 +1,12 @@
+// Unit tests for `SearchService` fuzzy ranking, tie-breaking, edge cases, and latency smoke bounds.
+
 @testable import SweetMX
 import XCTest
 
+/// Unit tests guarding `SearchService` ranking weights, case folding, tie-breaking, and
+/// sub-frame latency bounds against a scripted 10-app catalog (and 500-app smoke catalog).
+///
+/// `@MainActor` is explicit because `SweetMXTests` disables default main-actor isolation.
 @MainActor
 final class SearchServiceTests: XCTestCase {
     private var mockFileSystem: MockFileSystem!
@@ -10,7 +16,6 @@ final class SearchServiceTests: XCTestCase {
     override func setUp() async throws {
         try await super.setUp()
         mockFileSystem = MockFileSystem()
-        // Set up a mock file system with test applications
         setupMockApplications()
         indexer = ApplicationIndexer(fileSystem: mockFileSystem)
         searchService = SearchService(indexer: indexer)
@@ -23,16 +28,16 @@ final class SearchServiceTests: XCTestCase {
         try await super.tearDown()
     }
 
-    /// Sets up a mock file system with various test applications
+    /// Scripts `/Applications` with names exercising exact match, prefix, substring, and word-boundary scoring.
     private func setupMockApplications() {
         let appsDir = URL(fileURLWithPath: "/Applications")
 
-        // Create URLs for test applications
         let safari = appsDir.appendingPathComponent("Safari.app")
         let safariTechnology = appsDir.appendingPathComponent("Safari Technology Preview.app")
         let mail = appsDir.appendingPathComponent("Mail.app")
         let music = appsDir.appendingPathComponent("Music.app")
-        let photoShop = appsDir.appendingPathComponent("Photo Shop.app") // Fake app for testing word boundary
+        // Multi-word name used to verify space-delimited word-boundary bonuses.
+        let photoShop = appsDir.appendingPathComponent("Photo Shop.app")
         let xcode = appsDir.appendingPathComponent("Xcode.app")
         let finder = appsDir.appendingPathComponent("Finder.app")
         let terminal = appsDir.appendingPathComponent("Terminal.app")
@@ -41,17 +46,11 @@ final class SearchServiceTests: XCTestCase {
 
         let allApps = [safari, safariTechnology, mail, music, photoShop, xcode, finder, terminal, textEdit, appStore]
 
-        // Mark /Applications as existing directory
         mockFileSystem.addDirectory(at: appsDir, contents: allApps)
-
-        // Mark System Applications as non-existent (skip)
         mockFileSystem.existingFiles["/System/Applications"] = false
-
-        // Mark user Applications as non-existent (skip)
         let userApps = mockFileSystem.mockHomeDirectory.appendingPathComponent("Applications")
         mockFileSystem.existingFiles[userApps.path] = false
 
-        // Mark each app bundle as existing directory
         for app in allApps {
             mockFileSystem.existingFiles[app.path] = true
             mockFileSystem.directoryFlags[app.path] = true
@@ -66,8 +65,7 @@ final class SearchServiceTests: XCTestCase {
         XCTAssertFalse(results.isEmpty, "Should find results for 'Safari'")
         XCTAssertEqual(results.first?.application.name, "Safari", "Exact match should be first")
 
-        // Safari should score >= Safari Technology Preview (both match "Safari" prefix equally)
-        // Since scores are equal, alphabetical ordering puts "Safari" before "Safari Technology Preview"
+        // Both names share the same "Safari" prefix score, so alphabetical order must break the tie.
         if results.count >= 2 {
             let safariResult = results.first { $0.application.name == "Safari" }
             let safariTechResult = results.first { $0.application.name == "Safari Technology Preview" }
@@ -78,7 +76,6 @@ final class SearchServiceTests: XCTestCase {
             }
         }
 
-        // Verify Safari comes first (either higher score or alphabetical tiebreaker)
         let firstResult = results.first
         XCTAssertEqual(firstResult?.application.name, "Safari",
                        "Safari should appear before Safari Technology Preview")
@@ -87,12 +84,9 @@ final class SearchServiceTests: XCTestCase {
     // MARK: - Test Prefix Match Scores Higher Than Substring
 
     func testPrefixMatchScoresHigherThanSubstring() {
-        // 'Saf' should match Safari with prefix bonus
         let results = searchService.search("Saf")
 
         XCTAssertFalse(results.isEmpty, "Should find results for 'Saf'")
-
-        // Safari should be the first result due to prefix match
         XCTAssertEqual(results.first?.application.name, "Safari",
                        "Prefix match should prioritize Safari")
     }
@@ -100,9 +94,6 @@ final class SearchServiceTests: XCTestCase {
     // MARK: - Test Consecutive Character Bonus
 
     func testConsecutiveCharacterBonus() {
-        // Consecutive matches get bonus points
-        // 'saf' should have higher consecutive bonus than 's' alone
-
         let safResults = searchService.search("saf")
         let sResults = searchService.search("s")
 
@@ -112,21 +103,15 @@ final class SearchServiceTests: XCTestCase {
         XCTAssertNotNil(safariFromSaf, "'saf' should match Safari")
         XCTAssertNotNil(safariFromS, "'s' should match Safari")
 
-        // 'saf' has consecutive matches which add bonus, so per-character it scores higher
-        // Compare score per character - saf matches 3 chars with consecutive bonus
+        // Both match as substrings at index 0 (same base and start bonuses); `saf` adds character and consecutive bonuses.
         if let saf = safariFromSaf, let s = safariFromS {
-            // saf gets: 10 (s) + 20 (start bonus) + 10 (a) + 5*1 (consecutive) + 10 (f) + 5*2 (consecutive)
-            // = 30 + 15 + 20 = 65
-            // s gets: 10 (s) + 20 (start bonus) = 30
             XCTAssertGreaterThan(saf.score, s.score,
                                  "Consecutive 'saf' should score higher than single 's'")
         }
     }
 
     func testConsecutiveMatchesBeatNonConsecutive() {
-        // Test consecutive vs non-consecutive matching on same-length queries
-        // 'mai' (consecutive in Mail) vs 'mil' (non-consecutive in Mail)
-
+        // Same-length queries isolate consecutive runs ('mai') from a gapped subsequence ('mil').
         let consecutiveResults = searchService.search("mai")
         let nonConsecutiveResults = searchService.search("mil")
 
@@ -137,7 +122,6 @@ final class SearchServiceTests: XCTestCase {
         XCTAssertNotNil(mailFromMil, "'mil' should match Mail")
 
         if let mai = mailFromMai, let mil = mailFromMil {
-            // 'mai' is fully consecutive (m-a-i), 'mil' skips 'a' making it non-consecutive
             XCTAssertGreaterThan(mai.score, mil.score,
                                  "Consecutive 'mai' should score higher than non-consecutive 'mil'")
         }
@@ -146,15 +130,12 @@ final class SearchServiceTests: XCTestCase {
     // MARK: - Test Word Boundary Bonus
 
     func testWordBoundaryBonus() {
-        // 'PS' should match 'Photo Shop' well due to word boundary matching
         let results = searchService.search("PS")
 
         let photoShop = results.first { $0.application.name == "Photo Shop" }
         XCTAssertNotNil(photoShop, "'PS' should match 'Photo Shop' via word boundaries")
 
-        // It should have a decent score from the word boundary bonuses
         if let ps = photoShop {
-            // P matches at start, S matches after space - both get bonuses
             XCTAssertGreaterThan(ps.score, 0, "'PS' matching 'Photo Shop' should have positive score")
         }
     }
@@ -170,12 +151,10 @@ final class SearchServiceTests: XCTestCase {
         XCTAssertFalse(lowercaseResults.isEmpty, "Lowercase 'safari' should find results")
         XCTAssertFalse(mixedCaseResults.isEmpty, "Mixed case 'SaFaRi' should find results")
 
-        // All should return Safari as the first result
         XCTAssertEqual(uppercaseResults.first?.application.name, "Safari")
         XCTAssertEqual(lowercaseResults.first?.application.name, "Safari")
         XCTAssertEqual(mixedCaseResults.first?.application.name, "Safari")
 
-        // All should have the same score
         XCTAssertEqual(uppercaseResults.first?.score, lowercaseResults.first?.score,
                        "Case should not affect score")
         XCTAssertEqual(lowercaseResults.first?.score, mixedCaseResults.first?.score,
@@ -207,10 +186,8 @@ final class SearchServiceTests: XCTestCase {
     // MARK: - Test Result Ordering
 
     func testResultOrderingByScore() {
-        // Test that results are sorted by score (highest first)
         let results = searchService.search("a")
 
-        // Multiple apps contain 'a' - verify they're sorted by score
         for i in 0 ..< (results.count - 1) {
             XCTAssertGreaterThanOrEqual(results[i].score, results[i + 1].score,
                                         "Results should be sorted by score in descending order")
@@ -218,8 +195,6 @@ final class SearchServiceTests: XCTestCase {
     }
 
     func testResultOrderingAlphabeticalTiebreaker() {
-        // When scores are equal, results should be sorted alphabetically
-        // Using 'x' which only matches Xcode
         let results = searchService.search("x")
 
         XCTAssertFalse(results.isEmpty, "Should find Xcode")
@@ -227,17 +202,13 @@ final class SearchServiceTests: XCTestCase {
     }
 
     func testAlphabeticalTiebreakerForSameScore() {
-        // Find two apps that might have similar scores and verify alphabetical ordering
-        // 'e' appears in multiple app names
         let results = searchService.search("e")
 
-        // Check that within same-score groups, names are alphabetically sorted
         var previousScore: Int?
         var previousName: String?
 
         for result in results {
             if let prevScore = previousScore, let prevName = previousName, result.score == prevScore {
-                // Same score - should be alphabetically after previous
                 XCTAssertGreaterThanOrEqual(result.application.name, prevName,
                                             "Same-score results should be alphabetically sorted")
             }
@@ -249,17 +220,14 @@ final class SearchServiceTests: XCTestCase {
     // MARK: - Additional Edge Cases
 
     func testSingleCharacterQuery() {
-        // Single character should still work
         let results = searchService.search("s")
 
         XCTAssertFalse(results.isEmpty, "Single character 's' should find results")
-        // Safari and App Store both contain 's'
         let safariFound = results.contains { $0.application.name == "Safari" }
         XCTAssertTrue(safariFound, "Should find Safari with single character 's'")
     }
 
     func testWhitespaceInQuery() {
-        // Query with spaces should work for apps with spaces in names
         let results = searchService.search("App Store")
 
         let appStoreFound = results.contains { $0.application.name == "App Store" }
@@ -267,7 +235,6 @@ final class SearchServiceTests: XCTestCase {
     }
 
     func testPartialMatchAcrossWords() {
-        // 'te' should match Terminal, TextEdit
         let results = searchService.search("te")
 
         XCTAssertFalse(results.isEmpty, "'te' should find results")
@@ -280,7 +247,6 @@ final class SearchServiceTests: XCTestCase {
     }
 
     func testScoreOnlyPositiveMatches() {
-        // Verify that all returned results have positive scores
         let results = searchService.search("m")
 
         for result in results {
@@ -292,7 +258,6 @@ final class SearchServiceTests: XCTestCase {
     // MARK: - Performance Tests
 
     func testFuzzyMatcherPerformanceWithManyApplications() {
-        // Create a large mock file system with 500 applications
         let largeMockFS = MockFileSystem()
         let appsDir = URL(fileURLWithPath: "/Applications")
 
@@ -314,7 +279,7 @@ final class SearchServiceTests: XCTestCase {
 
         XCTAssertEqual(largeIndexer.allApplications.count, 500, "Should have 500 apps")
 
-        // Measure search time - should be under 10ms for blazing fast UX
+        // 10 ms ceiling guards keystroke-latency regressions even in unoptimized test builds.
         let start = CFAbsoluteTimeGetCurrent()
         let results = largeSearchService.search("app")
         let elapsed = (CFAbsoluteTimeGetCurrent() - start) * 1000
@@ -324,7 +289,6 @@ final class SearchServiceTests: XCTestCase {
     }
 
     func testFuzzyMatcherPerformanceSingleMatch() {
-        // Single fuzzy match should be sub-millisecond
         let query = ContiguousArray("safari".utf8)
         let candidate = ContiguousArray("safari technology preview".utf8)
 

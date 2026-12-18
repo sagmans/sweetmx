@@ -1,3 +1,5 @@
+// Key-routing tests for `LauncherPanel`, IME composition deferral, and Command+U uninstall gating.
+
 import AppKit
 @testable import SweetMX
 import XCTest

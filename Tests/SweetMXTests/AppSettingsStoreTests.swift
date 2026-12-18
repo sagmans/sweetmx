@@ -1,3 +1,5 @@
+// Characterization tests for `AppSettingsStore` schema validation, defaults sync, and POSIX storage.
+
 import Darwin
 import Foundation
 @testable import SweetMX
@@ -108,7 +110,7 @@ final class AppSettingsStoreTests: XCTestCase {
             XCTAssertFalse(bad.isValid)
             XCTAssertNil(bad.encode())
         }
-        // Verify decode enforces both size ceiling and schema validity.
+        // Oversized payloads must fail before JSON parsing, and unknown versions must fail even if fields decode.
         XCTAssertNil(AppSettingsSnapshot.decode(from: Data(repeating: 0x20, count: AppSettingsSnapshot.Limit.maxBytes + 1)))
         wrongVersion.clipboardCapturePaused = nil
         XCTAssertNil(try AppSettingsSnapshot.decode(from: JSONEncoder().encode(wrongVersion)))

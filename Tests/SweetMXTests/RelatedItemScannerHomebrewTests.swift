@@ -1,3 +1,5 @@
+// Unit tests for Homebrew Caskroom receipt validation, path containment, and cleanup locking.
+
 import Foundation
 @testable import SweetMX
 import XCTest

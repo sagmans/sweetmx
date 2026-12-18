@@ -1,3 +1,5 @@
+// Unit tests for `ClipboardManager` search, archive persistence, migration, and match ranking.
+
 @testable import SweetMX
 import XCTest
 

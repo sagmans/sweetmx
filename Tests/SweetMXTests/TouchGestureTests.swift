@@ -1,3 +1,5 @@
+// Tests for `WMPlatform` touch framework fail-closed loading, gesture isolation, and conflict detection.
+
 import Foundation
 @testable import SweetMX
 import Synchronization

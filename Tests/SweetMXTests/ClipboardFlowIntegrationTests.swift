@@ -1,3 +1,5 @@
+// Integration tests for clipboard persistence, recovery, search, and retention across restarts.
+
 @testable import SweetMX
 import XCTest
 

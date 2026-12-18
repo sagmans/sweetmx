@@ -1,3 +1,5 @@
+// Unit tests for `ClipboardManager` capture, deduplication, retention cap, and directory setup.
+
 @testable import SweetMX
 import XCTest
 

@@ -1,3 +1,5 @@
+// Shared scripted harness and unit tests for `UninstallExecutor` ordering, quitting, and refusals.
+
 import Foundation
 @testable import SweetMX
 import XCTest

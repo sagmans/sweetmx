@@ -1,3 +1,5 @@
+// Characterization tests for `WMPlatform.FocusTracker` grace windows, bounce restoration, and recovery.
+
 import Dispatch
 import WMCore
 @testable import WMPlatform

@@ -1,3 +1,5 @@
+// Real-filesystem tests for `UninstallExecutor` symlink-component and pre-Finder safety gates.
+
 import Foundation
 @testable import SweetMX
 import XCTest
@@ -28,7 +30,7 @@ final class UninstallExecutorRealFileSystemTests: XCTestCase {
 
     override func setUp() async throws {
         try await super.setUp()
-        // The temporary folder sits under `/var`, which Foundation keeps standardized as `/var/...`.
+        // Resolve macOS's `/var` symlink up front because `standardizedFileURL` preserves it while `resolvesInPlace` checks the resolved path.
         root = FileManager.default.temporaryDirectory
             .appendingPathComponent("\(Names.rootPrefix)\(UUID().uuidString)", isDirectory: true)
             .resolvingSymlinksInPath()

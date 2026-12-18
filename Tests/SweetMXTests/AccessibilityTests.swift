@@ -1,3 +1,5 @@
+// Accessibility contract checks for launcher labels, hints, AppKit controls, and keyboard focus.
+
 import AppKit
 @testable import SweetMX
 import SwiftUI
@@ -174,8 +176,6 @@ final class AccessibilityTests: XCTestCase {
         XCTAssertTrue(field.isEditable, "The search field should accept typing")
         XCTAssertTrue(field.acceptsFirstResponder, "The search field should take keyboard focus")
     }
-
-    // MARK: - Results List Accessibility Tests
 
     // MARK: - Row Accessibility Tests
 

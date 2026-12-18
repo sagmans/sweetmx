@@ -1,3 +1,5 @@
+// End-to-end integration tests for `ApplicationIndexer` feeding `SearchService` ranking and rescans.
+
 @testable import SweetMX
 import XCTest
 

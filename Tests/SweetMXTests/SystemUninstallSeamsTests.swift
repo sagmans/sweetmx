@@ -1,3 +1,5 @@
+// Real-filesystem and mapping tests for uninstall `System*` seams without calling Finder Trash.
+
 @testable import SweetMX
 import XCTest
 

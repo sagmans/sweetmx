@@ -1,3 +1,5 @@
+// Unit tests for `UninstallTargetResolver` path safety, Apple/self gates, identity, and display names.
+
 import Foundation
 @testable import SweetMX
 import XCTest

@@ -1,3 +1,5 @@
+// Scripted-seam tests for `UninstallExecutor` Finder hand-off outcomes and pre-Finder TOCTOU gates.
+
 import Foundation
 @testable import SweetMX
 import XCTest

@@ -1,6 +1,13 @@
+// Unit tests for `LegacyDataMigration` folder copying, allowlisted preferences, and symlink refusal.
+
 @testable import SweetMX
 import XCTest
 
+/// Verifies one-time legacy data migration preserves legacy sources untouched, refuses symlinks and
+/// non-directory copies, migrates only allowlisted preferences, and keeps folder and preference
+/// outcomes independent.
+///
+/// `@MainActor` is explicit because `SweetMXTests` disables default main-actor isolation.
 @MainActor
 final class LegacyDataMigrationTests: XCTestCase {
     private enum Fixture {

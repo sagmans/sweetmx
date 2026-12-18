@@ -1,3 +1,5 @@
+// Unit tests for `UninstallNotice` system-extension, vendor, security-software, and Homebrew rules.
+
 import Foundation
 @testable import SweetMX
 import XCTest

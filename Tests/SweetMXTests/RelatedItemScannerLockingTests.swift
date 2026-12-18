@@ -1,3 +1,5 @@
+// Unit tests for `RelatedItemScanner` locking rules, copy detection, and lock precedence.
+
 import Foundation
 @testable import SweetMX
 import XCTest

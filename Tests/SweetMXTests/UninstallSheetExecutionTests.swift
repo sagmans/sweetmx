@@ -1,3 +1,5 @@
+// Tests for uninstall sheet confirmation guards, index locking, move execution, and exit actions.
+
 import AppKit
 @testable import SweetMX
 import XCTest

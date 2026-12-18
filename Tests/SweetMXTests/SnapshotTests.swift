@@ -1,3 +1,5 @@
+// Visual snapshot tests for launcher app, clipboard, selection, and preview states.
+
 import AppKit
 @testable import SweetMX
 import SwiftUI

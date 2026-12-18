@@ -1,3 +1,5 @@
+// Shared launcher test harness and state-level unit tests for `LauncherModel`.
+
 @testable import SweetMX
 import XCTest
 

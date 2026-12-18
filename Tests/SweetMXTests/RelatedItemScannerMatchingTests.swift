@@ -1,3 +1,5 @@
+// Unit tests for `RelatedItemScanner` bundle ID, name matching, guarded folders, and symlink drops.
+
 import Foundation
 @testable import SweetMX
 import XCTest

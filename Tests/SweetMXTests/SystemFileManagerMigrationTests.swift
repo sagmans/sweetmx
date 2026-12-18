@@ -1,3 +1,5 @@
+// Real-filesystem tests for `SystemFileManager` item-kind and symlink-removal migration behavior.
+
 @testable import SweetMX
 import XCTest
 

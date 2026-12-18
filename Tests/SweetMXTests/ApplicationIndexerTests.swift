@@ -1,8 +1,12 @@
+// Unit tests for `ApplicationIndexer` scan roots, bundle filtering, deduplication, and rescanning.
+
 @testable import SweetMX
 import XCTest
 
 /// Unit tests covering `ApplicationIndexer` scan roots, bundle validation, deduplication, rescan
 /// lifecycle, and direct name search using scripted mock scan roots.
+///
+/// `@MainActor` is explicit because `SweetMXTests` disables default main-actor isolation.
 @MainActor
 final class ApplicationIndexerTests: XCTestCase {
     private var mockFileSystem: MockFileSystem!

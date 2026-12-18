@@ -1,3 +1,5 @@
+// Unit tests for `FuzzyMatcher` exact-substring priority, scoring bonuses, and highlight runs.
+
 @testable import SweetMX
 import XCTest
 
@@ -7,19 +9,15 @@ final class FuzzyMatcherTests: XCTestCase {
     // MARK: - Exact Substring Priority Tests
 
     func testExactSubstringPreferredForBracketedQuery() throws {
-        // Candidate has multiple '[' characters scattered, plus an exact "[main]" substring
+        // Scattered '[' characters must not steal the match away from the contiguous "[main]" token.
         let candidate = "[13:52:52] [~/work/ember-7k][main] (~6, ?1)"
         let query = "[main]"
 
         let result = FuzzyMatcher.matchWithIndices(query: query, candidate: candidate)
 
-        // Should have matched
         XCTAssertGreaterThan(result.score, 0, "Should match")
-
-        // Indices should be contiguous (exact substring)
         XCTAssertEqual(result.matchedIndices.count, query.count, "Should have \(query.count) matched indices")
 
-        // Verify indices are contiguous
         for i in 1 ..< result.matchedIndices.count {
             XCTAssertEqual(
                 result.matchedIndices[i],
@@ -28,17 +26,14 @@ final class FuzzyMatcherTests: XCTestCase {
             )
         }
 
-        // Verify the matched substring is actually "[main]"
         let startIdx = try XCTUnwrap(result.matchedIndices.first)
         let matchedSubstring = String(candidate.dropFirst(startIdx).prefix(query.count))
         XCTAssertEqual(matchedSubstring, "[main]", "Should match the exact '[main]' substring")
     }
 
     func testExactSubstringBeatsScatteredFuzzyMatch() {
-        // Candidate A: contains exact "[main]"
         let candidateA = "build [main] passed"
-        // Candidate B: only supports scattered subsequence match for "[main]"
-        // Has [ m a i n ] scattered across the text
+        // Contains every character of "[main]" in order, but only as a scattered subsequence.
         let candidateB = "[log] message about interesting news]"
 
         let query = "[main]"
@@ -46,18 +41,14 @@ final class FuzzyMatcherTests: XCTestCase {
         let resultA = FuzzyMatcher.matchWithIndices(query: query, candidate: candidateA)
         let resultB = FuzzyMatcher.matchWithIndices(query: query, candidate: candidateB)
 
-        // Both should match (B has [ m a i n ] scattered)
         XCTAssertGreaterThan(resultA.score, 0, "Candidate A should match")
         XCTAssertGreaterThan(resultB.score, 0, "Candidate B should match")
-
-        // A (exact substring) should score higher than B (scattered)
         XCTAssertGreaterThan(
             resultA.score,
             resultB.score,
             "Exact substring match should score higher than scattered fuzzy match"
         )
 
-        // A's indices should be contiguous
         for i in 1 ..< resultA.matchedIndices.count {
             XCTAssertEqual(
                 resultA.matchedIndices[i],
@@ -76,7 +67,6 @@ final class FuzzyMatcherTests: XCTestCase {
         XCTAssertGreaterThan(result.score, 0, "Should match case-insensitively")
         XCTAssertEqual(result.matchedIndices.count, query.count)
 
-        // Verify indices are contiguous
         for i in 1 ..< result.matchedIndices.count {
             XCTAssertEqual(
                 result.matchedIndices[i],
@@ -87,7 +77,6 @@ final class FuzzyMatcherTests: XCTestCase {
     }
 
     func testEarliestSubstringOccurrenceChosen() throws {
-        // Candidate has "[main]" appearing twice
         let candidate = "first [main] and second [main] here"
         let query = "[main]"
 
@@ -95,7 +84,6 @@ final class FuzzyMatcherTests: XCTestCase {
 
         XCTAssertGreaterThan(result.score, 0, "Should match")
 
-        // Should pick the first occurrence
         let startIdx = try XCTUnwrap(result.matchedIndices.first)
         let expectedStart = try XCTUnwrap(candidate.range(of: "[main]")?.lowerBound)
         let expectedStartInt = candidate.distance(from: candidate.startIndex, to: expectedStart)
@@ -104,7 +92,6 @@ final class FuzzyMatcherTests: XCTestCase {
     }
 
     func testFallbackToFuzzyWhenNoExactSubstring() {
-        // Candidate does not contain exact "abc" but has a, b, c scattered
         let candidate = "alpha beta charlie"
         let query = "abc"
 
@@ -113,7 +100,6 @@ final class FuzzyMatcherTests: XCTestCase {
         XCTAssertGreaterThan(result.score, 0, "Should match via fuzzy")
         XCTAssertEqual(result.matchedIndices.count, 3)
 
-        // Indices should NOT be contiguous (fuzzy match)
         let isContiguous = (1 ..< result.matchedIndices.count).allSatisfy {
             result.matchedIndices[$0] == result.matchedIndices[$0 - 1] + 1
         }
@@ -138,7 +124,7 @@ final class FuzzyMatcherTests: XCTestCase {
 
         let result = FuzzyMatcher.matchWithIndices(query: query, candidate: candidate)
 
-        // Substring matches should have score >= 1_000_000
+        // Keeps exact substrings above any realistic fuzzy subsequence score.
         XCTAssertGreaterThanOrEqual(result.score, 1_000_000, "Substring match should have high base score")
     }
 
@@ -158,8 +144,8 @@ final class FuzzyMatcherTests: XCTestCase {
     }
 
     func testWordBoundaryBonusApplied() {
-        let candidateWithBoundary = "test [main] string" // space before [
-        let candidateWithoutBoundary = "test[main]string" // no boundary
+        let candidateWithBoundary = "test [main] string"
+        let candidateWithoutBoundary = "test[main]string"
         let query = "[main]"
 
         let resultWithBoundary = FuzzyMatcher.matchWithIndices(query: query, candidate: candidateWithBoundary)
@@ -222,14 +208,13 @@ final class FuzzyMatcherTests: XCTestCase {
 
         XCTAssertGreaterThan(result.score, 0)
         XCTAssertEqual(result.matchedIndices.count, 1)
-        // Should match the first 'a' in Safari (index 1)
         XCTAssertEqual(result.matchedIndices.first, 1)
     }
 
     // MARK: - Real-World Scenarios
 
     func testTerminalPromptWithBranchName() throws {
-        // Simulates the exact scenario from the bug report
+        // Regression fixture for bracketed branch names in copied shell prompts.
         let candidate = "[13:52:52] [~/work/ember-7k][main] (~6, ?1)\n$ chmod +x benchmark.sh"
         let query = "[main]"
 
@@ -237,7 +222,6 @@ final class FuzzyMatcherTests: XCTestCase {
 
         XCTAssertGreaterThan(result.score, 0)
 
-        // Extract the matched substring
         let startIdx = try XCTUnwrap(result.matchedIndices.first)
         let endIdx = try XCTUnwrap(result.matchedIndices.last)
         let startStringIdx = candidate.index(candidate.startIndex, offsetBy: startIdx)
@@ -255,7 +239,6 @@ final class FuzzyMatcherTests: XCTestCase {
 
         XCTAssertGreaterThan(result.score, 0)
 
-        // Indices should be contiguous (exact substring "main")
         for i in 1 ..< result.matchedIndices.count {
             XCTAssertEqual(
                 result.matchedIndices[i],
@@ -271,10 +254,10 @@ final class FuzzyMatcherTests: XCTestCase {
         let result = FuzzyMatcher.matchWithIndices(query: query, candidate: candidate)
 
         XCTAssertGreaterThan(result.score, 0)
-        XCTAssertEqual(result.matchedIndices, [5, 6, 7, 8]) // "calc" in "calculateTotal"
+        XCTAssertEqual(result.matchedIndices, [5, 6, 7, 8])
     }
 
-    // MARK: - Match runs (ported from WindowManagerTests highlight assertions)
+    // MARK: - Match Runs
 
     func testMatchRunsCoverExactSubstringAsSingleRun() throws {
         let content = "test [main] string"

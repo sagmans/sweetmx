@@ -1,3 +1,5 @@
+// Unit tests for `UninstallSheetModel` selection, shortcuts, sizing copy, and administrator notes.
+
 import AppKit
 @testable import SweetMX
 import XCTest
