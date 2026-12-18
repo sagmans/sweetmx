@@ -303,9 +303,9 @@ public struct WMState: Equatable, Sendable {
         return fullScreenSlots.contains { $0.value.workspace == coord && predicate($0.key) }
     }
 
-    /// Assigns total rank `0...7`: current workspace on focused display beats other current
-    /// displays, which beat inactive workspaces; within each group, focused beats visible beats
-    /// zoomed-out hidden.
+    /// Assigns total rank `0...7`: active workspace on focused display (`0...2`) beats other active
+    /// displays (`3...5`), ordering focused, visible, then zoomed-out hidden; inactive workspaces
+    /// have no visible windows and distinguish only focused (`6`) from non-focused (`7`).
     private static func preferenceTier(
         id: WindowID,
         isCurrentWorkspace: Bool,
