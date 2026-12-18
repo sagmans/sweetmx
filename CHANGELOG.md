@@ -8,12 +8,21 @@ Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [1.3.0] - 2026-12-18
+
 ### Added
 
 - Notice-only release update checks (at most daily and on demand from
   **Updates → Check for Updates Now**), with an opt-out menu switch, silent
   single-log failure handling, zero telemetry, and tailored instructions for
   Homebrew (`brew upgrade --cask sweetmx`) and disk-image installs
+
+### Changed
+
+- Hardened release builds to read Developer ID and Team identifiers from
+  environment variables or `.env` without shell evaluation
+- Expanded and streamlined architecture, Quick Scratchpad, testing, and release
+  documentation
 
 ## [1.2.5] - 2026-12-16
 
