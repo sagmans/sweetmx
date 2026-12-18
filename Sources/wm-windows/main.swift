@@ -1,11 +1,11 @@
 import AppKit
 
-// Development tool: opens plain test windows in a process of its own, so the live checks and the
-// timing gate of the window manager never move a window that holds someone's work. It is never
-// copied into `SweetMX.app` (`make bundle` refuses a bundle that holds it).
+// Development tool: runs out-of-process with AppKit only so live checks and the window timing gate
+// treat its windows like any third-party app's and never move a window that holds someone's work.
+// It is never copied into `SweetMX.app` (`make bundle` refuses a bundle that holds it).
 //
-// The process is an accessory by default: it has no Dock icon, it never takes the focus, and other
-// window managers leave its windows alone.
+// The process starts as an accessory by default so it has no Dock icon and never steals focus;
+// modes that require key events, pasting, or native full-screen transitions promote it to regular.
 
 /// The whole command line in one place, so the usage text and the parser cannot drift apart.
 private struct Invocation {
@@ -13,11 +13,15 @@ private struct Invocation {
     static let usage = "usage: \(toolName) [--count <1-\(Limit.windows)>] [--fixed <0-\(Limit.windows)>] [--min-width <points>] "
         + "[--save-dialog <seconds>] [--record-keys <path>] [--editable] [--fullscreen] [--lifetime <seconds>]"
 
+    /// Bounds keeping CLI typos from exhausting the screen or leaving stale helper processes alive.
     enum Limit {
         /// More windows than any check opens; it only stops a typing mistake from filling the screen.
         static let windows = 40
+        /// Accepted minimum-width constraints in points.
         static let minimumWidth = 100.0 ... 4000.0
+        /// Self-termination bounds in seconds so failed runs cannot linger indefinitely.
         static let lifetime = 1.0 ... 3600.0
+        /// Accepted delay before presenting the synthetic Save panel, in seconds.
         static let dialogDelay = 0.0 ... 60.0
     }
 
@@ -62,6 +66,7 @@ private struct Invocation {
         return invocation
     }
 
+    /// Applies one flag-value pair, rejecting unknown or out-of-range options so bad invocations fail closed.
     private mutating func applyOption(_ flag: String, value: String) -> Bool {
         switch flag {
         case "--count":
@@ -89,18 +94,24 @@ private struct Invocation {
     }
 }
 
-/// Opens the windows and tells the caller when they are on the screen.
+/// Opens the test windows, coordinates signal-driven mutations, and reports readiness on stdout.
 @MainActor
 private final class WindowHost: NSObject, NSApplicationDelegate, NSWindowDelegate {
+    /// Visual and stdout-protocol constants shared between window creation and live-check scripts.
     private enum Design {
+        /// Default resizable window size, distinct from `fixedSize` so tiling changes stay obvious.
         static let size = NSSize(width: 420, height: 300)
         /// Smaller than `size`, so a tiled frame of that size shows that the window did not move.
         static let fixedSize = NSSize(width: 300, height: 200)
+        /// Starting anchor keeping cascaded title bars visible before tiling runs.
         static let origin = NSPoint(x: 160, y: 220)
         /// Each window opens a little further along, so all title bars can be seen before tiling.
         static let cascade: CGFloat = 28
+        /// Large centered index label so screenshots remain legible when scaled down.
         static let labelSize: CGFloat = 96
+        /// Title prefix distinguishing resizable windows that the manager is expected to tile.
         static let titlePrefix = "wm-window-"
+        /// Title prefix distinguishing fixed-size windows that the manager must leave floating.
         static let fixedTitlePrefix = "wm-fixed-"
         /// One line on standard output when every window is on the screen, with the process ID
         /// that a check passes on as its scope.
@@ -110,20 +121,27 @@ private final class WindowHost: NSObject, NSApplicationDelegate, NSWindowDelegat
     }
 
     private let invocation: Invocation
+    /// Retained references keeping all created windows alive under `isReleasedWhenClosed = false`.
     private var windows: [NSWindow] = []
+    /// Retained panel so the asynchronous Save dialog stays open after `openSaveDialog()` returns.
     private lazy var savePanel = NSSavePanel()
+    /// Retained local event monitor keeping key-down recording active for the process lifetime.
     private var keyMonitor: Any?
+    /// Retained GCD source dispatching `SIGUSR1` on the main queue to open another window.
     private var openSignal: DispatchSourceSignal?
+    /// Retained GCD source dispatching `SIGUSR2` on the main queue to toggle native full screen.
     private var fullScreenSignal: DispatchSourceSignal?
     /// Tracks an in-flight native full-screen animation so a `SIGUSR2` received mid-transition is
     /// deferred until AppKit finishes entering or exiting rather than being silently ignored.
     private var isTransitioningFullScreen = false
+    /// Records a single `SIGUSR2` received mid-animation so completion replays it once.
     private var pendingFullScreenToggle = false
 
     init(invocation: Invocation) {
         self.invocation = invocation
     }
 
+    /// Creates initial windows, installs signal handlers before advertising `ready`, and arms the lifetime fuse.
     func applicationDidFinishLaunching(_: Notification) {
         if invocation.editable {
             installEditMenu()
@@ -151,6 +169,7 @@ private final class WindowHost: NSObject, NSApplicationDelegate, NSWindowDelegat
             installFullScreenSignal()
         }
         FileHandle.standardOutput.write(Data("\(Design.readyPrefix)\(ProcessInfo.processInfo.processIdentifier)\n".utf8))
+        // Hard safety fuse: exit directly so an aborted caller cannot leave orphan windows on screen.
         Timer.scheduledTimer(withTimeInterval: invocation.lifetime, repeats: false) { _ in exit(EXIT_SUCCESS) }
         if let delay = invocation.saveDialogDelay {
             Timer.scheduledTimer(withTimeInterval: delay, repeats: false) { [weak self] _ in
@@ -162,6 +181,7 @@ private final class WindowHost: NSObject, NSApplicationDelegate, NSWindowDelegat
     /// Opens one additional resizable window on SIGUSR1 so live checks can create windows while
     /// zoomed or inside an empty workspace cell without launching a new unscoped process.
     private func installOpenWindowSignal() {
+        // Ignore the default signal disposition so GCD receives `SIGUSR1` instead of terminating the helper.
         signal(SIGUSR1, SIG_IGN)
         let source = DispatchSource.makeSignalSource(signal: SIGUSR1, queue: .main)
         source.setEventHandler { [weak self] in
@@ -174,6 +194,7 @@ private final class WindowHost: NSObject, NSApplicationDelegate, NSWindowDelegat
     /// Toggles macOS native full screen on the middle resizable window on `SIGUSR2` so live checks
     /// can prove full-screen leave and return-to-slot deterministically.
     private func installFullScreenSignal() {
+        // Ignore the default signal disposition so GCD receives `SIGUSR2` instead of terminating the helper.
         signal(SIGUSR2, SIG_IGN)
         let source = DispatchSource.makeSignalSource(signal: SIGUSR2, queue: .main)
         source.setEventHandler { [weak self] in
@@ -183,6 +204,7 @@ private final class WindowHost: NSObject, NSApplicationDelegate, NSWindowDelegat
         fullScreenSignal = source
     }
 
+    /// Activates and toggles native full screen on the middle window, deferring if AppKit is animating.
     private func toggleMiddleWindowFullScreen() {
         guard !windows.isEmpty else { return }
         if isTransitioningFullScreen {
@@ -212,16 +234,19 @@ private final class WindowHost: NSObject, NSApplicationDelegate, NSWindowDelegat
         completeFullScreenTransition()
     }
 
+    /// Clears transition and deferred-toggle flags so a refused enter cannot loop indefinitely.
     func windowDidFailToEnterFullScreen(_: NSWindow) {
         isTransitioningFullScreen = false
         pendingFullScreenToggle = false
     }
 
+    /// Clears transition and deferred-toggle flags so a refused exit cannot loop indefinitely.
     func windowDidFailToExitFullScreen(_: NSWindow) {
         isTransitioningFullScreen = false
         pendingFullScreenToggle = false
     }
 
+    /// Replays a deferred `SIGUSR2` on the next main-queue turn so AppKit finishes unwinding first.
     private func completeFullScreenTransition() {
         isTransitioningFullScreen = false
         guard pendingFullScreenToggle else { return }
@@ -231,6 +256,7 @@ private final class WindowHost: NSObject, NSApplicationDelegate, NSWindowDelegat
         }
     }
 
+    /// Adds a resizable window up to `Invocation.Limit.windows`, focusing it only in editable mode for paste checks.
     private func openAdditionalWindow() {
         guard windows.count < Invocation.Limit.windows else { return }
         let window = open(
@@ -263,6 +289,7 @@ private final class WindowHost: NSObject, NSApplicationDelegate, NSWindowDelegat
         windows.first?.makeKeyAndOrderFront(nil)
     }
 
+    /// Logs local key-down events as `keyCode:modifiers` lines to prove keys reach apps when WM is off.
     private func installKeyRecorder(atPath path: String) {
         FileManager.default.createFile(atPath: path, contents: Data())
         let url = URL(fileURLWithPath: path)
@@ -275,21 +302,25 @@ private final class WindowHost: NSObject, NSApplicationDelegate, NSWindowDelegat
                 _ = try? handle.seekToEnd()
                 try? handle.write(contentsOf: Data(line.utf8))
             }
+            // Consume the event after recording so responders without text input do not trigger default handling.
             return nil
         }
     }
 
+    /// Presents an unattached Save dialog so live checks can confirm system dialogs float untouched.
     private func openSaveDialog() {
         // Kept, or the dialog closes when this method returns.
         savePanel.begin { _ in }
         savePanel.orderFrontRegardless()
     }
 
+    /// Creates and tracks one numbered test window, opting into native full-screen delegation only when requested.
     private func open(title: String, size: NSSize, style: NSWindow.StyleMask, editable: Bool) -> NSWindow {
         let index = windows.count
         let offset = CGFloat(index) * Design.cascade
         let origin = NSPoint(x: Design.origin.x + offset, y: Design.origin.y + offset)
         let window = NSWindow(contentRect: NSRect(origin: origin, size: size), styleMask: style, backing: .buffered, defer: false)
+        // Only resizable windows participate in native primary full screen and need transition callbacks.
         if invocation.allowFullScreen, style.contains(.resizable) {
             window.collectionBehavior.insert(.fullScreenPrimary)
             window.delegate = self

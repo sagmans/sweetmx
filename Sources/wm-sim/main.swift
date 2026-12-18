@@ -24,14 +24,23 @@ private enum Invocation {
         + "| \(fuzzFlag) <steps> [\(seedFlag) <number>] | \(fuzzConfigFlag) <steps> [\(seedFlag) <number>] "
         + "| \(fuzzGestureFlag) <steps> [\(seedFlag) <number>] | \(fuzzSessionFlag) <steps> [\(seedFlag) <number>]"
 
+    /// Prints the shared `WMCore` version so scripts can confirm the simulator matches the app model.
     case version
+    /// Executes one deterministic `.scn` file and emits state/effect blocks for byte-for-byte diffing.
     case scenario(path: String)
+    /// Validates one TOML config file against default reserved shortcuts and prints its normalized summary.
     case checkConfig(path: String)
+    /// Validates the built-in default config through the real parser so regressions fail before shipping.
     case checkDefaults
+    /// Replays a recorded JSONL trackpad touch stream through `GestureRecognizer` with no hardware.
     case replayGesture(path: String)
+    /// Runs seeded model property checks across `StateRule` invariants, effect replay, and session round-trips.
     case fuzz(steps: Int, seed: UInt64)
+    /// Runs seeded random and adversarial TOML inputs through `WMConfig.parse` and verifies output invariants.
     case fuzzConfig(steps: Int, seed: UInt64)
+    /// Runs seeded synthetic and chaotic touch frames through `GestureRecognizer` invariant checks.
     case fuzzGesture(steps: Int, seed: UInt64)
+    /// Runs seeded malformed JSON, broken snapshot, and valid round-trip session persistence checks.
     case fuzzSession(steps: Int, seed: UInt64)
 
     /// Anything but a known form is nil and fails with the usage text: a scenario check must never
@@ -61,6 +70,7 @@ private enum Invocation {
         }
     }
 
+    /// Accepts only exact 2-arg (default seed) or 4-arg (`--seed <n>`) forms so mistyped flags fail closed.
     private static func parseFuzz(_ arguments: [String], stepCount: (String) -> Int?) -> (steps: Int, seed: UInt64)? {
         switch arguments.count {
         case 2:
@@ -73,6 +83,7 @@ private enum Invocation {
         }
     }
 
+    /// Dispatches the parsed mode and surfaces structured `sysexits.h` failures to `main`.
     func run() throws(SimulatorFailure) -> String {
         switch self {
         case .version: "\(Invocation.toolName) \(WMVersion.current)\n"
@@ -88,6 +99,7 @@ private enum Invocation {
     }
 }
 
+/// Writes a diagnostic line to stderr and exits with a `sysexits.h` status for scriptable checks.
 private func stop(_ message: String, status: Int32) -> Never {
     FileHandle.standardError.write(Data("\(message)\n".utf8))
     exit(status)

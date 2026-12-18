@@ -12,6 +12,7 @@ private struct ScreenReplay {
     private var hidden: Set<WindowID> = []
     private var focus: WindowID?
 
+    /// Applies autonomous system events and emitted reducer effects to track the simulated screen.
     mutating func apply(_ input: Input, _ effects: [Effect]) {
         // What the system does by itself: a closed or full-screen window leaves the tiled desktop,
         // and a window it focused has the focus without any effect from the model.
@@ -58,6 +59,7 @@ private struct ScreenReplay {
     }
 }
 
+/// Seeded property runner exercising `WMState`, `reduce`, `StateCheck`, and periodic session round-trips.
 struct Fuzzer {
     /// Upper limit for one run; the scenario check uses 100 000.
     private static let maximumSteps = 10_000_000
@@ -68,6 +70,7 @@ struct Fuzzer {
     private static let strangerOdds = 10
     /// One coordinate in this many is at the end of `Int`, where a grid move must not overflow.
     private static let farCellOdds = 50
+    /// Adjacent cells exercise normal grid navigation; `Int` extremes guard against overflow in moves.
     private static let nearCells = [-1, 0, 1]
     private static let farCells = [Int.max, Int.min]
     /// Offset that makes a window number the run never opens.
@@ -110,15 +113,19 @@ struct Fuzzer {
         Size(width: .nan, height: 400),
         Size(width: .infinity, height: 1e308),
     ]
+    /// Mixes realistic steps, oversized deltas, zero, and non-finite values to verify safe clamping.
     private static let resizeAmounts: [Double] = [0.05, -0.05, 0.3, -0.3, 5, -5, 0, 1e308, .nan, .infinity, -.infinity]
 
     /// Pool larger than typical monitor setups so repeated unplug/replug cycles exercise
     /// evacuation and reconnect memory across many distinct display identifiers.
     private static let displayIDs = (UInt32(1) ... UInt32(20)).map(DisplayID.init)
+    /// Within the `strangerOdds` branch, sends an empty display list half the time to verify fail-closed handling.
     private static let emptyDisplayListOdds = 2
+    /// Injects degenerate frames into multi-display lists so invalid entries cannot corrupt layout.
     private static let irregularDisplayFrameOdds = 5
     /// Check full JSON session snapshot round-trip and replay every N fuzz steps.
     private static let sessionRoundTripInterval = 200
+    /// Non-overlapping layouts covering primary, right, negative-x left, and vertically stacked monitors.
     private static let multiDisplayRects = [
         Rect(x: 0, y: 0, width: 1920, height: 1080),
         Rect(x: 1920, y: 0, width: 1440, height: 900),
@@ -126,6 +133,7 @@ struct Fuzzer {
         Rect(x: 0, y: 1080, width: 2560, height: 1440),
     ]
 
+    /// Weighted event categories ensuring creation outpaces destruction and churn exercises display/full-screen paths.
     private enum EventKind: CaseIterable {
         case created, movedToDisplay, destroyed, focused
         case displayChanged, displaysChanged, enteredFullScreen, exitedFullScreen, minimumSize, gapsChanged
@@ -142,6 +150,7 @@ struct Fuzzer {
         }
     }
 
+    /// Weighted command categories prioritizing moves, focus, and zoom where layout bugs cluster.
     private enum CommandKind: CaseIterable {
         case focus, focusDisplay, move, moveToDisplay, split, resize, zoomIn, zoomOut
         case gridMove, gotoWorkspace, sendToWorkspace
@@ -176,16 +185,19 @@ struct Fuzzer {
     private var random: SeededGenerator
     private var state = WMState(screen: Fuzzer.screens[0])
     private var replay = ScreenReplay()
+    /// Tracks active tiled and native full-screen IDs separately so events target valid, duplicate, or closed windows.
     private var live: [WindowID] = []
     private var fullScreen: [WindowID] = []
     private var opened: UInt32 = 0
     private var peak = (windows: 0, workspaces: 0)
     private var effectCount = 0
 
+    /// Parses a bounded step count within `1 ... maximumSteps`; nil otherwise so bad arguments fail closed.
     static func stepCount(_ text: String) -> Int? {
         Int(text).flatMap { (1 ... maximumSteps).contains($0) ? $0 : nil }
     }
 
+    /// Confirms `StateRule.undetected()` is empty, then runs `steps` across `gapSettings` with periodic session round-trips.
     static func run(steps: Int, seed: UInt64) throws(SimulatorFailure) -> String {
         // A checker that cannot see a broken state would pass every run, so it is tested first.
         let blind = StateRule.undetected()
@@ -348,6 +360,7 @@ struct Fuzzer {
         return window
     }
 
+    /// Occasionally picks a non-full-screen or unknown ID to prove exit handling stays idempotent.
     private mutating func exitFullScreenWindow() -> WindowID {
         if !fullScreen.isEmpty, !oneIn(Fuzzer.strangerOdds) {
             let index = random.index(below: fullScreen.count)
@@ -391,6 +404,7 @@ struct Fuzzer {
         return Coord(x: coordinate(), y: coordinate())
     }
 
+    /// Window identifier strictly ahead of `opened` so the model always treats it as unknown.
     private var stranger: WindowID {
         WindowID(opened + Fuzzer.strangerOffset)
     }

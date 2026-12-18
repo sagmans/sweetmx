@@ -1,14 +1,17 @@
 import Foundation
 
 // Development tool: sends one request to a development build of SweetMX over the control socket
-// and prints the reply. It cannot run the model or reach a window by itself, and it is never
-// copied into `SweetMX.app`.
+// and prints the reply. It deliberately avoids depending on `WMCore` or `WMPlatform` so the client
+// cannot run the model or reach a window by itself, and it is never copied into `SweetMX.app`.
 
 #if DEBUG
     import WMControl
 
+    /// CLI formatting and `sysexits.h` failure reporting for the debug control client.
     private enum Tool {
+        /// Program name prefix used in usage lines and error diagnostics.
         static let name = "wmctl"
+        /// Indentation anchor aligning subsequent usage lines beneath the first.
         private static let usageLabel = "usage: "
         /// One line for each request, lined up under the first as `wm-sim` prints its usage.
         static let usage = usageLabel + ControlRequest.usage.map { "\(name) \($0)" }

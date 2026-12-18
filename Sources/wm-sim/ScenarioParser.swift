@@ -14,8 +14,10 @@ enum ScenarioStep: Equatable {
     /// A new window opened by an app with `(processID, bundleIdentifier)`, optional `display`, and
     /// optional `[[rules]]` workspace pin resolved via `WMState.placementWorkspace`.
     case createApp(processID: Int32, bundleIdentifier: String?, display: DisplayID? = nil, ruleWorkspace: Coord? = nil)
+    /// Direct model event or command targeting existing windows or display geometry.
     case input(Input)
 
+    /// True for steps that allocate a new window ID and count toward `ScenarioParser.Limit.windows`.
     var opensWindow: Bool {
         switch self {
         case .create, .createApp: true
@@ -27,9 +29,11 @@ enum ScenarioStep: Equatable {
 /// One line of a scenario file that does something.
 struct ScenarioLine: Equatable {
     enum Action: Equatable {
+        /// One event or command step executed with its full effect trace printed.
         case steps([ScenarioStep])
         /// The same steps many times with one result block, for scenarios about long runs.
         case repeated([ScenarioStep], times: Int)
+        /// Initial inner/outer gaps, permitted only before any other executable line.
         case gaps(Gaps)
         /// Attaches non-PII `(processID, bundleIdentifier)` metadata to a window for session capture.
         case setApp(window: WindowID, processID: Int32, bundleIdentifier: String?)
@@ -39,10 +43,12 @@ struct ScenarioLine: Equatable {
         case sessionReplay(bootSessionID: String?, liveWindows: [SessionLiveWindow])
     }
 
+    /// Trimmed source line echoed verbatim (`> <text>`) in the deterministic output block.
     let text: String
     let action: Action
 }
 
+/// Strict parser enforcing scenario syntax and resource bounds before any line executes.
 enum ScenarioParser {
     enum Limit {
         /// Scenario files are a few hundred bytes; this only stops a wrong path (a disk image, a
@@ -98,8 +104,10 @@ enum ScenarioParser {
         },
     ]
 
+    /// Bounds per-line multi-display declarations so malformed `displays` lines cannot bloat state.
     private static let maxDisplaysPerLine = 8
 
+    /// Parses a positive 32-bit display identifier so zero or negative IDs fail fast.
     private static func parseDisplayID(_ words: inout Words) throws(TextSyntaxError) -> DisplayID {
         let rawID = try words.integer()
         guard rawID > 0, let id = UInt32(exactly: rawID) else {
@@ -184,6 +192,7 @@ enum ScenarioParser {
         }
     }
 
+    /// Parses a positive `Int32` PID so synthetic metadata matches valid macOS process identifiers.
     private static func parseProcessID(_ words: inout Words) throws(TextSyntaxError) -> Int32 {
         let raw = try words.integer()
         guard raw > 0, let pid = Int32(exactly: raw) else {
@@ -192,6 +201,7 @@ enum ScenarioParser {
         return pid
     }
 
+    /// Accepts `-` for bundleless apps; otherwise enforces the same bundle-ID rules as `SessionValidation`.
     private static func parseBundleIdentifier(_ raw: String) throws(TextSyntaxError) -> String? {
         if raw == noneToken {
             return nil
@@ -202,6 +212,7 @@ enum ScenarioParser {
         return raw
     }
 
+    /// Accepts `-` for an absent boot ID; otherwise enforces `SessionValidation` formatting rules.
     private static func parseOptionalBootID(_ words: inout Words) throws(TextSyntaxError) -> String? {
         let raw = try String(words.next("a boot session id or '-'"))
         if raw == noneToken {
@@ -213,12 +224,14 @@ enum ScenarioParser {
         return raw
     }
 
+    /// Shared modifier tokens parsed across `create-app` and `session-replay` window specs.
     private enum WindowModifier {
         static let fullScreen = "fs"
         static let displayPrefix = "d="
         static let ruleWorkspacePrefix = "r="
     }
 
+    /// Accumulates optional display and workspace-rule modifiers while rejecting duplicates.
     private struct PlacementModifiers {
         var display: DisplayID?
         var ruleWorkspace: Coord?
@@ -341,6 +354,7 @@ enum ScenarioParser {
         throw TextSyntaxError(message: "unknown input '\(keyword)'")
     }
 
+    /// Enforces `gaps`-first ordering plus cumulative step and window-count limits before execution.
     private static func count(_ action: ScenarioLine.Action, isFirst: Bool, into totals: inout (steps: Int, windows: Int)) throws(TextSyntaxError) {
         let (steps, times): ([ScenarioStep], Int)
         switch action {

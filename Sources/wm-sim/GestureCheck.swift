@@ -7,15 +7,20 @@ import WMCore
 // streams (2-finger scroll/pinch, 3-finger drag, 5-finger slide, repeated placements) through
 // `WMCore.GestureRecognizer` with no hardware and no private framework.
 
+/// Offline JSONL touch-stream replayer and seeded fuzzer for `WMCore.GestureRecognizer`.
 enum GestureCheck {
+    /// Input and synthesis bounds keeping replay and fuzz runs deterministic and memory-bounded.
     private enum Limit {
         /// Generous upper bound for recorded JSONL touch streams while guarding against huge inputs.
         static let fileBytes = 1024 * 1024
         static let maxFrames = 50000
         static let maximumFuzzSteps = 1_000_000
         static let maxSyntheticFingers = 8
+        /// Exceeds `maximumContactsPerFrame` so oversized or corrupt frames must be dropped silently.
         static let extremeFingerCount = GestureRecognizer.Threshold.maximumContactsPerFrame + 4
+        /// Approximates a brief hand gesture (~100 ms at 8 ms cadence) followed by a lift frame.
         static let placementFrames = 14
+        /// Anchor, movement, and lift minimum; shorter remainders fall back to chaotic single frames.
         static let minimumStructuredFrames = 3
         static let extremeFrameOdds = 16
         static let specialCoordOdds = 10
@@ -23,6 +28,7 @@ enum GestureCheck {
         static let timestampBuckets = 1000
     }
 
+    /// Mixes chaotic frames with valid 4/5-finger gestures, ignored 2/3-finger motions, and arbitrary counts.
     private enum BatchKind: CaseIterable {
         case chaos
         case fourFinger
@@ -31,8 +37,10 @@ enum GestureCheck {
         case arbitrary
     }
 
+    /// Geometry and sampling constants for synthetic trackpad placements (normalized 0...1 space, ~125 Hz).
     private enum Synthetic {
         static let touchingState: Int32 = GestureRecognizer.Threshold.touchingStates.lowerBound
+        /// Spans states `0...8` so chaotic frames exercise non-touching, touching (`4...5`), and unknown values.
         static let stateUpperBound = 9
         static let frameInterval = 0.008
         static let baseX: Float = 0.5
@@ -43,11 +51,13 @@ enum GestureCheck {
         static let pinchExpand: Float = 0.65
         static let twoFingerMinimum = 2
         static let twoOrThreeSpread = 2
+        /// Non-finite and out-of-range coordinates guarding centroid and spread math against `NaN`/`Inf`.
         static let specialValues: [Float] = [.nan, .infinity, -.infinity, 0, -1, 2, 1e20]
     }
 
     private static let noneOutput = "none"
 
+    /// Parses a bounded gesture fuzz step count; nil outside `1 ... Limit.maximumFuzzSteps`.
     static func stepCount(_ text: String) -> Int? {
         Int(text).flatMap { (1 ... Limit.maximumFuzzSteps).contains($0) ? $0 : nil }
     }
@@ -101,6 +111,7 @@ enum GestureCheck {
         return "gesture fuzz ok: steps=\(steps) seed=\(seed) gestures=\(gestures) resets=\(resets)\n"
     }
 
+    /// Decodes non-empty JSONL lines into `TouchFrame` values, rejecting empty streams, bad JSON, or excess frames.
     private static func decodeFrames(_ text: String, path: String) throws(SimulatorFailure) -> [TouchFrame] {
         let decoder = JSONDecoder()
         let rawLines = text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
@@ -125,6 +136,8 @@ enum GestureCheck {
         return frames
     }
 
+    /// Checks per-frame recognizer safety: silence on oversized/empty frames, single fire per placement,
+    /// 4/5-finger limits (5-finger pinch-only to match palm rejection), and finite contact coordinates.
     private static func checkInvariants(
         frame: TouchFrame,
         result: TrackpadGesture?,
@@ -184,6 +197,7 @@ enum GestureCheck {
         return synthesizePlacement(fingerCount: fingerCount, gesture: gesture, length: length)
     }
 
+    /// Synthesizes a circular finger ring performing `gesture`, ending with a lift frame to exercise latch reset.
     private static func synthesizePlacement(fingerCount: Int, gesture: TrackpadGesture, length: Int) -> [TouchFrame] {
         var frames: [TouchFrame] = []
         frames.reserveCapacity(length)
@@ -204,6 +218,7 @@ enum GestureCheck {
         return frames
     }
 
+    /// Maps normalized progress `0...1` onto linear centroid translation (swipes) or radial scaling (pinches).
     private static func displaced(offsetX: Float, offsetY: Float, gesture: TrackpadGesture, progress: Float) -> (Float, Float) {
         switch gesture {
         case .swipeLeft:
@@ -223,6 +238,7 @@ enum GestureCheck {
         }
     }
 
+    /// Produces arbitrary finger counts (occasionally over the cap), contact states, and adversarial coordinates.
     private static func makeChaoticFrame(_ generator: inout SeededGenerator) -> TouchFrame {
         let count: Int = generator.index(below: Limit.extremeFrameOdds) == 0
             ? Limit.extremeFingerCount

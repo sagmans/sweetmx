@@ -19,8 +19,10 @@ struct SimulatorFailure: Error {
 /// on every machine and toolchain. The system generator cannot be seeded, and the standard
 /// library may change how it turns random bits into a choice, so the choice is made here too.
 struct SeededGenerator {
+    /// Fixed fallback seed when CLI callers omit `--seed`, ensuring reproducible runs by default.
     static let defaultSeed: UInt64 = 1
 
+    // Standard SplitMix64 Weyl increment and finalizer mixing multipliers.
     private static let increment: UInt64 = 0x9E37_79B9_7F4A_7C15
     private static let mixMultiplier1: UInt64 = 0xBF58_476D_1CE4_E5B9
     private static let mixMultiplier2: UInt64 = 0x94D0_49BB_1331_11EB
@@ -31,6 +33,7 @@ struct SeededGenerator {
         state = seed
     }
 
+    /// Advances the SplitMix64 state using wrapping arithmetic and returns the mixed 64-bit output.
     mutating func next() -> UInt64 {
         state &+= Self.increment
         var mixed = state
@@ -49,12 +52,14 @@ struct SeededGenerator {
 /// Reads at most `limit` plus one byte from a regular file so a huge file or FIFO is refused
 /// without being loaded or blocking. Shared by scenario, config, and gesture checks.
 func readUTF8(path: String, limit: Int) throws(SimulatorFailure) -> String {
+    // O_NONBLOCK prevents hanging on a FIFO before fstat rejects non-regular files; O_CLOEXEC avoids FD leaks.
     let descriptor = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC)
     guard descriptor >= 0 else {
         // A fixed text: the system's own message changes with the language of the Mac, and a
         // scenario check compares this line.
         throw SimulatorFailure(message: "\(path): cannot read the file", status: EX_NOINPUT)
     }
+    // Ensures the descriptor closes on every return or thrown failure.
     let handle = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
     var info = stat()
     guard fstat(descriptor, &info) == 0, (info.st_mode & mode_t(S_IFMT)) == mode_t(S_IFREG) else {
@@ -62,6 +67,7 @@ func readUTF8(path: String, limit: Int) throws(SimulatorFailure) -> String {
     }
     let data: Data
     do {
+        // Read one byte past `limit` to detect oversized inputs without buffering the entire file.
         data = try handle.read(upToCount: limit + 1) ?? Data()
     } catch {
         throw SimulatorFailure(message: "\(path): cannot read the file", status: EX_NOINPUT)

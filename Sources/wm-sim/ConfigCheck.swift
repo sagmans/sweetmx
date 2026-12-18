@@ -7,17 +7,21 @@ import WMCore
 // checks offline with no window and no permissions, using the exact same `WMCore.WMConfig` loader
 // that the shipped app runs.
 
+/// Offline `WMConfig` validator and seeded fuzzer for `wm-sim`.
 enum ConfigCheck {
+    /// Bounds keeping config fuzz runs fast while covering multi-line and raw-token edge cases.
     private enum FuzzLimit {
         static let maximumSteps = 1_000_000
         static let maxLines = 12
         static let maxTokens = 8
     }
 
+    /// Precomputed allowlists and default reserved chords checked against every accepted parse.
     private static let knownKeys = Set(KeyNames.all)
     private static let knownGestures = Set(TrackpadGesture.allCases)
     private static let reservedChords = Set(ReservedShortcut.defaults.map(\.chord))
 
+    /// Parses a fuzz step count in `1 ... FuzzLimit.maximumSteps`; nil otherwise so bad bounds fail closed.
     static func stepCount(_ text: String) -> Int? {
         Int(text).flatMap { (1 ... FuzzLimit.maximumSteps).contains($0) ? $0 : nil }
     }
@@ -68,6 +72,7 @@ enum ConfigCheck {
         return "config fuzz ok: steps=\(steps) seed=\(seed) accepted=\(accepted) rejected=\(rejected)\n"
     }
 
+    /// Parses TOML against default reserved shortcuts and maps parser/policy errors to `EX_DATAERR`.
     private static func formatParsed(_ text: String, label: String) throws(SimulatorFailure) -> String {
         do {
             let config = try WMConfig.parse(text, reserved: ReservedShortcut.defaults)
@@ -77,6 +82,7 @@ enum ConfigCheck {
         }
     }
 
+    /// Verifies that no accepted `WMConfig` bypasses gap, binding, workspace, or app-rule guards.
     private static func verifyInvariants(_ config: WMConfig) -> String? {
         verifyGapInvariants(config.gaps)
             ?? verifyBindingInvariants(config.bindings)
@@ -84,6 +90,7 @@ enum ConfigCheck {
             ?? verifyRuleInvariants(config.rules, workspaces: config.workspaces)
     }
 
+    /// Confirms gaps stay finite and within `0 ... WMConfig.Limit.maxGap` so layout math never overflows.
     private static func verifyGapInvariants(_ gaps: Gaps) -> String? {
         guard gaps.inner.isFinite, gaps.outer.isFinite,
               gaps.inner >= 0, gaps.outer >= 0,
@@ -92,6 +99,7 @@ enum ConfigCheck {
         return nil
     }
 
+    /// Confirms chords/gestures stay allowlisted, unique, non-reserved, and never hijack bare typing keys.
     private static func verifyBindingInvariants(_ bindings: BindingTable) -> String? {
         var seenChords: Set<KeyChord> = []
         for binding in bindings.keyEntries {
@@ -110,6 +118,7 @@ enum ConfigCheck {
         return nil
     }
 
+    /// Confirms workspace names are valid and neither names nor coordinates collide.
     private static func verifyWorkspaceInvariants(_ workspaces: WorkspaceMap) -> String? {
         var seenNames: Set<String> = []
         var seenCoords: Set<Coord> = []
@@ -121,6 +130,7 @@ enum ConfigCheck {
         return nil
     }
 
+    /// Confirms app rules respect count, bundle-ID syntax, uniqueness, and workspace-map consistency.
     private static func verifyRuleInvariants(_ rules: AppRuleTable, workspaces: WorkspaceMap) -> String? {
         guard rules.count <= AppRuleTable.Limit.maxRules else { return "rule count exceeded limit" }
         var seenApps: Set<String> = []
@@ -136,6 +146,8 @@ enum ConfigCheck {
 
     // MARK: - Seeded Adversarial Sample Generator
 
+    /// Sample pools mixing valid syntax, reserved chords, boundary integers, surrogate/control escapes,
+    /// locale-folding lookalikes (`I`/`ı`), and BOM/NUL bytes to stress both lexer and policy checks.
     private static let sectionHeaders = [
         "[gaps]", "[workspaces]", "[bindings]", "[[rules]]", "[rules]", "[unknown]", "[[bindings]]", "[[unknown]]",
         "[a.b]", "[[a.b]]", "[\"\"]", "[]", "[[]]", "[gaps] # ok", "[bindings] extra", "[[rules]] # ok",
@@ -165,6 +177,8 @@ enum ConfigCheck {
         "\u{00}", "\r", "\r\n", "\t", "#", "=", "[", "]", "\"", "'", "\\", "I", "ı", "€", "\u{FEFF}",
     ]
 
+    /// Generates line-structured TOML 75% of the time and raw concatenated chaos 25% of the time
+    /// so both semantic validation and low-level tokenization receive heavy coverage.
     private static func makeSample(_ generator: inout SeededGenerator) -> String {
         if generator.index(below: 4) == 0 {
             return makeRawChaos(&generator)
@@ -193,6 +207,7 @@ enum ConfigCheck {
         return lines.joined(separator: separator)
     }
 
+    /// Concatenates tokens without line framing to stress delimiter and escape recovery paths.
     private static func makeRawChaos(_ generator: inout SeededGenerator) -> String {
         let tokenCount = 1 + generator.index(below: FuzzLimit.maxTokens)
         return (0 ..< tokenCount).map { _ in

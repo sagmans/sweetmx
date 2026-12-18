@@ -1,4 +1,4 @@
-// The whole file is for development builds; see ControlWire.swift.
+// Request vocabulary for the development control socket; compiled out of Release builds (see ControlWire.swift).
 #if DEBUG
     import Foundation
 
@@ -19,17 +19,24 @@
             case unlock
         }
 
+        /// Reads the current window manager state and every managed window as JSON.
         case query
         /// One model command, as a scenario file writes it. The model reads the text.
         case run(String)
         /// Manage only these processes from the next `on`; nil removes the limit.
         case scope(Set<Int32>?)
+        /// Starts tiling for the current app process only, leaving the saved preference untouched.
         case on
+        /// Stops tiling for the current app process only, leaving the saved preference untouched.
         case off
+        /// Reloads window-manager.toml and swaps bindings atomically.
         case reload
+        /// Toggles the launcher open and closed to report its timing in milliseconds.
         case launcher
+        /// Triggers a synthetic fault or lock/unlock event so recovery paths can be exercised deterministically.
         case fault(Fault)
 
+        /// Canonical command tokens shared by parsing, formatting, and usage text so the wire format has one owner.
         private enum Word {
             static let query = "query"
             static let run = "do"
@@ -62,6 +69,7 @@
             case (Word.run, 1...): self = .run(arguments.joined(separator: " "))
             case (Word.scope, 1) where arguments == [Word.noScope]: self = .scope(nil)
             case (Word.scope, 1...):
+                // Reject non-positive PIDs, non-integers, and partial parses so a typo never widens scope.
                 let processes = arguments.compactMap { Int32($0) }.filter { $0 > 0 }
                 guard processes.count == arguments.count else { return nil }
                 self = .scope(Set(processes))

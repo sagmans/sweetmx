@@ -13,7 +13,9 @@
         /// Names another socket path. For a check that needs a socket no build listens on, and
         /// for two development builds side by side.
         public static let pathVariable = "SWEETMX_WM_SOCKET"
+        /// Reply status line indicating the request succeeded.
         public static let ok = "ok"
+        /// Reply status line indicating the request failed; the body carries the reason.
         public static let failed = "error"
         /// A request is a few words; anything longer is not one.
         public static let requestLimit = 1024
@@ -26,8 +28,11 @@
 
         /// Its own folder, so the folder's mode guards the socket, whatever the socket's mode.
         private static let folderName = "sweetmx-wm"
+        /// Socket filename inside `folderName`, protected by the parent folder's mode.
         private static let socketName = "control.sock"
+        /// Terminates single-line requests so the server stops reading without waiting for client EOF.
         private static let terminator = UInt8(ascii: "\n")
+        /// Incremental read buffer size keeping reads bounded while streaming up to `replyLimit`.
         private static let chunkSize = 4096
 
         /// The socket path: the one the environment names, or one in the user's own temporary
@@ -48,6 +53,7 @@
             var address = sockaddr_un()
             address.sun_family = sa_family_t(AF_UNIX)
             let bytes = Array(path.utf8)
+            // Strict `<` reserves at least one trailing zero byte from zero-initialized `sun_path`.
             guard bytes.count < MemoryLayout.size(ofValue: address.sun_path) else { return nil }
             withUnsafeMutableBytes(of: &address.sun_path) { $0.copyBytes(from: bytes) }
             return withUnsafePointer(to: &address) { pointer in
@@ -60,6 +66,7 @@
         public static func makeSocket() -> Int32? {
             let descriptor = socket(AF_UNIX, SOCK_STREAM, 0)
             guard descriptor >= 0 else { return nil }
+            // Close immediately on configure failure so a half-initialized socket never leaks an FD.
             return configure(descriptor) ? descriptor : { close(descriptor); return nil }()
         }
 
@@ -70,6 +77,7 @@
             let limitSize = socklen_t(MemoryLayout<timeval>.size)
             return setsockopt(descriptor, SOL_SOCKET, SO_RCVTIMEO, &limit, limitSize) == 0
                 && setsockopt(descriptor, SOL_SOCKET, SO_SNDTIMEO, &limit, limitSize) == 0
+                // macOS uses per-socket `SO_NOSIGPIPE` because `MSG_NOSIGNAL` is unavailable on `send`.
                 && setsockopt(descriptor, SOL_SOCKET, SO_NOSIGPIPE, &on, socklen_t(MemoryLayout<Int32>.size)) == 0
         }
 
@@ -91,19 +99,24 @@
             return (status == ok, String(text[text.index(after: lineEnd)...]))
         }
 
+        /// Frames one request with the line terminator expected by `readLine(from:)`.
         public static func writeRequest(_ request: String, to descriptor: Int32) -> Bool {
             write(Data("\(request)\n".utf8), to: descriptor)
         }
 
+        /// Writes the status header followed by `body` verbatim; callers own any trailing newline.
         public static func writeReply(ok succeeded: Bool, body: String, to descriptor: Int32) -> Bool {
             write(Data("\(succeeded ? ok : failed)\n\(body)".utf8), to: descriptor)
         }
 
+        /// Reads incrementally until EOF (or line terminator when `stopAtLineEnd` is true), failing
+        /// once the payload exceeds `limit` or a socket error occurs.
         private static func read(from descriptor: Int32, limit: Int, stopAtLineEnd: Bool) -> Data? {
             var data = Data()
             var chunk = [UInt8](repeating: 0, count: chunkSize)
             while true {
                 let count = recv(descriptor, &chunk, chunk.count, 0)
+                // Retry only syscall interruption; any other negative return signals timeout or peer failure.
                 if count < 0, errno == EINTR {
                     continue
                 }
@@ -119,6 +132,7 @@
             }
         }
 
+        /// Loops until all bytes are sent because stream sockets may accept partial writes, retrying only `EINTR`.
         private static func write(_ data: Data, to descriptor: Int32) -> Bool {
             var sent = 0
             while sent < data.count {

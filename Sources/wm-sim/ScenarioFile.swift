@@ -6,6 +6,7 @@ import WMCore
 // the line caused. The output is compared with a committed expected file, byte for byte, so it
 // uses whole numbers and one fixed order.
 
+/// Executes a parsed scenario file and emits deterministic blocks compared byte-for-byte against `.expected` files.
 enum ScenarioFile {
     /// The display a scenario starts on, unless its first lines say otherwise. A common size, so
     /// the expected frames are easy to check by hand.
@@ -34,6 +35,7 @@ enum ScenarioFile {
 /// The model plus the one thing a scenario needs that the model does not hold: the number of the
 /// next window to open, plus optional simulated app metadata and saved session snapshot.
 struct Simulation {
+    /// Non-PII app identity assigned via `app` or `create-app` for session capture and sibling affinity checks.
     private struct AppInfo {
         let processID: Int32
         let bundleIdentifier: String?
@@ -46,6 +48,7 @@ struct Simulation {
     private(set) var state: WMState
     private var windowsOpened: UInt32 = 0
     private var appMetadata: [WindowID: AppInfo] = [:]
+    /// Most recent snapshot from `session-save`, replayed by a subsequent `session-replay` line.
     private var savedSession: WMSessionSnapshot?
 
     init(state: WMState) {
@@ -107,9 +110,11 @@ struct Simulation {
                     status: EX_SOFTWARE
                 )
             }
+            // Diff against an empty state with the same displays and gaps so the block lists every initial placement effect.
             let empty = WMState(displays: state.primaryFirstDisplays, gaps: state.gaps) ?? WMState(screen: state.screen, gaps: state.gaps)
             let effects = Presentation(of: empty).effects(to: Presentation(of: result.state))
             state = result.state
+            // Advance past replayed IDs so subsequent `create` steps cannot collide with a live window.
             windowsOpened = max(windowsOpened, liveWindows.map(\.id.rawValue).max() ?? 0)
             appMetadata = Dictionary(
                 liveWindows.map { ($0.id, AppInfo(processID: $0.processID, bundleIdentifier: $0.bundleIdentifier)) },
@@ -126,6 +131,7 @@ struct Simulation {
         return report.joined(separator: "\n") + "\n"
     }
 
+    /// Builds capture metadata from explicit annotations, falling back to deterministic positive PIDs.
     private func buildCaptureMetadata() -> [SessionWindowMetadata] {
         state.orderedWindows.map { id in
             let info = appMetadata[id] ?? AppInfo(processID: Int32(exactly: id.rawValue) ?? 1, bundleIdentifier: nil)
@@ -138,6 +144,7 @@ struct Simulation {
         }
     }
 
+    /// Allocates strictly increasing window IDs while rejecting `UInt32` wraparound.
     private mutating func nextWindowID() throws(SimulatorFailure) -> WindowID {
         let (next, overflow) = windowsOpened.addingReportingOverflow(1)
         guard !overflow else {
@@ -147,6 +154,8 @@ struct Simulation {
         return WindowID(next)
     }
 
+    /// Translates scenario steps into reducer inputs, resolving `create-app` affinity against existing
+    /// simulated windows and pruning metadata on destroy.
     private mutating func apply(_ steps: [ScenarioStep]) throws(SimulatorFailure) -> [Effect] {
         var collected: [Effect] = []
         for step in steps {

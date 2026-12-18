@@ -7,7 +7,9 @@ import WMCore
 // keeping both fuzzers acyclic while exercising same-boot, cross-reboot, and unmatched rule
 // placement invariants against `WMState.violations()`.
 
+/// Shared encode/decode/replay soundness oracle used by both `Fuzzer` and `SessionCheck`.
 enum SessionRoundTrip {
+    /// Deterministic ID/PID offsets and probabilities keeping same-boot, reboot, and sibling checks disjoint.
     private enum Fuzz {
         static let sameBootID = "boot-fuzz-1"
         static let rebootBootID = "boot-fuzz-2"
@@ -38,11 +40,13 @@ enum SessionRoundTrip {
         static let unusableFrame = Rect(x: 0, y: 0, width: 0, height: 0)
     }
 
+    /// Baseline two-monitor layout modeling a primary display plus a right-hand secondary.
     static let defaultDisplays = [
         DisplayScreen(id: DisplayID(1), frame: Rect(x: 0, y: 0, width: 1920, height: 1080)),
         DisplayScreen(id: DisplayID(2), frame: Rect(x: 1920, y: 0, width: 1440, height: 900)),
     ]
 
+    /// Includes `nil` so bundleless PID-only matching is exercised alongside bundle-ID matching.
     private static let bundlePool: [String?] = [
         "com.example.editor",
         "com.example.terminal",
@@ -252,6 +256,7 @@ enum SessionRoundTrip {
         if let sibling = liveSameBoot.first(where: { activeWindows.contains($0.id) }) {
             let hitWindow = SessionLiveWindow(
                 id: newID,
+                // Shift PID when bundled to prove bundle matching crosses PIDs; uppercase to exercise ASCII case folding.
                 processID: sibling.bundleIdentifier != nil ? sibling.processID + Fuzz.siblingPIDOffset : sibling.processID,
                 bundleIdentifier: sibling.bundleIdentifier?.uppercased(),
                 display: state.focusedDisplay,
@@ -292,6 +297,7 @@ enum SessionRoundTrip {
         return (nil, replays)
     }
 
+    /// Replays `liveWindows` and verifies state invariants plus the exact workspace coordinate of `window`.
     private static func assertUnmatchedPlacement(
         decoded: WMSessionSnapshot,
         state: WMState,

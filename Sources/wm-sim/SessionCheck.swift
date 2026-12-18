@@ -7,7 +7,10 @@ import WMCore
 // and drives randomized valid-state round-trips through `SessionRoundTrip` so every accepted
 // snapshot replays into a `WMState` satisfying `StateCheck.swift`.
 
+/// Offline `WMSessionSnapshot` malformed-input and round-trip fuzzer for `wm-sim`.
 enum SessionCheck {
+    /// Bounds shaping the fuzz mix (25% malformed JSON, 25% broken snapshots, 50% valid round-trips)
+    /// and deep-nesting stress inputs.
     private enum Limit {
         static let maximumSteps = 1_000_000
         static let maxModelActionsPerSample = 28
@@ -18,6 +21,7 @@ enum SessionCheck {
         static let workspaceYSpan = 2
         static let resizeStep = 0.15
         static let sampleMinimumSize = Size(width: 240, height: 180)
+        /// Exceeds `WMSessionSnapshot.Limit.maxTreeDepth` (128) so JSON decoding must reject deep trees safely.
         static let deepMalformedJSONDepth = 160
         static let maxRandomPayloadBytes = 64
         static let byteRange = 256
@@ -28,6 +32,7 @@ enum SessionCheck {
         static let valid = "boot-1"
     }
 
+    /// Boot IDs covering empty, whitespace, path separator, control char, and over-limit strings.
     private static let invalidBootIDs = [
         "",
         "bad space",
@@ -36,6 +41,7 @@ enum SessionCheck {
         String(repeating: "a", count: SessionValidation.Limit.maxBootSessionIDBytes + 1),
     ]
 
+    /// Bundle IDs covering empty, space, traversal, control char, and over-limit strings.
     private static let invalidBundleIDs = [
         "",
         "bad bundle",
@@ -44,13 +50,15 @@ enum SessionCheck {
         String(repeating: "b", count: SessionValidation.Limit.maxBundleIDBytes + 1),
     ]
 
+    /// Zero, negative, non-finite, and sum-imbalanced (`0.5` paired with `1.0`) weights rejected by validation.
     private static let badWeights: [Double] = [0.0, -1.0, .nan, .infinity, 0.5]
 
+    /// Parses a bounded session fuzz step count; nil outside `1 ... Limit.maximumSteps`.
     static func stepCount(_ text: String) -> Int? {
         Int(text).flatMap { (1 ... Limit.maximumSteps).contains($0) ? $0 : nil }
     }
 
-    /// Runs `steps` seeded valid + adversarial/malformed session snapshot tests.
+    /// Runs `AppIdentity` preflight checks, then executes `steps` seeded malformed, broken, and valid round-trip tests.
     static func fuzz(steps: Int, seed: UInt64) throws(SimulatorFailure) -> String {
         if let problem = SessionRoundTrip.verifyAppIdentity() {
             throw SimulatorFailure(message: "session fuzz preflight failed: \(problem)", status: EX_SOFTWARE)
@@ -77,12 +85,14 @@ enum SessionCheck {
         return "session fuzz ok: steps=\(steps) seed=\(seed) accepted=\(counts.accepted) rejected=\(counts.rejected) replays=\(counts.replays)\n"
     }
 
+    /// Tallies printed at completion so runs confirm both rejection and replay paths fired.
     private struct FuzzCounts {
         var accepted = 0
         var rejected = 0
         var replays = 0
     }
 
+    /// Feeds corrupt/oversized/deep JSON; any payload decoded unexpectedly must still replay soundly.
     private static func runMalformedJSONStep(
         _ generator: inout SeededGenerator,
         counts: inout FuzzCounts
@@ -100,6 +110,7 @@ enum SessionCheck {
         return nil
     }
 
+    /// Proves every structurally invalid snapshot fails `isValid`, `encode()`, and `WMState.replaying`.
     private static func runBrokenSnapshotStep(
         _ generator: inout SeededGenerator,
         counts: inout FuzzCounts
@@ -121,6 +132,7 @@ enum SessionCheck {
         return nil
     }
 
+    /// Generates a reachable randomized `WMState` and validates same-boot fidelity plus cross-reboot soundness.
     private static func runValidRoundTripStep(
         _ generator: inout SeededGenerator,
         counts: inout FuzzCounts
@@ -251,6 +263,7 @@ enum SessionCheck {
         )
     }
 
+    /// Shared fixture fragments for building invalid snapshots targeting one validation guard at a time.
     private enum BrokenFixture {
         static let leaf1 = WMSessionSnapshot.NodeRecord(id: 1, windowID: 1)
         static let leaf2 = WMSessionSnapshot.NodeRecord(id: 2, windowID: 2)
@@ -285,6 +298,10 @@ enum SessionCheck {
 
     private typealias BrokenSnapshotBuilder = @Sendable (inout SeededGenerator) -> WMSessionSnapshot
 
+    /// Covers every snapshot invariant guard: schema version, boot/bundle IDs, zero display IDs,
+    /// duplicate window/node IDs, invalid viewRoot/focus, bad weights, empty splits, full-screen overlap,
+    /// missing or non-finite metadata, excess tree depth, minimum-size bounds, promoted-secondary rules,
+    /// and case-insensitive duplicate ordinals.
     private static let brokenSnapshotBuilders: [BrokenSnapshotBuilder] = [
         { _ in snapshotFixture(version: 99) },
         { generator in snapshotFixture(bootSessionID: invalidBootIDs[generator.index(below: invalidBootIDs.count)]) },
@@ -356,10 +373,12 @@ enum SessionCheck {
 
     private typealias MalformedJSONBuilder = @Sendable (inout SeededGenerator) -> Data
 
+    /// Structurally valid JSON carrying a workspace entry whose `displays` array is empty.
     private static let emptyDisplaysJSON = Data(
         "{\"version\":1,\"currentCoord\":{\"x\":0,\"y\":0},\"focusedDisplay\":1,\"workspaces\":[{\"coord\":{\"x\":0,\"y\":0},\"displays\":[]}],\"windows\":[],\"evacuatedDisplays\":[],\"fullScreenSlots\":[],\"minimumSizes\":[]}".utf8
     )
 
+    /// Valid JSON shape nested past `maxTreeDepth` (and reusing `id: 1`) to test bounded decoding.
     private static let deeplyNestedJSON: Data = {
         let open = String(repeating: "{\"id\":1,\"content\":{\"split\":{\"axis\":\"horizontal\",\"children\":[{\"weight\":1,\"node\":", count: Limit.deepMalformedJSONDepth)
         let close = String(repeating: "}]}}}", count: Limit.deepMalformedJSONDepth)
