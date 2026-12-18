@@ -1,3 +1,5 @@
+// Shared clipboard test fixture pairing mock storage with deterministic polling helpers.
+
 import Foundation
 @testable import SweetMX
 import XCTest

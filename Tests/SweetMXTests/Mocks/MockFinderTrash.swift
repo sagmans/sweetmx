@@ -1,3 +1,5 @@
+// Thread-safe `FinderTrashProtocol` double isolating uninstall tests from Finder automation.
+
 import Foundation
 @testable import SweetMX
 
@@ -11,8 +13,8 @@ final nonisolated class MockFinderTrash: FinderTrashProtocol, @unchecked Sendabl
     private var requested: [(url: URL, timeout: Duration)] = []
     private var _onMove: (@Sendable (URL, FinderTrashOutcome) -> Void)?
 
-    /// Optional side effect run right after a `moveToTrash` call completes (outside `stateLock`),
-    /// so tests can clear or mutate the mock file system without custom wrapper classes.
+    /// Optional side effect run after `moveToTrash` releases `stateLock`, so hooks that mutate
+    /// another locked mock or re-enter `MockFinderTrash` cannot deadlock.
     var onMove: (@Sendable (URL, FinderTrashOutcome) -> Void)? {
         get { stateLock.withLock { _onMove } }
         set { stateLock.withLock { _onMove = newValue } }

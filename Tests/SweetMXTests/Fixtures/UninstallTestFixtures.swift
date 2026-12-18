@@ -1,3 +1,5 @@
+// Shared Info.plist, Homebrew Caskroom receipt, and scanner harness builders for uninstall suites.
+
 import Foundation
 @testable import SweetMX
 import XCTest

@@ -1,3 +1,5 @@
+// Shared `MockFileSystem` builders for macOS application scan roots.
+
 import Foundation
 @testable import SweetMX
 

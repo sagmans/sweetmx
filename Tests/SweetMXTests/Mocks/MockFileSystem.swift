@@ -1,3 +1,5 @@
+// Thread-safe in-memory `FileSystemProtocol` double isolating tests from the host filesystem.
+
 import Foundation
 @testable import SweetMX
 import Synchronization
@@ -340,7 +342,8 @@ final nonisolated class MockFileSystem: FileSystemProtocol, Sendable {
 
     // MARK: - Helper Methods
 
-    /// Atomically adds a file or directory entry to the mock filesystem.
+    /// Updates existence, directory flag, and contents under one lock so concurrent readers never
+    /// observe a half-registered entry.
     func addFile(at path: String, contents: Data? = nil, isDirectory: Bool = false) {
         state.withLock { current in
             current.existingFiles[path] = true
@@ -351,7 +354,8 @@ final nonisolated class MockFileSystem: FileSystemProtocol, Sendable {
         }
     }
 
-    /// Atomically registers a directory and its listed children in the mock filesystem.
+    /// Registers a directory and its listed children under one lock so folder-listing scans see them
+    /// together.
     func addDirectory(at url: URL, contents: [URL]) {
         state.withLock { current in
             current.existingFiles[url.path] = true

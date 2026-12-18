@@ -1,32 +1,26 @@
+// In-memory `PasteboardProtocol` double isolating clipboard tests from the system pasteboard.
+
 import AppKit
 @testable import SweetMX
 
-/// Mock implementation of PasteboardProtocol for testing
+/// In-memory `PasteboardProtocol` double that isolates clipboard polling and replay tests from the
+/// shared macOS pasteboard while modeling the `.generatedClipboardContent` marker emitted on replay.
 final class MockPasteboard: PasteboardProtocol {
     // MARK: - Configurable Properties
 
-    /// The current change count (incremented on each modification)
     private(set) var mockChangeCount: Int = 0
-
-    /// The current string content of the pasteboard
     private(set) var mockStringContent: String?
-
-    /// The current image data (PNG or TIFF)
     private(set) var mockImageData: [NSPasteboard.PasteboardType: Data] = [:]
+    /// Tracks whether the latest write came from `replayData` so `types` exposes the self-generated
+    /// marker until a simulated external copy clears it.
     private var didReplay = false
 
     // MARK: - Invocation Tracking
 
-    /// Tracks all string(forType:) calls with their type
     var stringForTypeCalls: [NSPasteboard.PasteboardType] = []
-
-    /// Tracks all data(forType:) calls with their type
     var dataForTypeCalls: [NSPasteboard.PasteboardType] = []
-
-    /// Tracks all clearContents() calls
     var clearContentsCalls: Int = 0
-
-    /// Tracks all setString(forType:) calls
+    /// UTF-8 string payloads written through `replayData(_:forType:source:)`.
     var setStringCalls: [(string: String, type: NSPasteboard.PasteboardType)] = []
 
     // MARK: - PasteboardProtocol Implementation
@@ -67,7 +61,6 @@ final class MockPasteboard: PasteboardProtocol {
 
     // MARK: - Helper Methods
 
-    /// Clears all recorded invocations
     func resetInvocations() {
         stringForTypeCalls = []
         dataForTypeCalls = []
@@ -75,7 +68,7 @@ final class MockPasteboard: PasteboardProtocol {
         setStringCalls = []
     }
 
-    /// Simulates external clipboard change (like another app copying)
+    /// Models another app copying text by advancing `changeCount` and clearing image and replay state.
     func simulateExternalChange(content: String?) {
         didReplay = false
         mockStringContent = content
@@ -83,7 +76,7 @@ final class MockPasteboard: PasteboardProtocol {
         mockChangeCount += 1
     }
 
-    /// Simulates external clipboard change with image data
+    /// Models another app copying image data by advancing `changeCount` and clearing text and replay state.
     func simulateExternalImageChange(imageData: Data, type: NSPasteboard.PasteboardType = .png) {
         didReplay = false
         mockStringContent = nil
@@ -91,7 +84,7 @@ final class MockPasteboard: PasteboardProtocol {
         mockChangeCount += 1
     }
 
-    /// Sets the initial state without incrementing change count
+    /// Seeds pre-existing pasteboard contents without advancing `changeCount`, modeling state present at launch.
     func setInitialState(content: String?, changeCount: Int) {
         didReplay = false
         mockStringContent = content

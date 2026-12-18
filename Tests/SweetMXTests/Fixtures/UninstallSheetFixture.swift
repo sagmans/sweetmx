@@ -1,3 +1,5 @@
+// Scripted uninstall sheet world shared by model tests and visual snapshot tests.
+
 import Foundation
 @testable import SweetMX
 

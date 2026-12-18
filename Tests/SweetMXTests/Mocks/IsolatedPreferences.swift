@@ -1,3 +1,5 @@
+// Throwaway per-test `UserDefaults` domain wrapper for uninstall preference tests.
+
 import Foundation
 @testable import SweetMX
 
@@ -17,6 +19,7 @@ final class IsolatedPreferences {
         }
     }
 
+    /// Removes the temporary domain on the main actor, matching the type's isolation.
     isolated deinit {
         defaults.removePersistentDomain(forName: suiteName)
     }

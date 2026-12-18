@@ -1,3 +1,5 @@
+// In-process scroll bar override keeping snapshot layouts independent of attached pointing devices.
+
 import Foundation
 
 /// Pins macOS scroll views in the test process to overlay style before AppKit initializes its first

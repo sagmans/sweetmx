@@ -1,3 +1,5 @@
+// Shared off-screen hosting, appearance, settling, and recording harness for visual snapshot suites.
+
 import AppKit
 import SnapshotTesting
 import SwiftUI
@@ -63,11 +65,13 @@ enum SnapshotTestHarness {
     /// retain the returned `NSWindow` for the lifetime of the render.
     static func hostWindow(rootView: some View, size: CGSize, look: Look) -> NSWindow {
         let hostView = NSHostingView(rootView: rootView)
+        // Clear automatic sizing so SwiftUI content cannot resize the host off the fixed panel bounds.
         hostView.sizingOptions = []
         hostView.frame = CGRect(origin: .zero, size: size)
         hostView.appearance = NSAppearance(named: look.appearanceName)
 
         let window = NSWindow(contentRect: hostView.frame, styleMask: [.borderless], backing: .buffered, defer: false)
+        // Pin sRGB so golden PNGs do not drift across Macs with different display color profiles.
         window.colorSpace = .sRGB
         window.contentView = hostView
         return window

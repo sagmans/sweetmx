@@ -1,3 +1,5 @@
+// In-memory `WorkspaceProtocol` and `RunningApplicationHandle` doubles isolating tests from `NSWorkspace`.
+
 import AppKit
 @testable import SweetMX
 
@@ -35,21 +37,18 @@ final class MockRunningApplication: RunningApplicationHandle {
     }
 }
 
-/// Mock implementation of WorkspaceProtocol for testing
+/// `WorkspaceProtocol` double isolating app launch, running-app, LaunchServices lookup, and
+/// Finder-reveal calls from `NSWorkspace.shared`.
 final class MockWorkspace: WorkspaceProtocol {
     var frontmostApplication: NSRunningApplication?
 
     // MARK: - Configurable Properties
 
-    /// If set, the completion handler will be called with this running application
     var mockRunningApplication: NSRunningApplication?
-
-    /// If set, the completion handler will be called with this error
     var mockOpenError: Error?
-
-    /// Whether openApplication should call completion handler immediately (sync) or asynchronously
+    /// Controls whether `openApplication` invokes its completion inline or on a later main-queue turn,
+    /// so tests can cover both immediate and deferred completion paths.
     var callCompletionSynchronously: Bool = true
-
     /// Running apps per bundle path; a bundle that is absent here has none.
     var runningApplicationsByBundlePath: [String: [MockRunningApplication]] = [:]
 
@@ -61,14 +60,12 @@ final class MockWorkspace: WorkspaceProtocol {
     /// URLs passed to `revealInFinder`.
     var revealInFinderCalls: [URL] = []
 
-    /// Recorded openApplication calls
     struct OpenApplicationCall {
         let applicationURL: URL
         let configuration: NSWorkspace.OpenConfiguration
         let hasCompletionHandler: Bool
     }
 
-    /// Tracks all openApplication calls
     var openApplicationCalls: [OpenApplicationCall] = []
 
     // MARK: - WorkspaceProtocol Implementation
@@ -81,7 +78,6 @@ final class MockWorkspace: WorkspaceProtocol {
         )
         openApplicationCalls.append(call)
 
-        // Call completion handler if provided
         if let completionHandler {
             if callCompletionSynchronously {
                 completionHandler(mockRunningApplication, mockOpenError)
@@ -122,7 +118,6 @@ final class MockWorkspace: WorkspaceProtocol {
 
     // MARK: - Helper Methods
 
-    /// Clears all recorded invocations
     func resetInvocations() {
         openApplicationCalls = []
         runningApplicationsCalls = []
@@ -131,12 +126,10 @@ final class MockWorkspace: WorkspaceProtocol {
         urlsForApplicationsCalls = []
     }
 
-    /// Returns the last application URL that was opened
     var lastOpenedApplicationURL: URL? {
         openApplicationCalls.last?.applicationURL
     }
 
-    /// Returns the number of times openApplication was called
     var openApplicationCallCount: Int {
         openApplicationCalls.count
     }

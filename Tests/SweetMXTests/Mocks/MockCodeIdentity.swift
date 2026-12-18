@@ -1,3 +1,5 @@
+// Thread-safe `CodeIdentityProtocol` double for uninstall identity checks without reading signatures.
+
 import Foundation
 @testable import SweetMX
 
