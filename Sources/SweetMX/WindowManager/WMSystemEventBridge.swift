@@ -118,8 +118,8 @@ final class WMSystemEventBridge {
                 MainActor.assumeIsolated { gestureCoordinator?.resetRecognizer() }
             }
         }
-        // Lock, session, and display-sleep events reset only the recognizer rather than tearing down
-        // touch hardware, preventing half-drawn swipes from firing without sleep-resume overhead.
+        // Display-wake, session-active, and screen-unlock events reset only the recognizer rather than
+        // reattaching touch hardware, clearing stale finger state without sleep-resume overhead.
         for (center, name) in [
             (workspace, NSWorkspace.screensDidWakeNotification),
             (workspace, NSWorkspace.sessionDidBecomeActiveNotification),

@@ -42,7 +42,7 @@
             case system(operation: String, code: Int32)
         }
 
-        /// Runs off `queue` inside a detached `Task` so slow window queries never block accepting peers.
+        /// Runs off `queue` inside an unstructured async `Task` so slow window queries never block accepting peers.
         typealias Handler = @Sendable (String) async -> Reply
 
         private enum Limit {
