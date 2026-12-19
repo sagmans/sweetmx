@@ -43,7 +43,7 @@ struct PlacementAuditor {
     }
 
     /// Per-pass lazy focus cache shared across hidden-window audits so normal workspace hides
-    /// avoid system-wide `focusedProcess()` AX IPC and multi-window escapes query focus once.
+    /// avoid system-wide `focusedProcess(among:)` AX IPC and multi-window escapes query focus once.
     typealias HiddenAuditFocusCache = (focusedProcess: pid_t??, focusedWindowByPID: [pid_t: WindowID?])
 
     /// Monotonic token canceling stale post-transition placement audits on sleep or newer updates.
@@ -181,7 +181,7 @@ struct PlacementAuditor {
             return .needsReconcile
         }
         let focusedProcess = focusCache.focusedProcess ?? {
-            let pid = AccessibleApplication.focusedProcess()
+            let pid = AccessibleApplication.focusedProcess(among: world.processes.watchedProcessIDs)
             focusCache.focusedProcess = .some(pid)
             return pid
         }()

@@ -10,6 +10,7 @@
 //        probe key <keycode> <mods>   post synthetic key press and print CLOCK_UPTIME_RAW ns
 //        probe type <text>            post synthetic unbound ASCII text keystrokes
 //        probe activate <pid>         bring the process to the front via Accessibility
+//        probe raise <pid> <window>   raise one window and activate its process
 //        probe focused                print "<pid> <window>" for the system-wide focused window
 //        probe ax-text <pid> [window] print the first AXTextArea value of the process or window
 //        probe has-panel <pid>        exit 0 when the process shows a panel >= 200x100 pt
@@ -42,6 +43,10 @@ private let postKeyPrimeMicros: useconds_t = 25000
 private let postKeyFlushMicros: useconds_t = 20000
 /// Bounds recursive AX tree walks so malformed or cyclic UI hierarchies cannot hang `ax-text`.
 private let maxAccessibilityDepth = 12
+/// Messaging timeout for system-wide AX focus lookups matching `AccessibleApplication.messageTimeout`.
+private let systemFocusTimeout: Float = 0.25
+/// System-wide Accessibility attributes probed in priority order so lazy-tree apps fall through cleanly.
+private let systemFocusAttributes = [kAXFocusedApplicationAttribute, kAXFocusedUIElementAttribute]
 
 /// The private call that names the window behind an Accessibility element; see
 /// `Sources/WMPlatform/Accessibility.swift`.
@@ -174,16 +179,58 @@ private func activate(process: pid_t) {
     guard error == .success else { fail("cannot activate process \(process): \(error.rawValue)") }
 }
 
+/// Raises `window` as main and activates its owning process, simulating clicking a specific window.
+private func raiseWindow(_ window: CGWindowID, of process: pid_t) {
+    guard let element = windowElement(id: window, of: process) else {
+        fail("cannot find accessible window \(window) of process \(process)")
+    }
+    let raiseError = AXUIElementPerformAction(element, kAXRaiseAction as CFString)
+    guard raiseError == .success else { fail("raising window \(window) failed: \(raiseError.rawValue)") }
+    let mainError = AXUIElementSetAttributeValue(element, kAXMainAttribute as CFString, kCFBooleanTrue)
+    if mainError != .success, mainError != .attributeUnsupported, mainError != .actionUnsupported {
+        fail("marking window \(window) main failed: \(mainError.rawValue)")
+    }
+    activate(process: process)
+}
+
+/// Mirrors `AccessibleApplication.focusedProcess(among:)` so live focus assertions handle apps whose
+/// `AXFocusedUIElement` is `nil` while still failing closed when Accessibility permission is off.
+private func resolveFocusedPID() -> pid_t? {
+    let system = AXUIElementCreateSystemWide()
+    AXUIElementSetMessagingTimeout(system, systemFocusTimeout)
+    probe: for attribute in systemFocusAttributes {
+        var value: CFTypeRef?
+        let error = AXUIElementCopyAttributeValue(system, attribute as CFString, &value)
+        switch error {
+        case .success:
+            guard let wrapped = value, CFGetTypeID(wrapped) == AXUIElementGetTypeID() else { continue }
+            var pid: pid_t = 0
+            let element = unsafeDowncast(wrapped, to: AXUIElement.self)
+            if AXUIElementGetPid(element, &pid) == .success, pid > 0 {
+                return pid
+            }
+        case .apiDisabled:
+            return nil
+        case .cannotComplete:
+            break probe
+        default:
+            continue
+        }
+    }
+    guard AXIsProcessTrusted(), let frontPID = NSWorkspace.shared.frontmostApplication?.processIdentifier, frontPID > 0 else {
+        return nil
+    }
+    return frontPID
+}
+
 /// Reports the system-wide frontmost process ID and its focused (or main) window ID so live checks
 /// can verify macOS keyboard focus moved onto a visible replacement rather than a hidden sibling.
 private func focusedSummary() -> String {
     // System-wide `kAXFocusedApplicationAttribute` returns `kAXErrorCannotComplete` (-25204) until
     // the process initializes a WindowServer connection via `NSApplication.shared`.
     MainActor.assumeIsolated { _ = NSApplication.shared }
-    let system = AXUIElementCreateSystemWide()
-    guard let app = copyElement(system, attribute: kAXFocusedApplicationAttribute) else { return "0 0" }
-    var pid: pid_t = 0
-    guard AXUIElementGetPid(app, &pid) == .success, pid > 0 else { return "0 0" }
+    guard let pid = resolveFocusedPID() else { return "0 0" }
+    let app = AXUIElementCreateApplication(pid)
     for attribute in [kAXFocusedWindowAttribute, kAXMainWindowAttribute] {
         if let window = copyElement(app, attribute: attribute) {
             var number: CGWindowID = 0
@@ -280,6 +327,11 @@ case "type" where arguments.count == 2:
 case "activate" where arguments.count == 2:
     guard let process = pid_t(arguments[1]) else { fail("a process ID is a number", Exit.usage) }
     activate(process: process)
+case "raise" where arguments.count == 3:
+    guard let process = pid_t(arguments[1]), let window = CGWindowID(arguments[2]) else {
+        fail("a process ID and a window are numbers", Exit.usage)
+    }
+    raiseWindow(window, of: process)
 case "focused" where arguments.count == 1:
     FileHandle.standardOutput.write(Data("\(focusedSummary())\n".utf8))
 case "ax-text" where arguments.count == 2 || arguments.count == 3:
@@ -298,5 +350,5 @@ case "has-panel" where arguments.count == 2:
     guard let process = Int(arguments[1]) else { fail("a process ID is a number", Exit.usage) }
     exit(hasPanel(process: process) ? 0 : Exit.failed)
 default:
-    fail("usage: probe locked | frames <pid>... | close <pid> <window> | minimize <pid> <window> | move <pid> <window> <x> <y> | key <code> <mods> | type <text> | activate <pid> | focused | ax-text <pid> [window] | has-panel <pid>", Exit.usage)
+    fail("usage: probe locked | frames <pid>... | close <pid> <window> | minimize <pid> <window> | move <pid> <window> <x> <y> | key <code> <mods> | type <text> | activate <pid> | raise <pid> <window> | focused | ax-text <pid> [window] | has-panel <pid>", Exit.usage)
 }

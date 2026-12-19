@@ -166,7 +166,7 @@ focus, or restoration. Each check isolates itself via `wmctl scope`,
 | Tiling and rescue (`scripts/wm-live/checks-tiling.sh`) | Multi-window tiling and original-frame restore, float rules, `SIGKILL`/`SIGTERM`/fault crash rescue, permission loss, stopped-app and stranded-window recovery, release teardown, and `make benchmark-windows` timing |
 | Hotkeys (`scripts/wm-live/checks-hotkeys.sh`) | Default chord routing, atomic `window-manager.toml` reload, unbound typing pass-through, switch-off unregistration, launcher latency, and hotkey timing |
 | Workspaces and zoom (`scripts/wm-live/checks-workspaces.sh`) | Repeated grid switches, zoom-in/create/restore, empty-cell switches, App Search workspace focus, Clipboard History paste while zoomed, and quit restore from zoom |
-| Focus recovery (`scripts/wm-live/checks-focus.sh`) | Hidden-sibling focus fallback on same-app close, cross-app close, minimize, empty-workspace hold, and post-grace activation |
+| Focus recovery (`scripts/wm-live/checks-focus.sh`) | Hidden-sibling focus fallback on same-app close, cross-app close, minimize, empty-workspace hold, post-grace activation, and no-`AXFocusedUIElement` (Chromium/Electron) selection, `send`, and follow-focus |
 | Daily safety (`scripts/wm-live/checks-daily.sh`) | Multi-workspace `SIGKILL` rescue, native full-screen round-trips, workspace-first `[[rules]]` placement, multi-display sync and reconciliation, and screen-lock / overlap healing |
 
 If AeroSpace is active, TextEdit and helper checks fail closed unless

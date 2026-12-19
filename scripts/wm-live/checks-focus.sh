@@ -12,17 +12,29 @@
 # delays so checks prove close-fallback protection outlasts delayed echoes and
 # that post-grace explicit activations still switch workspaces.
 readonly CLOSE_GRACE_SETTLE_SECONDS=0.5
+# Bounds horizontal focus walks in live checks so missing window IDs fail fast instead of looping.
+readonly MAX_FOCUS_WALK_STEPS=8
 
-# Focuses a specific tiled window on the active workspace (works for 2-window horizontal splits).
+# focused_window_id: the WindowID currently holding model focus on the focused display.
+focused_window_id() {
+	jq -r '[.displays[] | select(.focused)][0].focus' "$scratch/query.json"
+}
+
+# Focuses a specific tiled window on the active workspace (works for horizontal splits).
 focus_tiled_window() {
-	local target=$1
-	if [[ "$(jq -r '[.displays[] | select(.focused)][0].focus' "$scratch/query.json")" != "$target" ]]; then
-		ctl 'do' focus right >"$scratch/query.json" || return 1
-	fi
-	if [[ "$(jq -r '[.displays[] | select(.focused)][0].focus' "$scratch/query.json")" != "$target" ]]; then
-		ctl 'do' focus left >"$scratch/query.json" || return 1
-	fi
-	[[ "$(jq -r '[.displays[] | select(.focused)][0].focus' "$scratch/query.json")" == "$target" ]] ||
+	local target=$1 step current next dir
+	current=$(focused_window_id)
+	for dir in left right; do
+		step=0
+		while [[ "$current" != "$target" && "$step" -lt "$MAX_FOCUS_WALK_STEPS" ]]; do
+			ctl 'do' focus "$dir" >"$scratch/query.json" || return 1
+			next=$(focused_window_id)
+			[[ "$next" == "$current" ]] && break
+			current=$next
+			step=$((step + 1))
+		done
+	done
+	[[ "$current" == "$target" ]] ||
 		fail "could not focus tiled window $target" || return 1
 }
 
@@ -167,4 +179,114 @@ check_close_hidden_sibling() {
 		fail 'post-grace explicit activation of app_pid_multi did not switch to workspace A' || return 1
 	expect_indicator 'A' 'Workspace: A (0,1)' || return 1
 	windows_hidden "$other_pid" "$other_w" || fail 'other_w remained visible after switching to workspace A' || return 1
+}
+
+# Selects `target_win` (`target_pid`) away from `start_win` on `src_ws`, sends the focused window
+# to `dest_ws`, and asserts `target_win` moved while `stay_wins_json` stayed visible and re-tiled.
+assert_select_and_send() {
+	local label=$1 start_win=$2 target_pid=$3 target_win=$4 settle_mode=$5
+	local src_ws=$6 dest_ws=$7 stay_wins_json=$8
+	shift 8
+	local frame_pids="$*" focused_pair expected_tiled
+	expected_tiled=$(jq 'length' <<<"$stay_wins_json") || return 1
+
+	focus_tiled_window "$start_win" || return 1
+	sleep "$CLOSE_GRACE_SETTLE_SECONDS"
+	probe raise "$target_pid" "$target_win" || return 1
+	if [[ "$settle_mode" == "settled" ]]; then
+		sleep "$CLOSE_GRACE_SETTLE_SECONDS"
+		focused_pair=$(probe focused) || return 1
+		[[ "$focused_pair" == "$target_pid $target_win" ]] ||
+			fail "$label expected OS focus on $target_pid $target_win, saw '$focused_pair'" || return 1
+		query || return 1
+		[[ "$(focused_window_id)" == "$target_win" ]] ||
+			fail "$label model focus stayed at $(focused_window_id) instead of $target_win" || return 1
+	elif [[ "$settle_mode" == "immediate" ]]; then
+		wait_for "$REACTION_SECONDS" eval "[[ \$(probe focused) == '$target_pid $target_win' ]]" ||
+			fail "$label OS focus did not reach $target_pid $target_win" || return 1
+	else
+		fail "$label unknown settle mode: $settle_mode" || return 1
+	fi
+
+	ctl 'do' send "$dest_ws" >"$scratch/query.json" || return 1
+	[[ $(tiled_count) -eq "$expected_tiled" ]] ||
+		fail "$label expected $expected_tiled tiled window(s) on workspace $src_ws, saw $(tiled_count)" || return 1
+	jq -e --arg ws "$dest_ws" --argjson w "$target_win" '
+		([.workspaces[] | select(.name == $ws)][0].windows // []) | index($w) != null
+	' "$scratch/query.json" >/dev/null ||
+		fail "$label send $dest_ws did not move $target_win to workspace $dest_ws" || return 1
+	jq -e --arg ws "$src_ws" --argjson stay "$stay_wins_json" '
+		.windows as $all_windows
+		| ([.workspaces[] | select(.name == $ws)][0].windows // []) as $ws_windows
+		| all($stay[]; . as $id
+			| ($ws_windows | index($id) != null)
+			and ([$all_windows[] | select(.id == $id and .frame != null)] | length == 1))
+	' "$scratch/query.json" >/dev/null ||
+		fail "$label send $dest_ws moved the wrong window off workspace $src_ws" || return 1
+	windows_hidden "$target_pid" "$target_win" ||
+		fail "$label $target_win remained visible after send $dest_ws" || return 1
+	wait_for "$REACTION_SECONDS" eval "query && fills_screen && frames_match $frame_pids" ||
+		fail "$label remaining windows did not re-tile workspace $src_ws" || return 1
+}
+
+# Live regression check: selecting a window whose app returns nil for AXFocusedUIElement
+# (matching Chromium/Electron apps) updates focus for follow-focus, immediate send, and
+# same-app sibling send instead of moving a previously focused window.
+check_select_and_send_no_focused_ui() {
+	local config_path="$scratch/$SIMULATED_HOME/$WM_CONFIG_RELPATH"
+	local native_pid electron_pid w_native w_e1 w_e2
+	start_windows --count 1 || return 1
+	native_pid=$window_pid
+	w_native=$(probe frames "$native_pid" | jq -r '.[0].id') || return 1
+	[[ -n "$w_native" && "$w_native" != "null" ]] || fail 'missing native helper window ID' || return 1
+
+	start_windows --count 2 --no-focused-ui || return 1
+	electron_pid=$window_pid
+	w_e1=$(probe frames "$electron_pid" | jq -r '.[0].id') || return 1
+	w_e2=$(probe frames "$electron_pid" | jq -r '.[1].id') || return 1
+	[[ -n "$w_e1" && "$w_e1" != "null" && -n "$w_e2" && "$w_e2" != "null" && "$w_e1" != "$w_e2" ]] ||
+		fail 'missing no-focused-ui helper window IDs' || return 1
+
+	clear_simulated_home
+	mkdir -p "$(dirname "$config_path")"
+	cat >"$config_path" <<'EOF'
+# Empty [bindings] avoids contending with a running SweetMX's global hotkeys.
+[bindings]
+EOF
+	launch_app && tile "$native_pid" "$electron_pid" || return 1
+	[[ $(tiled_count) -eq 3 ]] || fail "expected 3 tiled windows on workspace 1, saw $(tiled_count)" || return 1
+	wait_for "$REACTION_SECONDS" frames_match "$native_pid" "$electron_pid" ||
+		fail 'initial 3 windows did not match model frames' || return 1
+	fills_screen || fail 'initial 3 windows do not fill screen' || return 1
+
+	# Scenario A: cross-app click/raise past grace followed by send 2 must move w_e1, not w_native.
+	assert_select_and_send 'scenario A' "$w_native" "$electron_pid" "$w_e1" \
+		settled 1 2 "[$w_native, $w_e2]" "$native_pid" "$electron_pid" || return 1
+
+	# Scenario B: immediate select -> send 3 without waiting for grace exercises pre-command
+	# visible sync when the debounced reconcile has not yet run (and rapid follow-focus + send
+	# otherwise).
+	assert_select_and_send 'scenario B' "$w_native" "$electron_pid" "$w_e2" \
+		immediate 1 3 "[$w_native]" "$native_pid" || return 1
+
+	# Wait for Scenario B's post-send raise of w_native to settle past FocusTracker.gracePeriod
+	# so suppressedProcesses[electron_pid] expires before Scenario C raises hidden w_e1.
+	wait_for "$REACTION_SECONDS" eval "[[ \$(probe focused) == '$native_pid $w_native' ]]" ||
+		fail 'scenario C precondition: OS focus did not settle on w_native' || return 1
+	sleep "$CLOSE_GRACE_SETTLE_SECONDS"
+
+	# Scenario C: external activation of hidden no-focused-ui window switches workspace to it.
+	probe raise "$electron_pid" "$w_e1" || return 1
+	wait_for "$REACTION_SECONDS" eval "query && jq -e '.workspace.name == \"2\"' '$scratch/query.json' >/dev/null && frames_match $electron_pid" ||
+		fail 'scenario C external raise of hidden no-focused-ui window did not switch to workspace 2' || return 1
+	expect_indicator '2' 'Workspace: 2 (1,0)' || return 1
+	windows_hidden "$native_pid" "$w_native" || fail 'scenario C w_native remained visible after switching to workspace 2' || return 1
+
+	# Scenario D: same-app sibling selection followed by send 1 moves the newly selected sibling.
+	ctl 'do' send 3 >/dev/null || return 1
+	ctl 'do' goto 3 >"$scratch/query.json" || return 1
+	wait_for "$REACTION_SECONDS" eval "query && [[ \$(tiled_count) -eq 2 ]] && fills_screen && frames_match $electron_pid" ||
+		fail 'scenario D workspace 3 did not tile both no-focused-ui siblings' || return 1
+	assert_select_and_send 'scenario D' "$w_e1" "$electron_pid" "$w_e2" \
+		settled 3 1 "[$w_e1]" "$electron_pid" || return 1
 }

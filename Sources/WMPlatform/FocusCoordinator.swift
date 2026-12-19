@@ -128,8 +128,9 @@ struct FocusCoordinator {
     /// Synchronizes model focus with the live macOS focused window when currently visible on
     /// `state.currentCoord` before a window-targeting command runs.
     mutating func syncVisibleFocusBeforeCommand(in world: inout TilingWorld) -> PassOutcome {
-        guard let processID = AccessibleApplication.focusedProcess(), let application = world.processes.application(for: processID) else { return .completed }
-        if world.processes.consumePendingReconcile(for: processID) != nil {
+        guard let processID = AccessibleApplication.focusedProcess(among: world.processes.watchedProcessIDs), let application = world.processes.application(for: processID) else { return .completed }
+        let pendingFocus = world.processes.consumePendingReconcile(for: processID)
+        if pendingFocus != nil {
             guard !world.configuration.isScreenLocked() else { return .screenLocked }
             let departed = WindowReconciler.reconcileWindows([processID], in: &world) { focusTracker.forget($0) }
             guard !world.configuration.isScreenLocked() else { return .screenLocked }
@@ -142,7 +143,7 @@ struct FocusCoordinator {
               world.placements.isVisibleOnCurrentWorkspace(focused, in: world.state)
         else { return .completed }
         let ref = FocusTracker.WindowRef(window: focused, processID: known.processID)
-        if focusTracker.syncVisibleFocus(ref, currentFocus: world.state.currentWorkspace.focusedWindow) {
+        if focusTracker.syncVisibleFocus(ref, currentFocus: world.state.currentWorkspace.focusedWindow, isExplicit: pendingFocus == true) {
             world.step([.event(.focused(focused))])
         }
         return .completed
@@ -187,7 +188,8 @@ struct FocusCoordinator {
     mutating func followSystemFocus(trigger: FocusTracker.Trigger, in world: inout TilingWorld) -> PassOutcome {
         guard !world.configuration.isScreenLocked() else { return .screenLocked }
         let currentFocus = world.state.currentWorkspace.focusedWindow
-        let frontmostPID = AccessibleApplication.focusedProcess()
+        let candidates = trigger.processID.map { [$0] } ?? world.processes.watchedProcessIDs
+        let frontmostPID = AccessibleApplication.focusedProcess(among: candidates)
         if let expectedPID = trigger.processID, frontmostPID != expectedPID {
             return .completed
         }
@@ -219,7 +221,7 @@ struct FocusCoordinator {
         let departed = WindowReconciler.reconcileWindows([processID], in: &world) { focusTracker.forget($0) }
         guard let departedWindows = departed[processID] else { return .needsProbe }
         focusTracker.noteVisibleWindowDeparted(processID: processID)
-        if AccessibleApplication.focusedProcess() == processID,
+        if AccessibleApplication.focusedProcess(among: [processID]) == processID,
            recoverFocusAfterVisibleDeparture(for: processID, departedWindows: departedWindows, in: &world)
         {
             return world.configuration.isScreenLocked() ? .screenLocked : .handled
@@ -290,7 +292,7 @@ struct FocusCoordinator {
 
     private mutating func handleVisibleDepartures(_ departedVisible: [pid_t: Set<WindowID>], in world: inout TilingWorld) -> Bool {
         guard !departedVisible.isEmpty, !world.configuration.isScreenLocked() else { return false }
-        guard let frontmostPID = AccessibleApplication.focusedProcess() else {
+        guard let frontmostPID = AccessibleApplication.focusedProcess(among: world.processes.watchedProcessIDs) else {
             for processID in departedVisible.keys {
                 focusTracker.noteVisibleWindowDeparted(processID: processID)
             }

@@ -11,7 +11,7 @@ import AppKit
 private struct Invocation {
     static let toolName = "wm-windows"
     static let usage = "usage: \(toolName) [--count <1-\(Limit.windows)>] [--fixed <0-\(Limit.windows)>] [--min-width <points>] "
-        + "[--save-dialog <seconds>] [--record-keys <path>] [--editable] [--fullscreen] [--lifetime <seconds>]"
+        + "[--save-dialog <seconds>] [--record-keys <path>] [--editable] [--fullscreen] [--no-focused-ui] [--lifetime <seconds>]"
 
     /// Bounds keeping CLI typos from exhausting the screen or leaving stale helper processes alive.
     enum Limit {
@@ -45,6 +45,10 @@ private struct Invocation {
     /// `SIGUSR2` to toggle native full screen on the middle tracked window (index `count / 2` across
     /// all opened windows, including any fixed windows appended after resizable ones).
     var allowFullScreen = false
+    /// When set, suppresses `AXFocusedUIElement` to replicate Chromium/Electron apps whose lazy
+    /// accessibility tree is inactive, causing system-wide `kAXFocusedApplicationAttribute` to
+    /// return `kAXErrorNoValue`.
+    var noFocusedUI = false
     /// The process ends by itself after this long, so a check that fails half way cannot leave
     /// windows on the screen for good.
     var lifetime = 300.0
@@ -54,15 +58,16 @@ private struct Invocation {
         var invocation = Invocation()
         var rest = arguments[...]
         while let flag = rest.popFirst() {
-            if flag == "--editable" {
+            switch flag {
+            case "--editable":
                 invocation.editable = true
-                continue
-            }
-            if flag == "--fullscreen" {
+            case "--fullscreen":
                 invocation.allowFullScreen = true
-                continue
+            case "--no-focused-ui":
+                invocation.noFocusedUI = true
+            default:
+                guard let value = rest.popFirst(), invocation.applyOption(flag, value: value) else { return nil }
             }
-            guard let value = rest.popFirst(), invocation.applyOption(flag, value: value) else { return nil }
         }
         return invocation
     }
@@ -357,12 +362,21 @@ private final class WindowHost: NSObject, NSApplicationDelegate, NSWindowDelegat
     }
 }
 
+/// Simulates Chromium/Electron apps before lazy accessibility activation, where AppKit reports
+/// no focused UI element and macOS returns `kAXErrorNoValue` for `AXFocusedApplication`.
+@MainActor
+private final class NoFocusedUIApplication: NSApplication {
+    override var accessibilityFocusedUIElement: Any? {
+        nil
+    }
+}
+
 guard let invocation = Invocation.parse(Array(CommandLine.arguments.dropFirst())) else {
     FileHandle.standardError.write(Data("\(Invocation.usage)\n".utf8))
     exit(EX_USAGE)
 }
 
-let application = NSApplication.shared
+let application: NSApplication = invocation.noFocusedUI ? NoFocusedUIApplication.shared : NSApplication.shared
 private let host = WindowHost(invocation: invocation)
 application.delegate = host
 application.setActivationPolicy(.accessory)

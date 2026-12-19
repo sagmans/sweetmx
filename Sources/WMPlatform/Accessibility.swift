@@ -1,7 +1,10 @@
-// The only file that speaks to the Accessibility API. Every call here is a message to another
-// process, which can be slow, hung or gone, so each one returns a typed failure and none of them
-// may run on the main actor. The engine in WindowEngine.swift decides what a failure means.
+// The only file that speaks to the Accessibility API, plus the fail-closed `NSRunningApplication`
+// fallback for system-wide focus when macOS omits `AXFocusedApplication` or stalls. Every AX call
+// is a message to another process, which can be slow, hung, or gone, so each returns a typed
+// failure and none may run on the main actor; the engine in WindowEngine.swift decides what
+// failures mean.
 
+import AppKit
 import ApplicationServices
 import WMCore
 
@@ -54,6 +57,8 @@ struct AccessibleApplication {
     static let messageTimeout: Float = 0.25
     /// Attributes inspected in priority order when resolving an app's active window.
     private static let focusWindowAttributes = [kAXFocusedWindowAttribute, kAXMainWindowAttribute]
+    /// System-wide Accessibility attributes probed in priority order to identify the focused process.
+    private static let systemFocusAttributes = [kAXFocusedApplicationAttribute, kAXFocusedUIElementAttribute]
     /// Accessibility roles indicating an active menu overlay whose keyboard focus must not be
     /// disturbed by background window-close recovery.
     private static let menuRoles: Set<String> = [
@@ -94,7 +99,7 @@ struct AccessibleApplication {
     /// no window server number) immediately after activation.
     func focusedWindow() throws(AccessibilityFailure) -> WindowID? {
         for attribute in Self.focusWindowAttributes {
-            if let candidate = try Accessibility.element(element, attribute),
+            if let candidate = try optionalElement(attribute),
                let id = AccessibleWindow(element: candidate)?.id
             {
                 return id
@@ -107,21 +112,58 @@ struct AccessibleApplication {
     /// (such as a popover or sheet without a `CGWindowID`) behind `kAXMainWindowAttribute`.
     func focusedWindowState() throws(AccessibilityFailure) -> FocusedWindow {
         for attribute in Self.focusWindowAttributes {
-            if let candidate = try Accessibility.element(element, attribute) {
+            if let candidate = try optionalElement(attribute) {
                 return AccessibleWindow(element: candidate).map { .window($0.id) } ?? .unmanagedElement
             }
         }
         return .none
     }
 
-    /// The app that has the keyboard, asked of the system and not of AppKit, so the answer needs
-    /// no main actor.
-    static func focusedProcess() -> pid_t? {
+    /// Reads an optional Accessibility element attribute, treating `.unsupported` as absent while
+    /// propagating stalls, permission denials, and gone elements.
+    private func optionalElement(_ attribute: String) throws(AccessibilityFailure) -> AXUIElement? {
+        do {
+            return try Accessibility.element(element, attribute)
+        } catch .unsupported {
+            return nil
+        }
+    }
+
+    /// Owning process ID of `element`, or nil when Accessibility cannot resolve a valid PID.
+    private static func processID(of element: AXUIElement) -> pid_t? {
+        var ownerPID: pid_t = 0
+        return AXUIElementGetPid(element, &ownerPID) == .success && ownerPID > 0 ? ownerPID : nil
+    }
+
+    /// The process that currently owns keyboard focus, asked off the main actor.
+    ///
+    /// Probes `kAXFocusedApplicationAttribute` first, then `kAXFocusedUIElementAttribute` so
+    /// non-activating overlays remain authoritative. When macOS returns no focused element (such as
+    /// Chromium/Electron apps whose lazy accessibility tree is inactive) or stalls, falls back to
+    /// thread-safe `NSRunningApplication.isActive` checks over `candidates` after confirming
+    /// Accessibility trust so permission revocation always fails closed.
+    static func focusedProcess(among candidates: [pid_t]) -> pid_t? {
         let system = AXUIElementCreateSystemWide()
         AXUIElementSetMessagingTimeout(system, messageTimeout)
-        guard let application = try? Accessibility.element(system, kAXFocusedApplicationAttribute) else { return nil }
-        var processID: pid_t = 0
-        return AXUIElementGetPid(application, &processID) == .success ? processID : nil
+        for attribute in Self.systemFocusAttributes {
+            do {
+                if let focused = try Accessibility.element(system, attribute),
+                   let pid = processID(of: focused)
+                {
+                    return pid
+                }
+            } catch .denied {
+                return nil
+            } catch .stalled {
+                break
+            } catch {
+                continue
+            }
+        }
+        guard AXIsProcessTrusted() else { return nil }
+        return candidates.first { pid in
+            pid > 0 && NSRunningApplication(processIdentifier: pid)?.isActive == true
+        }
     }
 
     /// True when macOS reports a live keyboard-focused UI element belonging to another process
@@ -133,8 +175,7 @@ struct AccessibleApplication {
         guard let focusedElement = try? Accessibility.element(system, kAXFocusedUIElementAttribute) else {
             return false
         }
-        var ownerPID: pid_t = 0
-        if AXUIElementGetPid(focusedElement, &ownerPID) == .success, ownerPID > 0, ownerPID != processID {
+        if let ownerPID = Self.processID(of: focusedElement), ownerPID != processID {
             return true
         }
         AXUIElementSetMessagingTimeout(focusedElement, messageTimeout)

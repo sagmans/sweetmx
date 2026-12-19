@@ -156,7 +156,7 @@ struct ActivationRetryController {
         isProcessSuppressed: (pid_t, DispatchTime) -> Bool
     ) -> ProbeOutcome {
         let now = DispatchTime.now()
-        if AccessibleApplication.focusedProcess() != processID {
+        if AccessibleApplication.focusedProcess(among: [processID]) != processID {
             return deferFollow(
                 for: processID,
                 canStartNew: mode.canStartNew,

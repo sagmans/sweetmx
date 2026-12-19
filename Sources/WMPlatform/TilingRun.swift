@@ -94,7 +94,7 @@ final class TilingRun: @unchecked Sendable {
         guard world.configuration.manages(application) else {
             if activated {
                 controllers.focus.clearActivation()
-                if ensureActiveUnlocked(), AccessibleApplication.focusedProcess() == application.processID {
+                if ensureActiveUnlocked(), AccessibleApplication.focusedProcess(among: [application.processID]) == application.processID {
                     controllers.focus.noteUnmanagedFocus(currentFocus: world.state.currentWorkspace.focusedWindow, activeProcessID: application.processID)
                 }
             }

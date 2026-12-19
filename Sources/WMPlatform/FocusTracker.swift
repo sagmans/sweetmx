@@ -189,21 +189,25 @@ struct FocusTracker {
     /// Evaluates whether a pre-command live-focus check should adopt `ref`, which the caller has
     /// already verified is currently visible on the active workspace.
     ///
-    /// Completes any matching in-flight raise arrival (matching `decide`) so consuming a debounced
-    /// focus reconcile cannot leave outgoing suppression armed, respects active SweetMX raise
+    /// Pass `isExplicit: true` when an explicit focus notification for the owning process is still
+    /// queued ahead of the command so `completePendingArrival` clears outgoing suppression even if
+    /// `ref == lastObserved` and empty displays can adopt the newly focused window. Completes any
+    /// matching in-flight raise arrival (matching `decide`) while still healing `currentFocus` if a
+    /// background window creation shifted model focus away from `ref`, respects active SweetMX raise
     /// suppression (`isSuppressed`) so rapid keyboard sequences such as `focus right` -> `send 3`
     /// keep their target, and preserves empty focused-display state while macOS stays on
     /// `lastObserved`.
     mutating func syncVisibleFocus(
         _ ref: WindowRef,
         currentFocus: WindowID?,
+        isExplicit: Bool = false,
         now: DispatchTime = .now()
     ) -> Bool {
         prune(now: now)
-        if completePendingArrival(ref, isExplicit: false) {
-            return false
+        if completePendingArrival(ref, isExplicit: isExplicit) {
+            return currentFocus != nil && currentFocus != ref.window
         }
-        return adoptFocus(ref, isHidden: false, currentFocus: currentFocus, isExplicit: false)
+        return adoptFocus(ref, isHidden: false, currentFocus: currentFocus, isExplicit: isExplicit)
     }
 
     /// Arms arrival suppression after a one-shot activation-bounce re-raise succeeded so late
@@ -284,7 +288,7 @@ struct FocusTracker {
         prune(now: now)
         let isExplicit = trigger.matches(ref.processID)
         if completePendingArrival(ref, isExplicit: isExplicit) {
-            return .ignore
+            return (!isHidden && currentFocus != nil && currentFocus != ref.window) ? .follow : .ignore
         }
         if let restored = resolveActivationBounce(ref, currentFocus: currentFocus, canRestore: canRestore) {
             return .restore(restored)
@@ -305,8 +309,8 @@ struct FocusTracker {
     }
 
     /// Clears outgoing suppression once macOS arrives on `pendingRaise.ref` and records
-    /// `lastObserved`. Returns true when `ref` matched an arrival-awaiting raise so callers ignore
-    /// it as a transition acknowledgement rather than a new external focus switch.
+    /// `lastObserved`. Returns true when `ref` matched an arrival-awaiting raise so callers only
+    /// follow if model focus drifted away from `ref` while it was settling.
     private mutating func completePendingArrival(_ ref: WindowRef, isExplicit: Bool) -> Bool {
         guard let pending = pendingRaise, pending.arrivalDeadline != nil, pending.ref.window == ref.window else {
             return false
