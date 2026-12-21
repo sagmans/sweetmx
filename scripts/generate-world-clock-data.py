@@ -48,8 +48,15 @@ BASE64_WRAP_COLS = 100
 DEFAULT_ZONE_TAB = Path("/usr/share/zoneinfo/zone.tab")
 DEFAULT_CITIES_TABLE = Path(__file__).resolve().with_name("world-clock-cities.txt")
 SLUG_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
+COUNTRY_CODE_RE = re.compile(r"^[A-Z]{2}$")
 ISO6709_RE = re.compile(r"^([+-])(\d{2})(\d{2})(\d{2})?([+-])(\d{3})(\d{2})(\d{2})?$")
 MAX_SLUG_LENGTH = 64
+CITY_TABLE_FIELD_COUNT = 8
+FORBIDDEN_FIELD_CHARS = frozenset('"\\\n\r')
+MIN_LATITUDE = -90.0
+MAX_LATITUDE = 90.0
+MIN_LONGITUDE = -180.0
+MAX_LONGITUDE = 180.0
 
 # Explicit links for legacy macOS TimeZone identifiers missing from zone.tab and UTC/GMT/Etc zones.
 LEGACY_TIMEZONE_LINKS: dict[str, str] = {
@@ -337,35 +344,42 @@ def _load_zone_tab(zone_tab_path: Path) -> list[ZoneTabEntry]:
     return entries
 
 
+def _validate_city_row(raw_line: str, seen_ids: set[str]) -> CityRecord:
+    """Validate one city row fail-closed before Swift catalog code generation."""
+    parts = raw_line.strip().split("|")
+    if len(parts) != CITY_TABLE_FIELD_COUNT:
+        raise ValueError(f"malformed city table row: {raw_line}")
+    cid, name, country, cc, iana, lat_s, lon_s, aliases = parts
+    lat, lon = float(lat_s), float(lon_s)
+    if len(cid) > MAX_SLUG_LENGTH or not SLUG_RE.match(cid):
+        raise ValueError(f"invalid city slug: {cid}")
+    if cid in seen_ids:
+        raise ValueError(f"duplicate city slug: {cid}")
+    seen_ids.add(cid)
+    if any(not FORBIDDEN_FIELD_CHARS.isdisjoint(val) for val in parts):
+        raise ValueError(f"forbidden quote/escape character in city {cid}")
+    if not COUNTRY_CODE_RE.match(cc):
+        raise ValueError(f"invalid ISO alpha-2 code on {cid}: {cc}")
+    if not (
+        MIN_LATITUDE <= lat <= MAX_LATITUDE and MIN_LONGITUDE <= lon <= MAX_LONGITUDE
+    ):
+        raise ValueError(f"out-of-range coordinates on {cid}: ({lat}, {lon})")
+    zoneinfo.ZoneInfo(iana)
+    return CityRecord(cid, name, country, cc, iana, lat, lon, aliases)
+
+
 def _validate_cities(cities_table_path: Path) -> list[CityRecord]:
+    """Load and validate every curated city record before generating Swift code."""
     raw_bytes = _read_bounded_regular_file(
         cities_table_path, MAX_TEXT_INPUT_BYTES, "cities table"
     )
     seen_ids: set[str] = set()
     cities: list[CityRecord] = []
-    forbidden = set('"\\\n\r')
     for raw_line in raw_bytes.decode("utf-8").splitlines():
         stripped = raw_line.strip()
         if not stripped or stripped.startswith("#"):
             continue
-        parts = stripped.split("|")
-        if len(parts) != 8:
-            raise ValueError(f"malformed city table row: {raw_line}")
-        cid, name, country, cc, iana, lat_s, lon_s, aliases = parts
-        lat, lon = float(lat_s), float(lon_s)
-        if len(cid) > MAX_SLUG_LENGTH or not SLUG_RE.match(cid):
-            raise ValueError(f"invalid city slug: {cid}")
-        if cid in seen_ids:
-            raise ValueError(f"duplicate city slug: {cid}")
-        seen_ids.add(cid)
-        if any(any(ch in forbidden for ch in val) for val in parts):
-            raise ValueError(f"forbidden quote/escape character in city {cid}")
-        if len(cc) != 2 or not cc.isalpha() or not cc.isupper():
-            raise ValueError(f"invalid ISO alpha-2 code on {cid}: {cc}")
-        if not (-90.0 <= lat <= 90.0 and -180.0 <= lon <= 180.0):
-            raise ValueError(f"out-of-range coordinates on {cid}: ({lat}, {lon})")
-        zoneinfo.ZoneInfo(iana)
-        cities.append(CityRecord(cid, name, country, cc, iana, lat, lon, aliases))
+        cities.append(_validate_city_row(stripped, seen_ids))
     return cities
 
 
