@@ -1,5 +1,5 @@
-// Offline world clock city lookup, diacritic-insensitive search ranking, and nearest-city queries.
-// Consumes the generated `packedCatalog` table in WorldClockCatalogData.swift.
+// Offline world clock defaults keys, city lookup, diacritic-insensitive search, and nearest-city queries.
+// Consumes `packedCatalog` in `WorldClockCatalogData.swift` and keeps `WorldClockDefaultsKey` below `Settings/`.
 
 import CoreGraphics
 import Foundation
@@ -23,7 +23,7 @@ nonisolated struct WorldClockCity: Identifiable, Hashable, Sendable {
     let searchAliases: [String]
 }
 
-/// Offline catalog of 313 curated cities and 266 IANA zone fallbacks decoded once lazily.
+/// Offline catalog of 319 curated cities and 260 IANA zone fallbacks decoded once lazily.
 nonisolated enum WorldClockCatalog {
     /// Maximum number of world clock cities persisted in user preferences.
     static let maxSelectedCities = 10
@@ -76,6 +76,7 @@ nonisolated enum WorldClockCatalog {
         let city: WorldClockCity
         let index: Int
         let foldedName: String
+        let foldedNameBytes: ContiguousArray<UInt8>
         let foldedWords: [String]
         let foldedCountry: String
         let foldedCountryCode: String
@@ -200,7 +201,6 @@ nonisolated enum WorldClockCatalog {
     /// when it is a valid catalog entry whose IANA identifier matches `timeZone.identifier`.
     static func resolveHomeCity(for timeZone: TimeZone, preferredCityID: String?) -> WorldClockCity {
         if let preferredCityID,
-           isValidSlugFormat(preferredCityID),
            let preferred = city(id: preferredCityID),
            preferred.ianaIdentifier == timeZone.identifier
         {
@@ -342,6 +342,7 @@ nonisolated enum WorldClockCatalog {
             city: city,
             index: index,
             foldedName: foldedName,
+            foldedNameBytes: ContiguousArray(foldedName.utf8),
             foldedWords: foldedWords,
             foldedCountry: foldSearchText(city.country),
             foldedCountryCode: foldSearchText(city.countryCode),
@@ -476,8 +477,7 @@ nonisolated enum WorldClockCatalog {
             return Rank.countrySubstring
         }
         guard foldedQuery.count >= Codec.minimumFuzzyQueryLength else { return 0 }
-        let nameBytes = ContiguousArray(entry.foldedName.utf8)
-        let fuzzy = FuzzyMatcher.matchWithIndicesUTF8(queryBytes: queryBytes, candidateBytes: nameBytes)
+        let fuzzy = FuzzyMatcher.matchWithIndicesUTF8(queryBytes: queryBytes, candidateBytes: entry.foldedNameBytes)
         return fuzzy.score > 0 ? Rank.fuzzyBase + fuzzy.score / Rank.fuzzyScale : 0
     }
 

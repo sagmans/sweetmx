@@ -11,28 +11,11 @@ struct WorldClockView: View {
     @Bindable var model: WorldClockModel
 
     @FocusState private var isSearchFocused: Bool
-    @Environment(\.colorSchemeContrast) private var colorContrast
     @Environment(\.referenceDate) private var referenceDate
     @Environment(\.locale) private var locale
 
     private var displayDate: Date {
         model.isPreviewing ? model.effectiveDate : (referenceDate ?? model.effectiveDate)
-    }
-
-    private var hairlineOpacity: Double {
-        DesignTokens.contrast(
-            DesignTokens.Palette.accentHairlineOpacity,
-            increased: DesignTokens.Palette.increasedAccentHairlineOpacity,
-            contrast: colorContrast
-        )
-    }
-
-    private var surfaceScrimOpacity: Double {
-        DesignTokens.contrast(
-            WorldClockTokens.Palette.surfaceScrimOpacity,
-            increased: WorldClockTokens.Palette.increasedSurfaceScrimOpacity,
-            contrast: colorContrast
-        )
     }
 
     var body: some View {
@@ -57,16 +40,12 @@ struct WorldClockView: View {
             WorldClockBottomBar(model: model, homeClock: homeClock)
         }
         .frame(width: WorldClockTokens.Layout.panelSize.width, height: WorldClockTokens.Layout.panelSize.height)
-        .panelGlassSurface(in: shape, scrimOpacity: surfaceScrimOpacity)
-        .overlay {
-            shape
-                .strokeBorder(
-                    WorldClockTokens.Palette.borderTint.opacity(hairlineOpacity),
-                    lineWidth: DesignTokens.Metrics.hairline
-                )
-                .allowsHitTesting(false)
-        }
-        .clipShape(shape)
+        .panelGlassSurface(
+            in: shape,
+            scrimOpacity: WorldClockTokens.Palette.surfaceScrimOpacity,
+            increasedScrimOpacity: WorldClockTokens.Palette.increasedSurfaceScrimOpacity,
+            borderTint: WorldClockTokens.Palette.borderTint
+        )
         .panelPresentation(isPresented: model.isPresented)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier(WorldClockTokens.Identifier.window)

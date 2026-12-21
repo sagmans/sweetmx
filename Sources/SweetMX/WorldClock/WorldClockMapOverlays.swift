@@ -4,15 +4,30 @@ import SwiftUI
 
 /// Bottom-centered preview capsule displayed when hovering near an unpinned catalog city on the map.
 struct WorldClockHoverPreviewBanner: View {
+    /// Typed interaction mode communicated by the hover preview capsule.
+    enum HoverAction: Equatable {
+        case home
+        case remove
+        case add
+
+        var label: String {
+            switch self {
+            case .home: WorldClockTokens.Copy.homeBadge
+            case .remove: WorldClockTokens.Copy.clickToRemove
+            case .add: WorldClockTokens.Copy.clickToAdd
+            }
+        }
+    }
+
     let city: WorldClockCity
     let clock: WorldClockDisplayedClock
-    let actionText: String
+    let action: HoverAction
     let canvasSize: CGSize
 
     var body: some View {
         let shape = Capsule()
         HStack(spacing: WorldClockTokens.Map.pillHeaderSpacing) {
-            if actionText == WorldClockTokens.Copy.clickToAdd {
+            if action == .add {
                 Image(systemName: WorldClockTokens.Symbol.addPin)
                     .font(.system(size: WorldClockTokens.Map.hoverPreviewIconSize, weight: .semibold))
                     .foregroundStyle(DesignTokens.Palette.appInk)
@@ -23,7 +38,7 @@ struct WorldClockHoverPreviewBanner: View {
             Text(
                 "\(WorldClockTokens.Copy.separator)\(clock.timeZoneAbbreviation)"
                     + "\(WorldClockTokens.Copy.separator)\(clock.formattedTime)"
-                    + "\(WorldClockTokens.Copy.separator)\(actionText)"
+                    + "\(WorldClockTokens.Copy.separator)\(action.label)"
             )
             .font(WorldClockTokens.Typography.hoverMeta)
             .foregroundStyle(.secondary)
@@ -122,12 +137,8 @@ struct WorldClockHomePickerOverlay: View {
             in: shape,
             fill: WorldClockTokens.Palette.overlayCardFill,
             borderColor: WorldClockTokens.Palette.overlayCardBorder,
-            increasedBorderColor: WorldClockTokens.Palette.overlayCardBorderIncreased
-        )
-        .shadow(
-            color: .black.opacity(WorldClockTokens.Layout.overlayShadowOpacity),
-            radius: WorldClockTokens.Layout.overlayShadowRadius,
-            y: WorldClockTokens.Layout.overlayShadowY
+            increasedBorderColor: WorldClockTokens.Palette.overlayCardBorderIncreased,
+            shadow: WorldClockTokens.Layout.overlayShadow
         )
         .accessibilityIdentifier(WorldClockTokens.Identifier.homePicker)
         .offset(x: originX, y: originY)

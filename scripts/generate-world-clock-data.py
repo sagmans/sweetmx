@@ -216,7 +216,7 @@ def _fetch_natural_earth_bytes(url: str) -> bytes:
 def _read_bounded_regular_file(path: Path, max_bytes: int, label: str) -> bytes:
     if path.is_symlink():
         raise ValueError(f"refusing symlinked {label} path: {path}")
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
     fd = os.open(path, flags)
     try:
         file_stat = os.fstat(fd)
@@ -539,6 +539,7 @@ def _write_atomic(target: Path, content: str) -> None:
         ) as handle:
             tmp_path = handle.name
             handle.write(content)
+        os.chmod(tmp_path, 0o644)
         os.replace(tmp_path, target)
     except Exception:
         if tmp_path is not None:
@@ -558,7 +559,6 @@ def main(argv: list[str]) -> int:
         zone_entries = _load_zone_tab(args.zone_tab)
         fallbacks = _build_iana_fallbacks(cities, zone_entries)
         catalog_data_swift = _render_catalog_data_swift(cities, fallbacks)
-        _write_atomic(out_dir / "WorldClockCatalogData.swift", catalog_data_swift)
 
         if not args.catalog_only:
             geojson_bytes = (
@@ -572,12 +572,14 @@ def main(argv: list[str]) -> int:
             map_payload_swift = _render_map_payload_swift(
                 b64_payload, len(rings), vertex_count
             )
+            _write_atomic(out_dir / "WorldClockCatalogData.swift", catalog_data_swift)
             _write_atomic(out_dir / "WorldClockMapPayload.swift", map_payload_swift)
             print(
                 f"Generated WorldClockMapPayload.swift ({len(b64_payload)} B packed, {len(rings)} rings) "
                 f"and WorldClockCatalogData.swift ({len(cities)} cities, {len(fallbacks)} IANA fallbacks)"
             )
         else:
+            _write_atomic(out_dir / "WorldClockCatalogData.swift", catalog_data_swift)
             print(
                 f"Generated WorldClockCatalogData.swift ({len(cities)} cities, {len(fallbacks)} IANA fallbacks)"
             )

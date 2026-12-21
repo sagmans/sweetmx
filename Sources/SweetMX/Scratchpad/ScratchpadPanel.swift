@@ -7,50 +7,29 @@
 import AppKit
 
 /// Floating Liquid Glass panel container for Quick Scratchpad.
-final class ScratchpadPanel: NSPanel, KeyDroppingPanel {
+final class ScratchpadPanel: FloatingPanel {
     /// Invoked when the user presses `Esc` outside an active IME marked-text composition.
     var onEscape: (() -> Void)?
-    /// Drops stray key events during the brief close fade so closed panels never consume typing.
-    var dropsKeyEvents = false
-
-    /// Allows keyboard input and typing inside the `.nonactivatingPanel` window.
-    override var canBecomeKey: Bool {
-        true
-    }
-
-    /// Prevents the floating scratchpad from stealing main-window status from the active app.
-    override var canBecomeMain: Bool {
-        false
-    }
 
     init(contentRect: NSRect) {
+        // Omit `.transient` so the floating scratchpad stays visible beside other apps across Spaces.
         super.init(
             contentRect: contentRect,
             styleMask: [.nonactivatingPanel, .fullSizeContentView, .borderless, .resizable],
-            backing: .buffered,
-            defer: false
+            collectionBehavior: [.canJoinAllSpaces, .fullScreenAuxiliary]
         )
-        level = .floating
-        // Intentionally omits `.transient` so the floating scratchpad stays visible beside other apps.
-        collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
-        isOpaque = false
-        backgroundColor = .clear
-        hasShadow = true
-        hidesOnDeactivate = false
-        // Retained by `ScratchpadController` across hide/show cycles without recreating AppKit state.
-        isReleasedWhenClosed = false
         minSize = ScratchpadTokens.Layout.minSize
         maxSize = ScratchpadTokens.Layout.maxSize
     }
 
     /// Intercepts `Esc` to dismiss only when no IME composition is active on the first responder.
     override func sendEvent(_ event: NSEvent) {
-        if dropsKeyEvents, event.type == .keyDown || event.type == .keyUp {
+        if shouldDropKeyEvent(event) {
             return
         }
         if event.type == .keyDown,
            event.keyCode == LauncherKeyCode.escape,
-           (firstResponder as? NSTextView)?.hasMarkedText() != true
+           !hasActiveMarkedText()
         {
             onEscape?()
             return
@@ -73,12 +52,9 @@ final class ScratchpadPanel: NSPanel, KeyDroppingPanel {
         return super.performKeyEquivalent(with: event)
     }
 
-    /// Routes responder-chain cancel commands to dismissal unless IME composition owns `Esc`.
-    override func cancelOperation(_ sender: Any?) {
-        if (firstResponder as? NSTextView)?.hasMarkedText() == true {
-            super.cancelOperation(sender)
-            return
-        }
+    /// Routes responder-chain cancel commands to dismissal outside IME composition.
+    override func handleCancelOperation() -> Bool {
         onEscape?()
+        return true
     }
 }

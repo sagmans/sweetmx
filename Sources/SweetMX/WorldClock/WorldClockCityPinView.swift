@@ -6,6 +6,18 @@
 import AppKit
 import SwiftUI
 
+/// Placed pin pairing a catalog city, live/preview readout, layout geometry, and Home role.
+struct WorldClockRenderedPin: Identifiable {
+    let city: WorldClockCity
+    let clock: WorldClockDisplayedClock
+    let placed: WorldClockPinLayout.PlacedPin
+    let isHome: Bool
+
+    var id: String {
+        city.id
+    }
+}
+
 /// Pure typography metrics, subtitle formatting, and bounded frames for placed city pin pills.
 enum WorldClockCityPinMetrics {
     /// Formats the compact or hover-expanded secondary line below the city name and clock.
@@ -79,7 +91,7 @@ enum WorldClockCityPinMetrics {
             WorldClockTokens.Map.pillWidthSafetyMargin,
             size.width - WorldClockTokens.Map.pillWidthSafetyMargin - expandedWidth
         )
-        let originX = max(WorldClockTokens.Map.pillWidthSafetyMargin, min(placed.labelRect.minX, maxOriginX))
+        let originX = max(WorldClockTokens.Map.pinInset, min(placed.labelRect.minX, maxOriginX))
         return CGRect(
             x: originX,
             y: placed.labelRect.minY,
@@ -101,10 +113,7 @@ enum WorldClockCityPinMetrics {
 
 /// Interactive map pill card showing a placed city's live/preview time and optional hover remove control.
 struct WorldClockCityPinView: View {
-    let city: WorldClockCity
-    let clock: WorldClockDisplayedClock
-    let placed: WorldClockPinLayout.PlacedPin
-    let isHome: Bool
+    let pin: WorldClockRenderedPin
     let isHovered: Bool
     let canvasSize: CGSize
     let onTapHome: () -> Void
@@ -113,22 +122,22 @@ struct WorldClockCityPinView: View {
     @Environment(\.colorSchemeContrast) private var colorContrast
 
     private var frame: CGRect {
-        guard isHovered else { return placed.labelRect }
+        guard isHovered else { return pin.placed.labelRect }
         return WorldClockCityPinMetrics.hoveredPillFrame(
-            for: placed,
-            city: city,
-            clock: clock,
-            isHome: isHome,
+            for: pin.placed,
+            city: pin.city,
+            clock: pin.clock,
+            isHome: pin.isHome,
             in: canvasSize
         )
     }
 
     private var subtitle: String {
-        WorldClockCityPinMetrics.pillSubtitle(city: city, clock: clock, isHome: isHome, expanded: isHovered)
+        WorldClockCityPinMetrics.pillSubtitle(city: pin.city, clock: pin.clock, isHome: pin.isHome, expanded: isHovered)
     }
 
     private var borderColor: Color {
-        switch (isHome, colorContrast == .increased) {
+        switch (pin.isHome, colorContrast == .increased) {
         case (true, true): WorldClockTokens.Palette.homePillBorderIncreased
         case (true, false): WorldClockTokens.Palette.homePillBorder
         case (false, true): WorldClockTokens.Palette.pillBorderIncreased
@@ -150,10 +159,10 @@ struct WorldClockCityPinView: View {
         pillInteractiveContainer
             .frame(width: frame.width, height: frame.height)
             .accessibilityElement(children: .combine)
-            .accessibilityIdentifier(WorldClockTokens.Identifier.pin(city.id))
-            .accessibilityLabel(WorldClockCityPinMetrics.accessibilityLabel(city: city, clock: clock, isHome: isHome))
-            .accessibilityAction(named: WorldClockTokens.Copy.removePinLabel(city.name)) {
-                if !isHome {
+            .accessibilityIdentifier(WorldClockTokens.Identifier.pin(pin.id))
+            .accessibilityLabel(WorldClockCityPinMetrics.accessibilityLabel(city: pin.city, clock: pin.clock, isHome: pin.isHome))
+            .accessibilityAction(named: WorldClockTokens.Copy.removePinLabel(pin.city.name)) {
+                if !pin.isHome {
                     onRemove()
                 }
             }
@@ -165,7 +174,7 @@ struct WorldClockCityPinView: View {
 
     @ViewBuilder
     private var pillInteractiveContainer: some View {
-        if isHome {
+        if pin.isHome {
             Button(action: onTapHome) {
                 pillBody
             }
@@ -180,7 +189,7 @@ struct WorldClockCityPinView: View {
     private var pillBody: some View {
         VStack(alignment: .leading, spacing: WorldClockTokens.Map.pillLineSpacing) {
             HStack(spacing: WorldClockTokens.Map.pillHeaderSpacing) {
-                if isHome {
+                if pin.isHome {
                     Circle()
                         .fill(WorldClockTokens.Palette.homeDot)
                         .frame(
@@ -188,17 +197,17 @@ struct WorldClockCityPinView: View {
                             height: WorldClockTokens.Map.pillHomeIndicatorSize
                         )
                 }
-                Text(city.name)
+                Text(pin.city.name)
                     .font(WorldClockTokens.Typography.pinCity)
                     .foregroundStyle(.primary)
                     .lineLimit(1)
                 Spacer(minLength: WorldClockTokens.Map.pillMinTitleGap)
-                Text(clock.formattedTime)
+                Text(pin.clock.formattedTime)
                     .font(WorldClockTokens.Typography.pinTime)
-                    .foregroundStyle(isHome ? WorldClockTokens.Palette.homeDot : .primary)
+                    .foregroundStyle(pin.isHome ? WorldClockTokens.Palette.homeDot : .primary)
                     .lineLimit(1)
                     .fixedSize(horizontal: true, vertical: false)
-                if !isHome, isHovered {
+                if !pin.isHome, isHovered {
                     Button(action: onRemove) {
                         Image(systemName: WorldClockTokens.Symbol.close)
                             .font(.system(size: WorldClockTokens.Map.removeIconFontSize, weight: .bold))
@@ -211,7 +220,7 @@ struct WorldClockCityPinView: View {
                             .contentShape(Circle())
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel(WorldClockTokens.Copy.removePinLabel(city.name))
+                    .accessibilityLabel(WorldClockTokens.Copy.removePinLabel(pin.city.name))
                 }
             }
             Text(subtitle)

@@ -83,11 +83,13 @@ final class WorldClockModelTests: XCTestCase {
         XCTAssertFalse(model.isPreviewing)
         XCTAssertEqual(model.effectiveDate, ticked)
 
-        // Re-opening must reset preview scrubbing, query, picker, and notices.
+        // Re-opening must reset preview scrubbing, query, picker, and notices while keeping caller `now`.
+        let customReopen = try makeDate("2026-12-22T10:15:00Z")
         model.setSliderMinutes(Fixture.previewNineAMMinutes)
         model.setSearchQuery("San")
-        model.open(now: now, timeZone: istanbulTZ)
+        model.open(now: customReopen, timeZone: istanbulTZ)
         XCTAssertFalse(model.isPreviewing)
+        XCTAssertEqual(model.effectiveDate, customReopen)
         XCTAssertEqual(model.searchQuery, "")
         XCTAssertTrue(model.searchResults.isEmpty)
         XCTAssertFalse(model.isHomePickerPresented)
@@ -319,5 +321,14 @@ final class WorldClockModelTests: XCTestCase {
         XCTAssertFalse(model.isPresented)
         XCTAssertEqual(dismissCount, 1)
         XCTAssertFalse(model.handleEscape())
+
+        // Whitespace-only query renders no dropdown, so Esc clears it and dismisses in one press.
+        model.open(now: now, timeZone: istanbulTZ)
+        model.setSearchQuery("   ")
+        XCTAssertFalse(model.isSearchDropdownVisible)
+        XCTAssertTrue(model.handleEscape())
+        XCTAssertEqual(model.searchQuery, "")
+        XCTAssertFalse(model.isPresented)
+        XCTAssertEqual(dismissCount, 2)
     }
 }

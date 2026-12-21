@@ -18,7 +18,6 @@ final class WorldClockController: NSObject, NSWindowDelegate {
 
     private let screenProvider: @MainActor () -> NSScreen?
     private let logger = Logger(subsystem: LogSubsystem.name, category: WorldClockController.logCategory)
-    private var closeTask: Task<Void, Never>?
     private var minuteTickerTask: Task<Void, Never>?
     private var minuteTickerID: UUID?
 
@@ -55,7 +54,7 @@ final class WorldClockController: NSObject, NSWindowDelegate {
     }
 
     isolated deinit {
-        closeTask?.cancel()
+        panel.cancelCloseFade()
         minuteTickerTask?.cancel()
         minuteTickerID = nil
     }
@@ -71,7 +70,7 @@ final class WorldClockController: NSObject, NSWindowDelegate {
 
     /// Cancels any pending close fade, resets to live mode on the active screen, and takes key focus.
     func show() {
-        panel.cancelCloseFade(&closeTask)
+        panel.cancelCloseFade()
 
         model.open(now: Date(), timeZone: WorldClockModel.currentSystemTimeZone())
         guard positionPanel() else {
@@ -89,11 +88,7 @@ final class WorldClockController: NSObject, NSWindowDelegate {
     func hide() {
         stopMinuteTicker()
         model.close()
-
-        guard panel.isVisible, closeTask == nil else { return }
-        closeTask = panel.scheduleCloseFade { [weak self] in
-            self?.closeTask = nil
-        }
+        panel.scheduleCloseFadeIfVisible()
     }
 
     /// Click-outside dismissal whenever the user focuses another window or application.
@@ -140,9 +135,6 @@ final class WorldClockController: NSObject, NSWindowDelegate {
     }
 
     private func handlePreviewStateChange() {
-        if model.isPresented, !model.isPreviewing {
-            model.tickLiveClock(now: Date())
-        }
         syncMinuteTicker()
     }
 

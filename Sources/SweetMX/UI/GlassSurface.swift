@@ -159,19 +159,46 @@ struct WindowDragHandle: NSViewRepresentable {
     }
 }
 
-/// Applies Liquid Glass with a calm readability scrim, or a solid surface under Reduce Transparency.
-private struct PanelGlassSurface<S: Shape>: ViewModifier {
+/// Applies Liquid Glass with an adaptive contrast scrim and hairline stroke, or a solid surface
+/// under Reduce Transparency, clipped to `shape`.
+private struct PanelGlassSurface<S: InsettableShape>: ViewModifier {
     let shape: S
     let scrimOpacity: Double
+    let increasedScrimOpacity: Double
+    let borderTint: Color
 
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.colorSchemeContrast) private var colorContrast
+
+    private var activeScrimOpacity: Double {
+        DesignTokens.contrast(scrimOpacity, increased: increasedScrimOpacity, contrast: colorContrast)
+    }
+
+    private var hairlineOpacity: Double {
+        DesignTokens.contrast(
+            DesignTokens.Palette.accentHairlineOpacity,
+            increased: DesignTokens.Palette.increasedAccentHairlineOpacity,
+            contrast: colorContrast
+        )
+    }
 
     func body(content: Content) -> some View {
+        surfaceContent(content)
+            .overlay {
+                shape
+                    .strokeBorder(borderTint.opacity(hairlineOpacity), lineWidth: DesignTokens.Metrics.hairline)
+                    .allowsHitTesting(false)
+            }
+            .clipShape(shape)
+    }
+
+    @ViewBuilder
+    private func surfaceContent(_ content: Content) -> some View {
         if reduceTransparency {
-            content.background(DesignTokens.Palette.surfaceTint)
+            content.background(DesignTokens.Palette.surfaceTint, in: shape)
         } else {
             content
-                .background(DesignTokens.Palette.surfaceTint.opacity(scrimOpacity))
+                .background(DesignTokens.Palette.surfaceTint.opacity(activeScrimOpacity))
                 .launcherGlass(
                     .regular.tint(DesignTokens.Palette.surfaceTint.opacity(DesignTokens.Palette.surfaceTintOpacity)),
                     in: shape
@@ -180,12 +207,20 @@ private struct PanelGlassSurface<S: Shape>: ViewModifier {
     }
 }
 
+/// Optional drop-shadow configuration attached to elevated floating card overlays.
+struct OverlayCardShadow: Equatable {
+    let opacity: Double
+    let radius: CGFloat
+    let y: CGFloat
+}
+
 /// Applies a frosted overlay card surface that swaps cleanly to opaque fills in snapshot or Reduce Transparency mode.
 private struct OverlayCardSurface<S: InsettableShape>: ViewModifier {
     let shape: S
     let fill: Color
     let borderColor: Color
     let increasedBorderColor: Color
+    let shadow: OverlayCardShadow?
 
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.colorSchemeContrast) private var colorContrast
@@ -202,12 +237,43 @@ private struct OverlayCardSurface<S: InsettableShape>: ViewModifier {
                     .strokeBorder(activeBorderColor, lineWidth: DesignTokens.Metrics.hairline)
                     .allowsHitTesting(false)
             }
+        let surface = cardSurface(for: base)
+        if let shadow {
+            surface.shadow(color: .black.opacity(shadow.opacity), radius: shadow.radius, y: shadow.y)
+        } else {
+            surface
+        }
+    }
+
+    @ViewBuilder
+    private func cardSurface(for base: some View) -> some View {
         if reduceTransparency {
             base
         } else {
             // Preserve the card's own opaque background under `launcherSnapshotMode` instead of overwriting it.
             base.launcherGlass(.regular, in: shape, snapshotFill: .clear)
         }
+    }
+}
+
+/// Shared circular header close button used by floating overlay chrome bars.
+struct PanelCloseButton: View {
+    let symbol: String
+    let font: Font
+    let size: CGFloat
+    let accessibilityLabel: String
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(font)
+                .foregroundStyle(.secondary)
+                .frame(width: size, height: size)
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(accessibilityLabel)
     }
 }
 
@@ -231,23 +297,35 @@ extension View {
         modifier(PanelPresentationModifier(isPresented: isPresented))
     }
 
-    /// Applies SweetMX's floating-panel Liquid Glass backdrop with adaptive readability scrimming.
-    func panelGlassSurface(in shape: some Shape, scrimOpacity: Double) -> some View {
-        modifier(PanelGlassSurface(shape: shape, scrimOpacity: scrimOpacity))
+    /// Applies SweetMX's floating-panel Liquid Glass backdrop, contrast hairline border, and clipping shape.
+    func panelGlassSurface(
+        in shape: some InsettableShape,
+        scrimOpacity: Double,
+        increasedScrimOpacity: Double,
+        borderTint: Color
+    ) -> some View {
+        modifier(PanelGlassSurface(
+            shape: shape,
+            scrimOpacity: scrimOpacity,
+            increasedScrimOpacity: increasedScrimOpacity,
+            borderTint: borderTint
+        ))
     }
 
-    /// Applies SweetMX's frosted overlay card surface with contrast-aware hairline borders.
+    /// Applies SweetMX's frosted overlay card surface with contrast-aware hairline borders and optional shadow.
     func overlayCardSurface(
         in shape: some InsettableShape,
         fill: Color,
         borderColor: Color,
-        increasedBorderColor: Color
+        increasedBorderColor: Color,
+        shadow: OverlayCardShadow? = nil
     ) -> some View {
         modifier(OverlayCardSurface(
             shape: shape,
             fill: fill,
             borderColor: borderColor,
-            increasedBorderColor: increasedBorderColor
+            increasedBorderColor: increasedBorderColor,
+            shadow: shadow
         ))
     }
 }

@@ -22,8 +22,6 @@ final class LauncherController: NSObject, NSWindowDelegate {
     private let imageCache = ClipboardImageCache()
     /// Lazily opened standalone ranking inspector reusing `model` and `iconCache`.
     private var rankingWindowController: AppRankingWindowController?
-    /// The pending order-out after the close motion; kept so a quick reopen can cancel it.
-    private var closeTask: Task<Void, Never>?
     /// The pending shrink after a mode morph; kept so another switch, a hide or a reopen can cancel it.
     private var resizeTask: Task<Void, Never>?
     /// Removal count already reflected in the image cache, so a hide after a delete or clear also drops
@@ -97,7 +95,7 @@ final class LauncherController: NSObject, NSWindowDelegate {
     func show(mode: SearchMode?) {
         cancelConfirmation()
         // A reopen during the close motion must not be undone by the pending order-out.
-        panel.cancelCloseFade(&closeTask)
+        panel.cancelCloseFade()
         cancelPendingResize()
         let activeTarget = inProcessPasteTargetProvider?().flatMap { $0.isActivePasteTarget ? $0 : nil }
         returnFocusTarget = activeTarget
@@ -121,17 +119,13 @@ final class LauncherController: NSObject, NSWindowDelegate {
         cancelConfirmation()
         cancelPendingResize()
         model.hide()
-        if panel.isVisible, closeTask == nil {
-            // The model's close state drives the fade; the window must outlive it, or the motion is never seen.
-            // Keys are swallowed in `handle`; clicks and stray typing are suppressed during close fade.
-            closeTask = panel.scheduleCloseFade { [weak self] in
-                guard let self else { return }
-                closeTask = nil
-                // After the fade, so the preview does not blank while it is still visible.
-                let removals = model.clips.removalsFinished
-                imageCache.releaseHidden(clipsWereRemoved: removals != removalsReleased)
-                removalsReleased = removals
-            }
+        // The model's close state drives the fade; the window must outlive it, or the motion is never seen.
+        panel.scheduleCloseFadeIfVisible { [weak self] in
+            guard let self else { return }
+            // After the fade, so the preview does not blank while it is still visible.
+            let removals = model.clips.removalsFinished
+            imageCache.releaseHidden(clipsWereRemoved: removals != removalsReleased)
+            removalsReleased = removals
         }
         targetToRefocus?.restoreKeyFocus()
     }
@@ -299,13 +293,5 @@ final class LauncherController: NSObject, NSWindowDelegate {
         guard let screen = current ?? NSScreen.activeUnderPointer else { return false }
         panel.positionAnchored(on: screen, size: Self.panelSize(for: model.mode))
         return true
-    }
-}
-
-extension NSScreen {
-    /// The screen under the mouse pointer, falling back to `NSScreen.main` when between displays.
-    static var activeUnderPointer: NSScreen? {
-        let mouse = NSEvent.mouseLocation
-        return screens.first { NSMouseInRect(mouse, $0.frame, false) } ?? main
     }
 }

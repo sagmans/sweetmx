@@ -16,40 +16,15 @@ enum WorldClockKey: Equatable {
 }
 
 /// Borderless, non-activating floating panel hosting `WorldClockView`.
-final class WorldClockPanel: NSPanel, KeyDroppingPanel {
+final class WorldClockPanel: FloatingPanel {
     /// Character bound with Command to return keyboard focus to the city search field.
     private static let focusSearchKey = "f"
 
     /// Supplied by `WorldClockController`; returning false lets the event continue down the responder chain.
     var keyHandler: ((WorldClockKey) -> Bool)?
 
-    /// Drops stray key events during close fade so a dismissing panel cannot edit or confirm results.
-    var dropsKeyEvents = false
-
-    /// Allows the inline search field, slider, and buttons to take keyboard focus without activating the app.
-    override var canBecomeKey: Bool {
-        true
-    }
-
-    /// Prevents the floating panel from taking main-window status.
-    override var canBecomeMain: Bool {
-        false
-    }
-
     init(contentRect: NSRect) {
-        super.init(
-            contentRect: contentRect,
-            styleMask: [.nonactivatingPanel, .fullSizeContentView, .borderless],
-            backing: .buffered,
-            defer: false
-        )
-        level = .floating
-        collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
-        isOpaque = false
-        backgroundColor = .clear
-        hasShadow = true
-        hidesOnDeactivate = false
-        isReleasedWhenClosed = false
+        super.init(contentRect: contentRect)
         // Non-activating panels suppress AppKit/SwiftUI active-app hover events when unfocused, so
         // keep pointer motion enabled for activeAlways tracking areas.
         acceptsMouseMovedEvents = true
@@ -82,7 +57,7 @@ final class WorldClockPanel: NSPanel, KeyDroppingPanel {
 
     /// Routes reserved panel keys before the field editor consumes them, skipping IME composition.
     override func sendEvent(_ event: NSEvent) {
-        if dropsKeyEvents, event.type == .keyDown || event.type == .keyUp {
+        if shouldDropKeyEvent(event) {
             return
         }
         if !hasActiveMarkedText(),
@@ -94,7 +69,7 @@ final class WorldClockPanel: NSPanel, KeyDroppingPanel {
         super.sendEvent(event)
     }
 
-    /// Handles `⌘F` search focus (outside IME composition) and standard `EditingShortcut` chords.
+    /// Handles `⌘F` search focus (outside IME composition) before shared editing chords.
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         guard !dropsKeyEvents else { return false }
         if !hasActiveMarkedText(),
@@ -103,23 +78,11 @@ final class WorldClockPanel: NSPanel, KeyDroppingPanel {
         {
             return true
         }
-        if EditingShortcut.dispatch(event, from: self) {
-            return true
-        }
         return super.performKeyEquivalent(with: event)
     }
 
-    /// Routes AppKit cancel commands to layered Escape handling unless IME composition owns Escape.
-    override func cancelOperation(_ sender: Any?) {
-        guard !hasActiveMarkedText() else {
-            return
-        }
-        if keyHandler?(.escape) != true {
-            super.cancelOperation(sender)
-        }
-    }
-
-    private func hasActiveMarkedText() -> Bool {
-        (firstResponder as? NSTextView)?.hasMarkedText() == true
+    /// Routes AppKit cancel commands to layered Escape handling outside IME composition.
+    override func handleCancelOperation() -> Bool {
+        keyHandler?(.escape) == true
     }
 }

@@ -34,7 +34,7 @@ struct WorldClockTopBar: View {
                     .accessibilityIdentifier(WorldClockTokens.Identifier.searchField)
                     .accessibilityLabel(WorldClockTokens.Copy.searchFieldLabel)
 
-                if !model.searchQuery.isEmpty {
+                if model.isSearchDropdownVisible {
                     clearButton
                 }
 
@@ -42,7 +42,7 @@ struct WorldClockTopBar: View {
 
                 if model.isPreviewing {
                     Button(WorldClockTokens.Copy.resetNow) {
-                        model.resetToNow()
+                        model.resetToNow(now: Date())
                     }
                     .controlSize(.small)
                     .launcherButtonStyle()
@@ -51,7 +51,17 @@ struct WorldClockTopBar: View {
                     .accessibilityIdentifier(WorldClockTokens.Identifier.resetNow)
                 }
 
-                closeButton
+                PanelCloseButton(
+                    symbol: WorldClockTokens.Symbol.close,
+                    font: WorldClockTokens.Typography.closeIcon,
+                    size: WorldClockTokens.Layout.closeButtonSize,
+                    accessibilityLabel: WorldClockTokens.Copy.closeLabel
+                ) {
+                    model.close()
+                    model.onDismiss?()
+                }
+                .focusable(false)
+                .accessibilityIdentifier(WorldClockTokens.Identifier.closeButton)
             }
             .padding(.horizontal, WorldClockTokens.Layout.barHorizontalPadding)
         }
@@ -74,26 +84,6 @@ struct WorldClockTopBar: View {
         .buttonStyle(.plain)
         .focusable(false)
         .accessibilityLabel(WorldClockTokens.Copy.clearSearchLabel)
-    }
-
-    private var closeButton: some View {
-        Button {
-            model.close()
-            model.onDismiss?()
-        } label: {
-            Image(systemName: WorldClockTokens.Symbol.close)
-                .font(WorldClockTokens.Typography.closeIcon)
-                .foregroundStyle(.secondary)
-                .frame(
-                    width: WorldClockTokens.Layout.closeButtonSize,
-                    height: WorldClockTokens.Layout.closeButtonSize
-                )
-                .contentShape(Circle())
-        }
-        .buttonStyle(.plain)
-        .focusable(false)
-        .accessibilityLabel(WorldClockTokens.Copy.closeLabel)
-        .accessibilityIdentifier(WorldClockTokens.Identifier.closeButton)
     }
 }
 
@@ -165,12 +155,8 @@ struct WorldClockSearchDropdown: View {
             in: shape,
             fill: WorldClockTokens.Palette.overlayCardFill,
             borderColor: WorldClockTokens.Palette.overlayCardBorder,
-            increasedBorderColor: WorldClockTokens.Palette.overlayCardBorderIncreased
-        )
-        .shadow(
-            color: .black.opacity(WorldClockTokens.Layout.overlayShadowOpacity),
-            radius: WorldClockTokens.Layout.overlayShadowRadius,
-            y: WorldClockTokens.Layout.overlayShadowY
+            increasedBorderColor: WorldClockTokens.Palette.overlayCardBorderIncreased,
+            shadow: WorldClockTokens.Layout.overlayShadow
         )
         .padding(.leading, WorldClockTokens.Layout.dropdownOffsetX)
         .padding(.top, WorldClockTokens.Layout.dropdownOffsetY)

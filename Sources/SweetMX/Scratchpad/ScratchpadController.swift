@@ -24,7 +24,6 @@ final class ScratchpadController: NSObject, NSWindowDelegate, InProcessPasteTarg
     private(set) var panel: ScratchpadPanel?
     private weak var textView: ScratchpadTextView?
     private var didStartInitialLoad = false
-    private var closeTask: Task<Void, Never>?
     private var frameSaveTask: Task<Void, Never>?
     private var sleepObserver: NSObjectProtocol?
     /// Suppresses `windowDidMove`/`windowDidResize` saves during programmatic positioning on `show()`.
@@ -56,7 +55,7 @@ final class ScratchpadController: NSObject, NSWindowDelegate, InProcessPasteTarg
     }
 
     isolated deinit {
-        closeTask?.cancel()
+        panel?.cancelCloseFade()
         frameSaveTask?.cancel()
         if let sleepObserver {
             NSWorkspace.shared.notificationCenter.removeObserver(sleepObserver)
@@ -84,7 +83,7 @@ final class ScratchpadController: NSObject, NSWindowDelegate, InProcessPasteTarg
 
         let activePanel = ensurePanel()
         // Re-enable input in case `show()` cancels an in-flight close fade.
-        activePanel.cancelCloseFade(&closeTask)
+        activePanel.cancelCloseFade()
 
         // Commit any debounced drag/resize before repositioning so a quick summon within 250 ms never snaps back.
         flushPendingFrameSave()
@@ -106,10 +105,7 @@ final class ScratchpadController: NSObject, NSWindowDelegate, InProcessPasteTarg
         flushPendingPersistence()
         model.isPresented = false
 
-        guard let activePanel = panel, activePanel.isVisible, closeTask == nil else { return }
-        closeTask = activePanel.scheduleCloseFade { [weak self] in
-            self?.closeTask = nil
-        }
+        panel?.scheduleCloseFadeIfVisible()
     }
 
     /// Synchronously commits active IME composition and persists any pending frame or document edits

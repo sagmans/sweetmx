@@ -12,13 +12,14 @@ interactive local-hour preview slider.
   menu.
 - **Placement and size:** Opens lazily (`AppDelegate.ensureWorldClockController()`)
   as a fixed-size `760 × 440 pt` (`WorldClockTokens.Layout.panelSize`),
-  borderless `.nonactivatingPanel` (`WorldClockPanel`) centered horizontally on
-  `NSScreen.activeUnderPointer`'s `visibleFrame` with its top edge at
-  `DesignTokens.Layout.verticalAnchor` (`1/3` down from `visibleFrame.maxY`,
-  clamped inside `visibleFrame`). Floats across Spaces and full-screen apps
-  without activating SweetMX (`level = .floating`, `canBecomeKey = true`,
-  `canBecomeMain = false`), and can be dragged via `WindowDragHandle` on the
-  top or bottom bar.
+  borderless `.nonactivatingPanel` (`WorldClockPanel` subclassing shared
+  `FloatingPanel` in `Sources/SweetMX/UI/FloatingPanel.swift`) centered
+  horizontally on `NSScreen.activeUnderPointer`'s `visibleFrame` with its top
+  edge at `DesignTokens.Layout.verticalAnchor` (`1/3` down from
+  `visibleFrame.maxY`, clamped inside `visibleFrame`). Floats across Spaces and
+  full-screen apps without activating SweetMX (`level = .floating`,
+  `canBecomeKey = true`, `canBecomeMain = false`), and can be dragged via
+  `WindowDragHandle` on the top or bottom bar.
 - **Dismissal:** Click outside (`windowDidResignKey(_:)`), click the `×` close
   button (`SweetMXWorldClockClose`), press the toggle shortcut again, or press
   `Esc`. `WorldClockModel.handleEscape()` dismisses in three priority layers:
@@ -26,14 +27,15 @@ interactive local-hour preview slider.
   2. Active search query (`searchQuery`)
   3. Floating panel (`close()` + `onDismiss?()`)
 
-  `WorldClockPanel` defers `Esc` in `sendEvent(_:)` and `cancelOperation(_:)`
-  whenever `(firstResponder as? NSTextView)?.hasMarkedText() == true` so active
-  IME text composition is never interrupted, and also guards `⌘F` in
+  `WorldClockPanel` defers `Esc` in `sendEvent(_:)` and shared
+  `FloatingPanel.cancelOperation(_:)` whenever
+  `(firstResponder as? NSTextView)?.hasMarkedText() == true` so active IME text
+  composition is never interrupted, and guards `⌘F` in
   `performKeyEquivalent(with:)` on `!hasActiveMarkedText()`. During the close fade
   (`NSPanel.closeFadeDuration()`, `0.12 s` or `0.10 s` under Reduce Motion),
   `WorldClockController.hide()` stops the live ticker (`minuteTickerID`),
-  triggers `scheduleCloseFade(...)`, and cancels any pending fade cleanly via
-  `cancelCloseFade(...)` if toggled open again.
+  triggers `scheduleCloseFadeIfVisible(...)`, and cancels any pending fade cleanly
+  via `cancelCloseFade()` if toggled open again.
 
 ## Day/Night World Map and Pin Controls
 
@@ -137,8 +139,8 @@ interactive local-hour preview slider.
   terminator and all pinned cities in real time, switching the badge to amber
   **Preview**, and revealing a **Now** reset button
   (`WorldClockTokens.Identifier.resetNow`) in the top bar. Clicking **Now**
-  (`resetToNow()`) returns to live time immediately; closing and reopening
-  always resets to Live Now.
+  (`resetToNow(now: Date())`) returns to live time immediately; closing and
+  reopening always resets to Live Now.
 - **DST spring-forward safety:** `WorldClockModel.date(forHomeMinutes:onDayOf:in:)`
   falls back to `startOfDay + minutes` when a scrubbed local minute lands inside
   a spring-forward gap so preview scrubbing never drops a valid instant.

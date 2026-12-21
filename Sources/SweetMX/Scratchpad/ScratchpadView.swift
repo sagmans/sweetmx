@@ -12,26 +12,6 @@ struct ScratchpadView: View {
     @Bindable var model: ScratchpadModel
     let onAttachTextView: (ScratchpadTextView) -> Void
 
-    @Environment(\.colorSchemeContrast) private var colorContrast
-
-    /// Escalates hairline opacity under Increase Contrast for clear panel edges over busy backdrops.
-    private var hairlineOpacity: Double {
-        DesignTokens.contrast(
-            DesignTokens.Palette.accentHairlineOpacity,
-            increased: DesignTokens.Palette.increasedAccentHairlineOpacity,
-            contrast: colorContrast
-        )
-    }
-
-    /// Escalates readability scrim opacity under Increase Contrast so Liquid Glass text clears AA contrast.
-    private var surfaceScrimOpacity: Double {
-        DesignTokens.contrast(
-            ScratchpadTokens.Palette.surfaceScrimOpacity,
-            increased: ScratchpadTokens.Palette.increasedSurfaceScrimOpacity,
-            contrast: colorContrast
-        )
-    }
-
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: ScratchpadTokens.Layout.cornerRadius)
         VStack(spacing: 0) {
@@ -64,16 +44,12 @@ struct ScratchpadView: View {
         #if DEBUG
             .coordinateSpace(name: ScratchpadDogfoodFrameRegistry.coordinateSpaceName)
         #endif
-            .panelGlassSurface(in: shape, scrimOpacity: surfaceScrimOpacity)
-            .overlay {
-                shape
-                    .strokeBorder(
-                        ScratchpadTokens.Palette.accentTint.opacity(hairlineOpacity),
-                        lineWidth: DesignTokens.Metrics.hairline
-                    )
-                    .allowsHitTesting(false)
-            }
-            .clipShape(shape)
+            .panelGlassSurface(
+                in: shape,
+                scrimOpacity: ScratchpadTokens.Palette.surfaceScrimOpacity,
+                increasedScrimOpacity: ScratchpadTokens.Palette.increasedSurfaceScrimOpacity,
+                borderTint: ScratchpadTokens.Palette.accentTint
+            )
             .panelPresentation(isPresented: model.isPresented)
     }
 }
@@ -116,20 +92,13 @@ private struct ScratchpadHeaderBar: View {
 
                 Spacer(minLength: 0)
 
-                Button {
-                    onDismiss()
-                } label: {
-                    Image(systemName: ScratchpadTokens.Symbol.close)
-                        .font(ScratchpadTokens.Typography.closeIcon)
-                        .foregroundStyle(.secondary)
-                        .frame(
-                            width: ScratchpadTokens.Layout.closeButtonSize,
-                            height: ScratchpadTokens.Layout.closeButtonSize
-                        )
-                        .contentShape(Circle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(ScratchpadTokens.Copy.closeLabel)
+                PanelCloseButton(
+                    symbol: ScratchpadTokens.Symbol.close,
+                    font: ScratchpadTokens.Typography.closeIcon,
+                    size: ScratchpadTokens.Layout.closeButtonSize,
+                    accessibilityLabel: ScratchpadTokens.Copy.closeLabel,
+                    action: onDismiss
+                )
                 .scratchpadChrome(ScratchpadTokens.Identifier.headerClose)
             }
             .padding(.horizontal, ScratchpadTokens.Layout.horizontalPadding)

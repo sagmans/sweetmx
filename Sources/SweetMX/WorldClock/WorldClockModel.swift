@@ -20,7 +20,7 @@ final class WorldClockModel {
     private static let gregorianCalendarTemplate = Calendar(identifier: .gregorian)
     private static let gregorianUTC: Calendar = {
         var calendar = gregorianCalendarTemplate
-        calendar.timeZone = TimeZone(secondsFromGMT: 0) ?? .gmt
+        calendar.timeZone = .gmt
         return calendar
     }()
 
@@ -124,7 +124,6 @@ final class WorldClockModel {
 
     /// Opens a fresh World Clock session, resetting preview scrubbing, transient search state, and Home resolution.
     func open(now: Date = Date(), timeZone: TimeZone = WorldClockModel.currentSystemTimeZone()) {
-        let wasPreviewing = isPreviewing
         isPresented = true
         liveDate = now
         scrubbedHomeMinutes = nil
@@ -135,9 +134,6 @@ final class WorldClockModel {
         homeCalendar = Self.gregorianCalendar(in: timeZone)
         homeCity = WorldClockCatalog.resolveHomeCity(for: timeZone, preferredCityID: preferredHomeCityID)
         deduplicateSelectedCitiesAgainstHome()
-        if wasPreviewing {
-            onPreviewStateChanged?()
-        }
     }
 
     /// Marks the session closed and clears transient overlays and notices.
@@ -162,9 +158,12 @@ final class WorldClockModel {
         }
     }
 
-    /// Exits preview mode and returns to `liveDate`.
-    func resetToNow() {
+    /// Exits preview mode and optionally refreshes `liveDate` before resuming live clock ticks.
+    func resetToNow(now: Date? = nil) {
         guard isPreviewing else { return }
+        if let now {
+            liveDate = now
+        }
         scrubbedHomeMinutes = nil
         onPreviewStateChanged?()
     }
@@ -286,25 +285,24 @@ final class WorldClockModel {
 
     /// Confirms an explicit search dropdown city row while preserving any 10-city cap notice.
     func confirmSearchCity(_ city: WorldClockCity) {
-        if city.id != homeCity.id {
-            _ = addCity(city)
-        } else {
-            limitNotice = nil
-        }
+        _ = addCity(city)
         clearSearchState()
     }
 
-    /// Dismisses active overlays in priority order (Home picker -> search query -> panel), returning
-    /// true when Escape was handled.
+    /// Dismisses active overlays in priority order (Home picker -> visible search query -> panel),
+    /// returning true when Escape was handled.
     @discardableResult
     func handleEscape() -> Bool {
         if isHomePickerPresented {
             isHomePickerPresented = false
             return true
         }
-        if !searchQuery.isEmpty {
+        if isSearchDropdownVisible {
             setSearchQuery("")
             return true
+        }
+        if !searchQuery.isEmpty {
+            searchQuery = ""
         }
         guard isPresented else { return false }
         close()

@@ -41,13 +41,7 @@ struct WorldClockMapView: View {
 
     @ViewBuilder
     private func mapContent(in size: CGSize) -> some View {
-        let displayedCities = [model.homeCity] + model.selectedCities
-        let clocksByID = Dictionary(
-            uniqueKeysWithValues: displayedCities.map { city in
-                (city.id, model.displayedClock(for: city, locale: locale, at: displayDate))
-            }
-        )
-        let placedPins = computePlacedPins(cities: displayedCities, clocksByID: clocksByID, in: size)
+        let renderedPins = computeRenderedPins(in: size)
         let landPath = landPathCache.path(for: size, projection: projection)
 
         ZStack(alignment: .topLeading) {
@@ -57,15 +51,12 @@ struct WorldClockMapView: View {
                 projection: projection,
                 displayDate: displayDate,
                 meridianOpacity: meridianOpacity,
-                homeCityID: model.homeCity.id,
-                placedPins: placedPins
+                renderedPins: renderedPins
             )
 
             WorldClockMapInteractiveOverlay(
                 model: model,
-                displayedCities: displayedCities,
-                clocksByID: clocksByID,
-                placedPins: placedPins,
+                renderedPins: renderedPins,
                 displayDate: displayDate,
                 projection: projection,
                 size: size
@@ -75,14 +66,11 @@ struct WorldClockMapView: View {
         .clipped()
     }
 
-    private func computePlacedPins(
-        cities: [WorldClockCity],
-        clocksByID: [String: WorldClockDisplayedClock],
-        in size: CGSize
-    ) -> [WorldClockPinLayout.PlacedPin] {
-        let inputs = cities.map { city in
+    private func computeRenderedPins(in size: CGSize) -> [WorldClockRenderedPin] {
+        let cities = [model.homeCity] + model.selectedCities
+        let clocks = cities.map { model.displayedClock(for: $0, locale: locale, at: displayDate) }
+        let inputs = zip(cities, clocks).map { city, clock in
             let isHome = city.id == model.homeCity.id
-            let clock = clocksByID[city.id] ?? model.displayedClock(for: city, locale: locale, at: displayDate)
             let anchor = projection.point(longitude: city.longitude, latitude: city.latitude, in: size)
             let pillSize = WorldClockCityPinMetrics.measurePillSize(city: city, clock: clock, isHome: isHome)
             return WorldClockPinLayout.PinInput(
@@ -92,12 +80,21 @@ struct WorldClockMapView: View {
                 priority: isHome ? WorldClockTokens.Map.homePinPriority : WorldClockTokens.Map.selectedPinPriority
             )
         }
-        return WorldClockPinLayout.layout(
+        let placedPins = WorldClockPinLayout.layout(
             inputs,
             in: CGRect(origin: .zero, size: size),
             inset: WorldClockTokens.Map.pinInset,
             dotClearance: WorldClockTokens.Map.pinDotClearance
         )
+        return zip(zip(cities, clocks), placedPins).map { pair, placed in
+            let (city, clock) = pair
+            return WorldClockRenderedPin(
+                city: city,
+                clock: clock,
+                placed: placed,
+                isHome: city.id == model.homeCity.id
+            )
+        }
     }
 }
 
@@ -108,8 +105,7 @@ private struct WorldClockMapBackdropCanvas: View {
     let projection: WorldClockProjection
     let displayDate: Date
     let meridianOpacity: Double
-    let homeCityID: String
-    let placedPins: [WorldClockPinLayout.PlacedPin]
+    let renderedPins: [WorldClockRenderedPin]
 
     var body: some View {
         let curve = SolarTerminator.curve(for: displayDate, sampleCount: WorldClockTokens.Map.terminatorSamples)
@@ -182,13 +178,14 @@ private struct WorldClockMapBackdropCanvas: View {
     }
 
     private func drawLeaderLines(in context: inout GraphicsContext) {
-        for pin in placedPins where pin.needsLeaderLine {
-            let clampedX = min(max(pin.anchor.x, pin.labelRect.minX), pin.labelRect.maxX)
-            let clampedY = min(max(pin.anchor.y, pin.labelRect.minY), pin.labelRect.maxY)
+        for pin in renderedPins where pin.placed.needsLeaderLine {
+            let placed = pin.placed
+            let clampedX = min(max(placed.anchor.x, placed.labelRect.minX), placed.labelRect.maxX)
+            let clampedY = min(max(placed.anchor.y, placed.labelRect.minY), placed.labelRect.maxY)
             var leader = Path()
-            leader.move(to: pin.anchor)
+            leader.move(to: placed.anchor)
             leader.addLine(to: CGPoint(x: clampedX, y: clampedY))
-            let color = pin.id == homeCityID
+            let color = pin.isHome
                 ? WorldClockTokens.Palette.homeLeaderLine
                 : WorldClockTokens.Palette.leaderLine
             context.stroke(leader, with: .color(color), lineWidth: WorldClockTokens.Map.leaderLineWidth)
@@ -197,11 +194,11 @@ private struct WorldClockMapBackdropCanvas: View {
 
     private func drawCityDots(in context: inout GraphicsContext) {
         // Draw selected cities first so the Home anchor dot always stays visually unobstructed on top.
-        for pin in placedPins where pin.id != homeCityID {
-            drawDot(at: pin.anchor, isHome: false, in: &context)
+        for pin in renderedPins where !pin.isHome {
+            drawDot(at: pin.placed.anchor, isHome: false, in: &context)
         }
-        if let homePin = placedPins.first(where: { $0.id == homeCityID }) {
-            drawDot(at: homePin.anchor, isHome: true, in: &context)
+        if let homePin = renderedPins.first(where: \.isHome) {
+            drawDot(at: homePin.placed.anchor, isHome: true, in: &context)
         }
     }
 
@@ -226,9 +223,7 @@ private struct WorldClockMapInteractiveOverlay: View {
     }
 
     @Bindable var model: WorldClockModel
-    let displayedCities: [WorldClockCity]
-    let clocksByID: [String: WorldClockDisplayedClock]
-    let placedPins: [WorldClockPinLayout.PlacedPin]
+    let renderedPins: [WorldClockRenderedPin]
     let displayDate: Date
     let projection: WorldClockProjection
     let size: CGSize
@@ -260,42 +255,37 @@ private struct WorldClockMapInteractiveOverlay: View {
                 }
 
             if let hoveredCatalogCity,
-               !displayedCities.contains(where: { $0.id == hoveredCatalogCity.id })
+               !renderedPins.contains(where: { $0.id == hoveredCatalogCity.id })
             {
                 hoverMarkerOverlay(for: hoveredCatalogCity)
             }
 
-            ForEach(Array(zip(displayedCities, placedPins)), id: \.0.id) { city, placed in
-                if let clock = clocksByID[city.id] {
-                    WorldClockCityPinView(
-                        city: city,
-                        clock: clock,
-                        placed: placed,
-                        isHome: city.id == model.homeCity.id,
-                        isHovered: effectiveHoverTarget == .pin(city.id),
-                        canvasSize: size,
-                        onTapHome: { model.toggleMapCity(city) },
-                        onRemove: {
-                            if hoverTarget == .pin(city.id) {
-                                hoverTarget = nil
-                            }
-                            model.removeCity(id: city.id)
+            ForEach(renderedPins) { pin in
+                WorldClockCityPinView(
+                    pin: pin,
+                    isHovered: effectiveHoverTarget == .pin(pin.id),
+                    canvasSize: size,
+                    onTapHome: { model.toggleMapCity(pin.city) },
+                    onRemove: {
+                        if hoverTarget == .pin(pin.id) {
+                            hoverTarget = nil
                         }
-                    )
-                }
+                        model.removeCity(id: pin.id)
+                    }
+                )
             }
 
             if let hoveredCatalogCity {
                 hoverPreviewBanner(for: hoveredCatalogCity)
             }
 
-            if model.isHomePickerPresented, let homePin = placedPins.first {
+            if model.isHomePickerPresented, let homePin = renderedPins.first(where: \.isHome) {
                 WorldClockHomePickerOverlay(
                     homeCity: model.homeCity,
                     preferredHomeCityID: model.preferredHomeCityID,
                     homeTimeZoneIdentifier: model.homeTimeZone.identifier,
                     candidates: WorldClockCatalog.cities(inTimeZone: model.homeTimeZone.identifier),
-                    homeRect: homePin.labelRect,
+                    homeRect: homePin.placed.labelRect,
                     canvasSize: size,
                     onSelect: { model.setHomeCity($0) },
                     onResetAutomatic: { model.resetHomeCityToAutomatic() }
@@ -333,17 +323,17 @@ private struct WorldClockMapInteractiveOverlay: View {
 
     private func hoverPreviewBanner(for city: WorldClockCity) -> some View {
         let clock = model.displayedClock(for: city, locale: locale, at: displayDate)
-        let actionText: String = if city.id == model.homeCity.id {
-            WorldClockTokens.Copy.homeBadge
+        let action: WorldClockHoverPreviewBanner.HoverAction = if city.id == model.homeCity.id {
+            .home
         } else if model.selectedCities.contains(where: { $0.id == city.id }) {
-            WorldClockTokens.Copy.clickToRemove
+            .remove
         } else {
-            WorldClockTokens.Copy.clickToAdd
+            .add
         }
         return WorldClockHoverPreviewBanner(
             city: city,
             clock: clock,
-            actionText: actionText,
+            action: action,
             canvasSize: size
         )
     }
@@ -354,22 +344,20 @@ private struct WorldClockMapInteractiveOverlay: View {
             return
         }
         if case let .pin(currentHoveredID) = hoverTarget,
-           let currentPlaced = placedPins.first(where: { $0.id == currentHoveredID }),
-           let currentCity = displayedCities.first(where: { $0.id == currentHoveredID }),
-           let clock = clocksByID[currentHoveredID]
+           let currentPin = renderedPins.first(where: { $0.id == currentHoveredID })
         {
             let expandedRect = WorldClockCityPinMetrics.hoveredPillFrame(
-                for: currentPlaced,
-                city: currentCity,
-                clock: clock,
-                isHome: currentCity.id == model.homeCity.id,
+                for: currentPin.placed,
+                city: currentPin.city,
+                clock: currentPin.clock,
+                isHome: currentPin.isHome,
                 in: size
             )
             if expandedRect.contains(location) {
                 return
             }
         }
-        if let hitPin = placedPins.last(where: { $0.labelRect.contains(location) }) {
+        if let hitPin = renderedPins.last(where: { $0.placed.labelRect.contains(location) }) {
             hoverTarget = .pin(hitPin.id)
             return
         }
