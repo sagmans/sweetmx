@@ -73,6 +73,8 @@ nonisolated struct ApplicationScanRoots: Sendable {
     private static let contentsDirectoryName = "Contents"
     private static let infoPlistName = "Info.plist"
     private static let executableDirectoryName = "MacOS"
+    private static let wrappedBundleName = "WrappedBundle"
+    private static let wrapperDirectoryName = "Wrapper"
     private static let pathSeparator: Character = "/"
     private static let applicationExtension = "app"
 
@@ -194,25 +196,60 @@ nonisolated struct ApplicationScanRoots: Sendable {
         }
     }
 
-    /// Match case-insensitively like the default APFS volume, which `Bundle` resolves through.
+    /// Match case-insensitively like the default APFS volume across standard `Contents`,
+    /// iOS-on-Mac (`WrappedBundle`/`Wrapper`), and flat bundle layouts while skipping asset churn.
     private static func bundleLocation(of subpath: [String]) -> BundleLocation {
-        func matches(_ component: String, _ name: String) -> Bool {
-            component.caseInsensitiveCompare(name) == .orderedSame
-        }
         guard let first = subpath.first else { return .bundle }
-        guard matches(first, contentsDirectoryName) else { return .other }
+        if matchesCaseInsensitive(first, contentsDirectoryName) {
+            return contentsBundleLocation(of: subpath)
+        }
+        if matchesCaseInsensitive(first, wrappedBundleName), subpath.count == 1 {
+            return .bundle
+        }
+        if matchesCaseInsensitive(first, wrapperDirectoryName) {
+            return wrappedBundleLocation(of: subpath)
+        }
+        guard subpath.count == 1 else { return .other }
+        if matchesCaseInsensitive(first, infoPlistName) {
+            return .infoPlist
+        }
+        return (first as NSString).pathExtension.isEmpty ? .executable : .other
+    }
+
+    private static func contentsBundleLocation(of subpath: [String]) -> BundleLocation {
+        switch subpath.count {
+        case 1:
+            .contents
+        case 2 where matchesCaseInsensitive(subpath[1], infoPlistName):
+            .infoPlist
+        case 2 where matchesCaseInsensitive(subpath[1], executableDirectoryName):
+            .executableDirectory
+        case 3 where matchesCaseInsensitive(subpath[1], executableDirectoryName):
+            .executable
+        default:
+            .other
+        }
+    }
+
+    private static func wrappedBundleLocation(of subpath: [String]) -> BundleLocation {
         switch subpath.count {
         case 1:
             return .contents
-        case 2 where matches(subpath[1], infoPlistName):
-            return .infoPlist
-        case 2 where matches(subpath[1], executableDirectoryName):
-            return .executableDirectory
-        case 3 where matches(subpath[1], executableDirectoryName):
-            return .executable
+        case 2 where isApplicationComponent(subpath[1]):
+            return .contents
+        case 3 where isApplicationComponent(subpath[1]):
+            if matchesCaseInsensitive(subpath[2], infoPlistName) {
+                return .infoPlist
+            }
+            // Extensionless files include the wrapped executable while ignoring asset/locale churn.
+            return (subpath[2] as NSString).pathExtension.isEmpty ? .executable : .other
         default:
             return .other
         }
+    }
+
+    private static func matchesCaseInsensitive(_ component: String, _ expected: String) -> Bool {
+        component.caseInsensitiveCompare(expected) == .orderedSame
     }
 
     private static func isApplicationComponent(_ component: String) -> Bool {

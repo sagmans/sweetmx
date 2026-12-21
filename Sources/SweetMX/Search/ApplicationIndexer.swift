@@ -50,12 +50,24 @@ private nonisolated struct ApplicationIndexCache: Codable {
 }
 
 /// Scans run on private dispatch queues, so the type opts out of default main-actor isolation.
-/// `@unchecked Sendable` is safe because `applications` and `revision` are only touched through
-/// `applicationsQueue`, the folder refresh state and per-root results only on `scanQueue`, and
-/// `folderMonitor` only from the main-thread lifecycle calls that start monitoring.
+/// `@unchecked Sendable` is safe because `applications`, `revision`, and `lastScanWasComplete` are
+/// only touched through `applicationsQueue`, the folder refresh state (`pendingRefresh`,
+/// `pendingRefreshWorkItem`, `pendingRefreshDeadline`) and per-root results only on `scanQueue`,
+/// and `folderMonitor` only from the main-thread lifecycle calls that start monitoring.
 final nonisolated class ApplicationIndexer: @unchecked Sendable {
     /// Posted on the main queue only when a scan detects changed bundle paths or display names.
     static let didUpdate = Notification.Name("sweetmx.applicationIndex.didUpdate")
+
+    private enum ScanRootPath {
+        static let systemApplications = "/System/Applications"
+        static let systemUtilities = "/System/Applications/Utilities"
+        /// Canonical path for SIP/Cryptex system apps (such as `Safari.app`) whose `/Applications`
+        /// symlink carries the hidden flag and is omitted by `.skipsHiddenFiles`.
+        static let cryptexSystemApplications = "/System/Volumes/Preboot/Cryptexes/App/System/Applications"
+        static let applications = "/Applications"
+        static let applicationsUtilities = "/Applications/Utilities"
+        static let userApplicationsFolder = "Applications"
+    }
 
     private let fileSystem: FileSystemProtocol
     private let storageURL: URL
@@ -75,21 +87,28 @@ final nonisolated class ApplicationIndexer: @unchecked Sendable {
     private var folderMonitor: ApplicationFolderMonitor?
     /// Scope collected across one debounce window; `nil` while no refresh is scheduled.
     private var pendingRefresh: ApplicationRefreshScope?
+    /// Pending trailing-edge refresh work item cancelled and rescheduled as bursts arrive.
+    private var pendingRefreshWorkItem: DispatchWorkItem?
+    /// Upper bound preventing continuous installer/copy writes from starving rescans indefinitely.
+    private var pendingRefreshDeadline: DispatchTime?
     /// Last scan result per root scan path, so a folder event rescans only its own root and
     /// rebuilds the full list from the others' cached results.
     private var rootApplications: [String: [ApplicationInfo]] = [:]
     /// Completeness flag paired per root with `rootApplications` on `scanQueue`.
     private var rootComplete: [String: Bool] = [:]
-    /// Coalesces bursts of FSEvents batches emitted while an app copy or move settles on disk.
+    /// Quiet window before rescanning after the last relevant FSEvent in a copy or install burst.
     private let refreshDelay: DispatchTimeInterval = .milliseconds(250)
+    /// Maximum wait from the first event in a sustained burst before forcing an intermediate rescan.
+    private let maximumRefreshDelay: DispatchTimeInterval = .seconds(1)
     private let scanRoots: ApplicationScanRoots
 
     private let cacheFileName = "applications_cache.json"
     /// Bumped whenever bundle admission rules change so older cached lists are discarded on load.
     private let cacheVersion = 2
     private let applicationExtension = "app"
-    /// Bounds recursion depth and per-root entry count so deep hierarchies or symlink loops cannot stall scans.
-    private let maximumDirectoryDepth = 5
+    /// Bounds BFS traversal to 4 folder levels (depths 0...3) and entry count so deep asset folders
+    /// inside vendor app directories cannot exhaust a root's entry budget before sibling folders scan.
+    private let maximumDirectoryDepth = 3
     private let maximumEntriesPerRoot = 4096
     /// Prefetched during directory listing to reduce per-entry metadata round trips.
     private let scanResourceKeys: [URLResourceKey] = [.isDirectoryKey, .isPackageKey, .isSymbolicLinkKey]
@@ -98,25 +117,14 @@ final nonisolated class ApplicationIndexer: @unchecked Sendable {
     /// Paths to scan for applications. The Utilities folders also sit inside other roots;
     /// `ApplicationScanRoots` makes the parent scan skip them so each is listed once.
     private static func searchPaths(homeDirectory: URL) -> [URL] {
-        var paths: [URL] = []
-
-        // System Applications
-        paths.append(URL(fileURLWithPath: "/System/Applications"))
-
-        // System Utilities (Activity Monitor, Disk Utility, Terminal, etc.)
-        paths.append(URL(fileURLWithPath: "/System/Applications/Utilities"))
-
-        // Main Applications folder
-        paths.append(URL(fileURLWithPath: "/Applications"))
-
-        // Applications/Utilities (user-installed utilities)
-        paths.append(URL(fileURLWithPath: "/Applications/Utilities"))
-
-        // User Applications folder
-        let userApps = homeDirectory.appendingPathComponent("Applications", isDirectory: true)
-        paths.append(userApps)
-
-        return paths
+        [
+            URL(fileURLWithPath: ScanRootPath.systemApplications),
+            URL(fileURLWithPath: ScanRootPath.systemUtilities),
+            URL(fileURLWithPath: ScanRootPath.cryptexSystemApplications),
+            URL(fileURLWithPath: ScanRootPath.applications),
+            URL(fileURLWithPath: ScanRootPath.applicationsUtilities),
+            homeDirectory.appendingPathComponent(ScanRootPath.userApplicationsFolder, isDirectory: true),
+        ]
     }
 
     var allApplications: [ApplicationInfo] {
@@ -183,24 +191,31 @@ final nonisolated class ApplicationIndexer: @unchecked Sendable {
         }
     }
 
-    /// Debounces incoming FSEvents batches on `scanQueue`, merging scopes until `refreshDelay` elapses.
+    /// Debounces incoming FSEvents batches on `scanQueue` with a bounded trailing-edge window so
+    /// multi-second copies settle before rescanning without starving sustained bursts.
     private func scheduleFolderRefresh(for events: [ApplicationFolderMonitor.Event]) {
         scanQueue.async { [weak self] in
             guard let self else { return }
             let scope = scanRoots.refreshScope(for: events)
             // Writes deep inside bundles, such as updater or build output, never change the index.
             guard !scope.isEmpty else { return }
-            if let pending = pendingRefresh {
-                pendingRefresh = pending.merging(scope)
-                return
-            }
-            pendingRefresh = scope
-            // A copy or move can emit several batches while bundle contents settle.
-            scanQueue.asyncAfter(deadline: .now() + refreshDelay) { [weak self] in
+
+            pendingRefresh = pendingRefresh?.merging(scope) ?? scope
+            let now = DispatchTime.now()
+            let deadlineLimit = pendingRefreshDeadline ?? (now + maximumRefreshDelay)
+            pendingRefreshDeadline = deadlineLimit
+            let fireTime = min(now + refreshDelay, deadlineLimit)
+
+            pendingRefreshWorkItem?.cancel()
+            let workItem = DispatchWorkItem { [weak self] in
                 guard let self, let scope = pendingRefresh else { return }
                 pendingRefresh = nil
+                pendingRefreshWorkItem = nil
+                pendingRefreshDeadline = nil
                 publishScan(scope: scope, completion: nil)
             }
+            pendingRefreshWorkItem = workItem
+            scanQueue.asyncAfter(deadline: fireTime, execute: workItem)
         }
     }
 
@@ -303,9 +318,8 @@ final nonisolated class ApplicationIndexer: @unchecked Sendable {
                 found.append(contentsOf: cached)
                 continue
             }
-            var remainingEntries = maximumEntriesPerRoot
             var rootFound: [ApplicationInfo] = []
-            let rootIsComplete = scanDirectory(at: root.url, depth: 0, remainingEntries: &remainingEntries, into: &rootFound)
+            let rootIsComplete = scanRoot(at: root.url, into: &rootFound)
             rootApplications[root.scanPath] = rootFound
             rootComplete[root.scanPath] = rootIsComplete
             found.append(contentsOf: rootFound)
@@ -328,38 +342,54 @@ final nonisolated class ApplicationIndexer: @unchecked Sendable {
         return (deduped, isComplete)
     }
 
-    private func scanDirectory(at url: URL, depth: Int, remainingEntries: inout Int, into results: inout [ApplicationInfo]) -> Bool {
-        guard fileSystem.fileExists(atPath: url.path) else { return true }
-        guard remainingEntries > 0 else { return false }
+    /// Walks `rootURL` breadth-first so shallow vendor folders cannot be starved by deep asset
+    /// trees exhausting `maximumEntriesPerRoot` ahead of sibling folders.
+    private func scanRoot(at rootURL: URL, into results: inout [ApplicationInfo]) -> Bool {
+        guard fileSystem.fileExists(atPath: rootURL.path) else { return true }
+        var remainingEntries = maximumEntriesPerRoot
+        var queue: [(url: URL, depth: Int)] = [(rootURL, 0)]
+        var queueIndex = 0
+        var isComplete = true
 
-        do {
-            let contents = try fileSystem.contentsOfDirectory(
-                at: url,
-                includingPropertiesForKeys: scanResourceKeys,
-                options: [.skipsHiddenFiles],
-                limit: remainingEntries
-            )
-            // Treat reaching `remainingEntries` as truncated because extra entries past the cap could exist.
-            var isComplete = contents.count < remainingEntries
-            // Account for the shallow listing before descending so each root gets an independent budget.
-            remainingEntries -= contents.count
+        while queueIndex < queue.count {
+            let current = queue[queueIndex]
+            queueIndex += 1
+            guard remainingEntries > 0 else { return false }
 
-            for item in contents {
-                if item.pathExtension.caseInsensitiveCompare(applicationExtension) == .orderedSame {
-                    // Never index embedded helpers, including inside malformed bundles.
-                    if fileSystem.isApplicationBundle(at: item) {
-                        results.append(ApplicationInfo(name: displayName(for: item), bundlePath: item.path))
-                    }
-                } else if depth < maximumDirectoryDepth, !scanRoots.isNestedRoot(item), fileSystem.isApplicationSearchFolder(at: item) {
-                    isComplete = scanDirectory(at: item, depth: depth + 1, remainingEntries: &remainingEntries, into: &results) && isComplete
+            do {
+                let contents = try fileSystem.contentsOfDirectory(
+                    at: current.url,
+                    includingPropertiesForKeys: scanResourceKeys,
+                    options: [.skipsHiddenFiles],
+                    limit: remainingEntries
+                )
+                // Treat reaching `remainingEntries` as truncated because extra entries past the cap could exist.
+                if contents.count >= remainingEntries {
+                    isComplete = false
                 }
+                // Account for the shallow listing before queuing children so each root gets an independent budget.
+                remainingEntries -= contents.count
+
+                for item in contents {
+                    if item.pathExtension.caseInsensitiveCompare(applicationExtension) == .orderedSame {
+                        // Never index embedded helpers, including inside malformed bundles.
+                        if fileSystem.isApplicationBundle(at: item) {
+                            results.append(ApplicationInfo(name: displayName(for: item), bundlePath: item.path))
+                        }
+                    } else if current.depth < maximumDirectoryDepth,
+                              !scanRoots.isNestedRoot(item),
+                              fileSystem.isApplicationSearchFolder(at: item)
+                    {
+                        queue.append((item, current.depth + 1))
+                    }
+                }
+            } catch {
+                let failure = error as NSError
+                logger.error("Cannot enumerate application folder at depth \(current.depth, privacy: .public): \(failure.domain, privacy: .public) \(failure.code, privacy: .public)")
+                isComplete = false
             }
-            return isComplete
-        } catch {
-            let failure = error as NSError
-            logger.error("Cannot enumerate application folder at depth \(depth, privacy: .public): \(failure.domain, privacy: .public) \(failure.code, privacy: .public)")
-            return false
         }
+        return isComplete
     }
 
     private func displayName(for app: URL) -> String {
