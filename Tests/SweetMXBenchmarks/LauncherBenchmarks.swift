@@ -41,6 +41,11 @@ struct LauncherBenchmarks {
         static let shortSamplePasses = 7
         static let knownAppProbeQuery = "visual studio code"
         static let knownClipProbeQuery = "deploy"
+        /// Seeds realistic pick weights across the top subset of benchmark apps so typing timing
+        /// exercises weighted sorting without invalidating cache invariants.
+        static let seededWeightCount = 50
+        static let seededWeightBase = 1000
+        static let seededWeightStep = 480
     }
 
     /// Isolated temporary filesystem preventing host apps and user data from skewing metrics.
@@ -98,6 +103,14 @@ struct LauncherBenchmarks {
     private func measureApplicationSearch(into measurements: inout [Measurement]) throws {
         let indexer = ApplicationIndexer(fileSystem: sandbox, scanSynchronously: false)
         let service = SearchService(indexer: indexer)
+        let seededApps = indexer.snapshot.applications.prefix(Config.seededWeightCount)
+        let weightsByPath = Dictionary(
+            seededApps.enumerated().map { index, app in
+                (app.bundlePath, Config.seededWeightBase + index * Config.seededWeightStep)
+            },
+            uniquingKeysWith: { first, _ in first }
+        )
+        service.updateRankingWeights(AppRankingWeights(weightsByPath: weightsByPath))
         let keystrokes = Config.appQueries.flatMap(BenchmarkFixtures.keystrokes(of:))
         XCTAssertFalse(service.search(Config.knownAppProbeQuery).isEmpty, "Typed query must match fixture apps")
 
