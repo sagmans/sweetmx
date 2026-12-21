@@ -12,6 +12,20 @@ public final nonisolated class SystemFileManager: FileSystemProtocol, @unchecked
     private let fileManager: FileManager
     private let applicationPackageTypeKey = "CFBundlePackageType"
     private let applicationPackageType = "APPL"
+    private let applicationExecutableKey = "CFBundleExecutable"
+    private let systemXPCPackageType = "XPC!"
+    private let backgroundOnlyKey = "LSBackgroundOnly"
+    private let uiElementKey = "LSUIElement"
+    private let sealedSystemApplicationsPrefix = "/System/Applications/"
+    private let contentsDirectoryName = "Contents"
+    private let macOSDirectoryName = "MacOS"
+    private let infoPlistFileName = "Info.plist"
+    private let wrappedBundleLinkName = "WrappedBundle"
+    /// Real Info.plist files are a few KB; the bound stops a crafted bundle from exhausting memory.
+    private let infoPlistMaxBytes = 1_048_576
+    private let truthyPlistStrings: Set<String> = ["1", "true", "yes"]
+    private let pathSeparatorPrefix = "/"
+    private let nulCharacter: Character = "\0"
     /// Prefetched during directory traversal to avoid extra per-entry `stat` calls.
     private let searchFolderKeys: Set<URLResourceKey> = [.isDirectoryKey, .isPackageKey, .isSymbolicLinkKey]
     /// Prefetched during size walks to keep allocated-byte queries bounded to one pass.
@@ -63,17 +77,103 @@ public final nonisolated class SystemFileManager: FileSystemProtocol, @unchecked
         return values.isDirectory == true && values.isPackage == false && values.isSymbolicLink == false
     }
 
+    /// Validates `.app` bundles directly from disk without `Bundle(url:)`, because CoreFoundation
+    /// caches `NSBundle.infoDictionary` globally for the process lifetime and permanently rejects
+    /// bundles scanned mid-copy before `Info.plist` finishes writing.
     public func isApplicationBundle(at url: URL) -> Bool {
-        guard let bundle = Bundle(url: url),
-              bundle.infoDictionary?[applicationPackageTypeKey] as? String == applicationPackageType,
-              let executable = bundle.executableURL?.resolvingSymlinksInPath(),
-              let values = try? executable.resourceValues(forKeys: [.isRegularFileKey]),
-              values.isRegularFile == true, fileManager.isExecutableFile(atPath: executable.path) else { return false }
+        guard url.isLocalAbsoluteFileURL else { return false }
+        let bundleRoot = url.resolvingSymlinksInPath().standardizedFileURL
+        var isDirectory: ObjCBool = false
+        guard fileManager.fileExists(atPath: bundleRoot.path, isDirectory: &isDirectory), isDirectory.boolValue,
+              let metadata = resolveBundleMetadata(in: bundleRoot),
+              isAllowedPackageType(in: metadata.info, bundleRoot: bundleRoot),
+              let executableName = metadata.info[applicationExecutableKey] as? String,
+              !executableName.isEmpty,
+              !executableName.hasPrefix(pathSeparatorPrefix),
+              !executableName.contains(nulCharacter)
+        else {
+            return false
+        }
 
-        // Bundle metadata must not redirect the executable to an unrelated file.
+        // Bundle metadata must not redirect the executable outside the bundle (e.g., symlinked CLI tools).
+        let executable = metadata.executableDirectory
+            .appendingPathComponent(executableName, isDirectory: false)
+            .resolvingSymlinksInPath()
+            .standardizedFileURL
+        guard let values = try? executable.resourceValues(forKeys: [.isRegularFileKey]),
+              values.isRegularFile == true,
+              fileManager.isExecutableFile(atPath: executable.path)
+        else {
+            return false
+        }
+        return contains(bundleRoot, item: executable)
+    }
+
+    /// Probes standard macOS, iOS-on-Mac (`WrappedBundle`), and flat `.app` layouts directly via
+    /// bounded `O_NOFOLLOW` plist reads so no in-process `NSBundle` cache is populated or trusted.
+    private func resolveBundleMetadata(in bundleRoot: URL) -> (info: [String: Any], executableDirectory: URL)? {
+        let contentsURL = bundleRoot.appendingPathComponent(contentsDirectoryName, isDirectory: true)
+        if !isSymbolicLink(at: contentsURL),
+           let info = readInfoPlist(at: contentsURL.appendingPathComponent(infoPlistFileName, isDirectory: false))
+        {
+            return (info, contentsURL.appendingPathComponent(macOSDirectoryName, isDirectory: true))
+        }
+
+        let wrappedTarget = bundleRoot
+            .appendingPathComponent(wrappedBundleLinkName, isDirectory: false)
+            .resolvingSymlinksInPath()
+            .standardizedFileURL
+        if contains(bundleRoot, item: wrappedTarget),
+           let info = readInfoPlist(at: wrappedTarget.appendingPathComponent(infoPlistFileName, isDirectory: false))
+        {
+            return (info, wrappedTarget)
+        }
+
+        if let info = readInfoPlist(at: bundleRoot.appendingPathComponent(infoPlistFileName, isDirectory: false)) {
+            return (info, bundleRoot)
+        }
+        return nil
+    }
+
+    /// Reads and decodes a size-bounded dictionary `Info.plist` without following symlinks.
+    private func readInfoPlist(at plistURL: URL) -> [String: Any]? {
+        guard let data = readData(at: plistURL, maxBytes: infoPlistMaxBytes) else { return nil }
+        return (try? PropertyListSerialization.propertyList(from: data, options: [], format: nil)) as? [String: Any]
+    }
+
+    /// Accepts `APPL` bundles universally and limits `XPC!` solely to user-facing apps on the
+    /// SIP-sealed `/System/Applications/` volume (Apple ships `Passwords.app` with `XPC!`).
+    private func isAllowedPackageType(in info: [String: Any], bundleRoot: URL) -> Bool {
+        let packageType = info[applicationPackageTypeKey] as? String
+        if packageType == applicationPackageType {
+            return true
+        }
+        return packageType == systemXPCPackageType
+            && bundleRoot.path.hasPrefix(sealedSystemApplicationsPrefix)
+            && !plistBool(info[backgroundOnlyKey])
+            && !plistBool(info[uiElementKey])
+    }
+
+    /// Evaluates Info.plist boolean, numeric, and string flag encodings identically to Launch Services.
+    private func plistBool(_ value: Any?) -> Bool {
+        if let boolValue = value as? Bool {
+            return boolValue
+        }
+        if let numberValue = value as? NSNumber {
+            return numberValue.boolValue
+        }
+        if let stringValue = value as? String {
+            return truthyPlistStrings.contains(stringValue.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())
+        }
+        return false
+    }
+
+    /// Verifies `item` sits strictly inside `directory` after resolving symlinks so relative or link
+    /// components cannot escape the bundle root.
+    private func contains(_ directory: URL, item: URL) -> Bool {
         var relationship = FileManager.URLRelationship.other
-        try? fileManager.getRelationship(&relationship, ofDirectoryAt: url.resolvingSymlinksInPath(), toItemAt: executable)
-        return relationship == .contains
+        return (try? fileManager.getRelationship(&relationship, ofDirectoryAt: directory, toItemAt: item)) != nil
+            && relationship == .contains
     }
 
     public func createDirectory(at url: URL, withIntermediateDirectories createIntermediates: Bool, attributes: [FileAttributeKey: Any]?) throws {
