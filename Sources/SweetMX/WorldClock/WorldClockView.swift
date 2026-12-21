@@ -12,9 +12,7 @@ struct WorldClockView: View {
 
     @FocusState private var isSearchFocused: Bool
     @Environment(\.colorSchemeContrast) private var colorContrast
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.launcherSnapshotMode) private var snapshotMode
     @Environment(\.referenceDate) private var referenceDate
     @Environment(\.locale) private var locale
 
@@ -36,12 +34,6 @@ struct WorldClockView: View {
             increased: WorldClockTokens.Palette.increasedSurfaceScrimOpacity,
             contrast: colorContrast
         )
-    }
-
-    private var overlayBorderColor: Color {
-        colorContrast == .increased
-            ? WorldClockTokens.Palette.overlayCardBorderIncreased
-            : WorldClockTokens.Palette.overlayCardBorder
     }
 
     private var queryBinding: Binding<String> {
@@ -87,7 +79,7 @@ struct WorldClockView: View {
             bottomBar(homeClock: homeClock)
         }
         .frame(width: WorldClockTokens.Layout.panelSize.width, height: WorldClockTokens.Layout.panelSize.height)
-        .worldClockSurface(in: shape, reduceTransparency: reduceTransparency, scrimOpacity: surfaceScrimOpacity)
+        .panelGlassSurface(in: shape, scrimOpacity: surfaceScrimOpacity)
         .overlay {
             shape
                 .strokeBorder(
@@ -120,7 +112,7 @@ struct WorldClockView: View {
 
     private func topBar(homeClock: WorldClockDisplayedClock) -> some View {
         ZStack {
-            WorldClockDragHandle()
+            WindowDragHandle()
             HStack(spacing: WorldClockTokens.Layout.barSpacing) {
                 Image(systemName: WorldClockTokens.Symbol.search)
                     .font(WorldClockTokens.Typography.searchField)
@@ -247,11 +239,15 @@ struct WorldClockView: View {
         .fixedSize(horizontal: false, vertical: true)
         .overlayCardSurface(
             in: shape,
-            snapshotMode: snapshotMode,
-            reduceTransparency: reduceTransparency,
-            borderColor: overlayBorderColor
+            fill: WorldClockTokens.Palette.overlayCardFill,
+            borderColor: WorldClockTokens.Palette.overlayCardBorder,
+            increasedBorderColor: WorldClockTokens.Palette.overlayCardBorderIncreased
         )
-        .shadow(color: .black.opacity(0.24), radius: 14, y: 6)
+        .shadow(
+            color: .black.opacity(WorldClockTokens.Layout.overlayShadowOpacity),
+            radius: WorldClockTokens.Layout.overlayShadowRadius,
+            y: WorldClockTokens.Layout.overlayShadowY
+        )
         .padding(.leading, WorldClockTokens.Layout.dropdownOffsetX)
         .padding(.top, WorldClockTokens.Layout.dropdownOffsetY)
         .accessibilityIdentifier(WorldClockTokens.Identifier.searchResults)
@@ -338,7 +334,7 @@ struct WorldClockView: View {
 
     private func bottomBar(homeClock: WorldClockDisplayedClock) -> some View {
         ZStack {
-            WorldClockDragHandle()
+            WindowDragHandle()
             HStack(spacing: WorldClockTokens.Layout.barSpacing) {
                 Button {
                     model.isHomePickerPresented.toggle()
@@ -385,43 +381,5 @@ struct WorldClockView: View {
             .padding(.horizontal, WorldClockTokens.Layout.barHorizontalPadding)
         }
         .frame(height: WorldClockTokens.Layout.bottomBarHeight)
-    }
-}
-
-/// Transparent AppKit drag surface letting users reposition the floating World Clock panel by its chrome bars.
-private struct WorldClockDragHandle: NSViewRepresentable {
-    func makeNSView(context _: Context) -> DragView {
-        DragView()
-    }
-
-    func updateNSView(_: DragView, context _: Context) {}
-
-    final class DragView: NSView {
-        override func acceptsFirstMouse(for _: NSEvent?) -> Bool {
-            true
-        }
-
-        override func mouseDown(with event: NSEvent) {
-            window?.performDrag(with: event)
-        }
-    }
-}
-
-private extension View {
-    @ViewBuilder
-    func worldClockSurface(
-        in shape: RoundedRectangle,
-        reduceTransparency: Bool,
-        scrimOpacity: Double
-    ) -> some View {
-        if reduceTransparency {
-            background(DesignTokens.Palette.surfaceTint)
-        } else {
-            background(DesignTokens.Palette.surfaceTint.opacity(scrimOpacity))
-                .launcherGlass(
-                    .regular.tint(DesignTokens.Palette.surfaceTint.opacity(DesignTokens.Palette.surfaceTintOpacity)),
-                    in: shape
-                )
-        }
     }
 }

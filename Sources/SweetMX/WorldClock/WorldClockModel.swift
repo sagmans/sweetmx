@@ -93,18 +93,23 @@ final class WorldClockModel {
         return min(max(rounded, WorldClockTokens.Slider.minMinutes), WorldClockTokens.Slider.maxMinutes)
     }
 
+    /// Snapshots `autoupdatingCurrent` so a long-lived menu bar session reflects system timezone travel on reopen.
+    static func currentSystemTimeZone() -> TimeZone {
+        TimeZone(identifier: TimeZone.autoupdatingCurrent.identifier) ?? .autoupdatingCurrent
+    }
+
     /// Initializes the model from `preferences` and resolves the Home city for `homeTimeZone`.
     init(
         preferences: UserDefaults = .standard,
         now: Date = Date(),
-        homeTimeZone: TimeZone = .current
+        homeTimeZone: TimeZone = WorldClockModel.currentSystemTimeZone()
     ) {
         self.preferences = preferences
         liveDate = now
         self.homeTimeZone = homeTimeZone
 
         let savedHomeID = preferences.string(forKey: WorldClockDefaultsKey.homeCity)
-        let validHomeID = savedHomeID.flatMap { AppSettingsSnapshot.isValidWorldClockCityID($0) ? $0 : nil }
+        let validHomeID = savedHomeID.flatMap { WorldClockCatalog.isValidCityID($0) ? $0 : nil }
         preferredHomeCityID = validHomeID
         let resolvedHome = WorldClockCatalog.resolveHomeCity(for: homeTimeZone, preferredCityID: validHomeID)
         homeCity = resolvedHome
@@ -114,7 +119,7 @@ final class WorldClockModel {
     }
 
     /// Opens a fresh World Clock session, resetting preview scrubbing, transient search state, and Home resolution.
-    func open(now: Date = Date(), timeZone: TimeZone = .current) {
+    func open(now: Date = Date(), timeZone: TimeZone = WorldClockModel.currentSystemTimeZone()) {
         let wasPreviewing = isPreviewing
         isPresented = true
         liveDate = now

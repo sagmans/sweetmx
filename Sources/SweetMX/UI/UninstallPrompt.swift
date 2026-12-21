@@ -92,7 +92,7 @@ enum UninstallPrompt {
     /// press the destructive button; in the result view it reaches Done, the default button. Internal so
     /// tests can prove the key rules with synthetic events.
     static func handle(_ event: NSEvent, model: UninstallSheetModel) -> Bool {
-        let modifiers = event.modifierFlags.intersection(CopyClipShortcut.relevantModifiers)
+        let modifiers = event.modifierFlags.intersection(EditingShortcut.relevantModifiers)
         switch event.keyCode {
         case LauncherKeyCode.escape:
             model.close()

@@ -16,7 +16,7 @@ enum WorldClockKey: Equatable {
 }
 
 /// Borderless, non-activating floating panel hosting `WorldClockView`.
-final class WorldClockPanel: NSPanel {
+final class WorldClockPanel: NSPanel, KeyDroppingPanel {
     /// Character bound with Command to return keyboard focus to the city search field.
     private static let focusSearchKey = "f"
 
@@ -55,10 +55,10 @@ final class WorldClockPanel: NSPanel {
         acceptsMouseMovedEvents = true
     }
 
-    /// Maps key-down events into `WorldClockKey` intents while honoring `CopyClipShortcut.relevantModifiers`.
+    /// Maps key-down events into `WorldClockKey` intents while honoring `EditingShortcut.relevantModifiers`.
     static func worldClockKey(for event: NSEvent) -> WorldClockKey? {
         guard event.type == .keyDown else { return nil }
-        let held = event.modifierFlags.intersection(CopyClipShortcut.relevantModifiers)
+        let held = event.modifierFlags.intersection(EditingShortcut.relevantModifiers)
         switch event.keyCode {
         case LauncherKeyCode.escape:
             return .escape
@@ -69,11 +69,15 @@ final class WorldClockPanel: NSPanel {
         case LauncherKeyCode.returnKey, LauncherKeyCode.keypadEnter:
             return held.isEmpty ? .confirm : nil
         default:
-            guard held == .command,
-                  event.charactersIgnoringModifiers?.lowercased() == focusSearchKey
-            else { return nil }
-            return .focusSearch
+            return nil
         }
+    }
+
+    /// Returns true when `event` is an exact `⌘F` search-focus chord without extra modifiers.
+    static func isFocusSearchEquivalent(_ event: NSEvent) -> Bool {
+        guard event.type == .keyDown else { return false }
+        let held = event.modifierFlags.intersection(EditingShortcut.relevantModifiers)
+        return held == .command && event.charactersIgnoringModifiers?.lowercased() == focusSearchKey
     }
 
     /// Routes reserved panel keys before the field editor consumes them, skipping IME composition.
@@ -90,13 +94,16 @@ final class WorldClockPanel: NSPanel {
         super.sendEvent(event)
     }
 
-    /// Handles `⌘F` search focus and standard `EditingShortcut` chords in a menu-less agent app.
+    /// Handles `⌘F` search focus (outside IME composition) and standard `EditingShortcut` chords.
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         guard !dropsKeyEvents else { return false }
-        if Self.worldClockKey(for: event) == .focusSearch, keyHandler?(.focusSearch) == true {
+        if !hasActiveMarkedText(),
+           Self.isFocusSearchEquivalent(event),
+           keyHandler?(.focusSearch) == true
+        {
             return true
         }
-        if let shortcut = EditingShortcut.match(event), performEditingShortcut(shortcut) {
+        if EditingShortcut.dispatch(event, from: self) {
             return true
         }
         return super.performKeyEquivalent(with: event)
@@ -114,13 +121,5 @@ final class WorldClockPanel: NSPanel {
 
     private func hasActiveMarkedText() -> Bool {
         (firstResponder as? NSTextView)?.hasMarkedText() == true
-    }
-
-    private func performEditingShortcut(_ shortcut: EditingShortcut) -> Bool {
-        if NSApp.sendAction(shortcut.action, to: nil, from: self) {
-            return true
-        }
-        // Fallback when headless tests send equivalents to an off-screen panel that is not NSApp.keyWindow.
-        return NSApp.keyWindow !== self && firstResponder?.tryToPerform(shortcut.action, with: self) == true
     }
 }

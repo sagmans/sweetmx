@@ -150,30 +150,33 @@ final class AppStatusMenuController: NSObject, NSMenuDelegate {
         windowManagerMenu.refreshOnMenuOpen()
     }
 
+    /// Maps each global hotkey mode to its localized submenu title.
+    private func menuTitle(for mode: HotkeyMode) -> String {
+        switch mode {
+        case .application: MenuTitle.search
+        case .clipboard: MenuTitle.clipboard
+        case .scratchpad: MenuTitle.scratchpad
+        case .worldClock: MenuTitle.worldClock
+        }
+    }
+
     /// Rebuilds the Global Shortcuts submenu and publishes the updated spoken shortcut help text.
     func refreshShortcutMenu() {
         guard let item = statusItem?.menu?.item(withTitle: MenuTitle.shortcuts) else { return }
         let menu = NSMenu(title: MenuTitle.shortcuts)
         for mode in HotkeyMode.allCases {
-            let title: String = switch mode {
-            case .application: MenuTitle.search
-            case .clipboard: MenuTitle.clipboard
-            case .scratchpad: MenuTitle.scratchpad
-            case .worldClock: MenuTitle.worldClock
-            }
+            let title = menuTitle(for: mode)
             let modeItem = NSMenuItem(title: title, action: nil, keyEquivalent: "")
             modeItem.submenu = shortcutOptions(for: mode, title: title)
             menu.addItem(modeItem)
         }
         item.submenu = menu
 
-        let search = hotkeyManager.activePreset(for: .application)?.keyChord.symbolLabel ?? MenuTitle.noActiveShortcut
-        let clipboard = hotkeyManager.activePreset(for: .clipboard)?.keyChord.symbolLabel ?? MenuTitle.noActiveShortcut
-        let scratchpadShortcut = hotkeyManager.activePreset(for: .scratchpad)?.keyChord.symbolLabel ?? MenuTitle.noActiveShortcut
-        let worldClockShortcut = hotkeyManager.activePreset(for: .worldClock)?.keyChord.symbolLabel ?? MenuTitle.noActiveShortcut
-        actions.updateSearchShortcutHelp(
-            "\(MenuTitle.searchHelp) \(MenuTitle.search) \(search). \(MenuTitle.clipboard) \(clipboard). \(MenuTitle.scratchpad) \(scratchpadShortcut). \(MenuTitle.worldClock) \(worldClockShortcut)."
-        )
+        let summary = HotkeyMode.allCases.map { mode in
+            let label = hotkeyManager.activePreset(for: mode)?.keyChord.symbolLabel ?? MenuTitle.noActiveShortcut
+            return "\(menuTitle(for: mode)) \(label)."
+        }.joined(separator: " ")
+        actions.updateSearchShortcutHelp("\(MenuTitle.searchHelp) \(summary)")
     }
 
     // MARK: - Status Button & Badge

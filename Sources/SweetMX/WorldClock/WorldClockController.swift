@@ -20,6 +20,7 @@ final class WorldClockController: NSObject, NSWindowDelegate {
     private let logger = Logger(subsystem: LogSubsystem.name, category: WorldClockController.logCategory)
     private var closeTask: Task<Void, Never>?
     private var minuteTickerTask: Task<Void, Never>?
+    private var minuteTickerID: UUID?
 
     /// True while a World Clock session is logically open (turns false immediately when hide starts).
     var isVisible: Bool {
@@ -56,6 +57,7 @@ final class WorldClockController: NSObject, NSWindowDelegate {
     isolated deinit {
         closeTask?.cancel()
         minuteTickerTask?.cancel()
+        minuteTickerID = nil
     }
 
     /// Opens the panel when hidden or closes it when logically presented.
@@ -69,12 +71,9 @@ final class WorldClockController: NSObject, NSWindowDelegate {
 
     /// Cancels any pending close fade, resets to live mode on the active screen, and takes key focus.
     func show() {
-        closeTask?.cancel()
-        closeTask = nil
-        panel.ignoresMouseEvents = false
-        panel.dropsKeyEvents = false
+        panel.cancelCloseFade(&closeTask)
 
-        model.open(now: Date(), timeZone: .current)
+        model.open(now: Date(), timeZone: WorldClockModel.currentSystemTimeZone())
         guard positionPanel() else {
             logger.error("World Clock show failed: no screen available")
             hide()
@@ -92,16 +91,8 @@ final class WorldClockController: NSObject, NSWindowDelegate {
         model.close()
 
         guard panel.isVisible, closeTask == nil else { return }
-        let duration = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-            ? DesignTokens.Motion.reducedFade
-            : DesignTokens.Motion.closeDuration
-        panel.ignoresMouseEvents = true
-        panel.dropsKeyEvents = true
-        closeTask = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(duration))
-            guard let self, !Task.isCancelled else { return }
-            closeTask = nil
-            panel.orderOut(nil)
+        closeTask = panel.scheduleCloseFade { [weak self] in
+            self?.closeTask = nil
         }
     }
 
@@ -165,34 +156,39 @@ final class WorldClockController: NSObject, NSWindowDelegate {
 
     private func startMinuteTickerIfNeeded() {
         guard minuteTickerTask == nil else { return }
+        let tickerID = UUID()
+        minuteTickerID = tickerID
         minuteTickerTask = Task { [weak self] in
             while !Task.isCancelled {
                 let delay = Self.secondsUntilNextMinute(from: Date())
                 try? await Task.sleep(for: .seconds(delay))
-                guard let self, !Task.isCancelled, model.isPresented, !model.isPreviewing else {
+                guard let self,
+                      !Task.isCancelled,
+                      minuteTickerID == tickerID,
+                      model.isPresented,
+                      !model.isPreviewing
+                else {
                     break
                 }
                 model.tickLiveClock(now: Date())
             }
-            self?.minuteTickerTask = nil
+            if let self, minuteTickerID == tickerID {
+                minuteTickerTask = nil
+                minuteTickerID = nil
+            }
         }
     }
 
     private func stopMinuteTicker() {
         minuteTickerTask?.cancel()
         minuteTickerTask = nil
+        minuteTickerID = nil
     }
 
     @discardableResult
     private func positionPanel() -> Bool {
         guard let screen = screenProvider() else { return false }
-        let size = WorldClockTokens.Layout.panelSize
-        let area = screen.visibleFrame
-        let topEdge = area.maxY - area.height * DesignTokens.Layout.verticalAnchor
-        let origin = NSPoint(x: area.midX - size.width / 2, y: topEdge - size.height)
-        let clampedX = min(max(origin.x, area.minX), max(area.minX, area.maxX - size.width))
-        let clampedY = min(max(origin.y, area.minY), max(area.minY, area.maxY - size.height))
-        panel.setFrame(NSRect(origin: NSPoint(x: clampedX, y: clampedY), size: size), display: true)
+        panel.positionAnchored(on: screen, size: WorldClockTokens.Layout.panelSize)
         return true
     }
 }

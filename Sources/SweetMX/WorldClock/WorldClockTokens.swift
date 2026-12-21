@@ -34,6 +34,9 @@ enum WorldClockTokens {
         static let dropdownRowVerticalPadding: CGFloat = 6
         static let dropdownRowCornerRadius: CGFloat = 8
         static let dropdownRowSpacing: CGFloat = 2
+        static let dropdownTextSpacing: CGFloat = 1
+        static let dropdownBadgeHorizontalPadding: CGFloat = 6
+        static let dropdownBadgeVerticalPadding: CGFloat = 2
         static let homePickerWidth: CGFloat = 236
         static let homePickerMaxHeight: CGFloat = 220
         static let homePickerMinHeight: CGFloat = 120
@@ -42,7 +45,7 @@ enum WorldClockTokens {
         static let homePickerPadding: CGFloat = 6
         static let homePickerMargin: CGFloat = 12
         static let homePickerZIndexOffset: Double = 10
-        static let overlayShadowOpacity: Double = 0.25
+        static let overlayShadowOpacity: Double = 0.24
         static let overlayShadowRadius: CGFloat = 14
         static let overlayShadowY: CGFloat = 6
         static let noticeTopPadding: CGFloat = 10
@@ -59,8 +62,6 @@ enum WorldClockTokens {
         static let maxMinutes = 1425
         static let stepMinutes = 15
         static let minutesPerHour = 60
-        static let minutesPerDay = 1440
-        static let hoursPerDay = 24
     }
 
     /// Map canvas hit-testing, terminator sampling, dot proportions, and pin pill sizing.
@@ -99,7 +100,6 @@ enum WorldClockTokens {
         static let pillHomeIndicatorSize: CGFloat = 6
         static let pillHomeSpacing: CGFloat = 4
         static let pillRemoveButtonSize: CGFloat = 14
-        static let pillRemoveButtonInset: CGFloat = 4
         static let removeIconFontSize: CGFloat = 8
         static let pillBorderWidth: CGFloat = 0.75
         static let pillIncreasedBorderWidth: CGFloat = 1.25
@@ -121,8 +121,6 @@ enum WorldClockTokens {
 
     /// Dynamic Light, Dark, and Increase Contrast sRGB swatches aligned with SweetMX's glass palette.
     enum Palette {
-        private static let opaque: CGFloat = 1
-
         static let borderTint = DesignTokens.Palette.appTint
         static let cityDot = DesignTokens.Palette.appInk
         static let surfaceScrimOpacity: Double = 0.45
@@ -130,6 +128,8 @@ enum WorldClockTokens {
         static let meridianOpacity: Double = 0.36
         static let increasedMeridianOpacity: Double = 0.64
         static let badgeFillOpacity: Double = 0.16
+        static let noticeBorderOpacity: Double = 0.45
+        static let hoverDotRingOpacity: Double = 0.65
 
         /// Deep obsidian ocean in Dark Mode and soft slate mist in Light Mode.
         static let ocean = DesignTokens.Palette.dynamicColor(
@@ -137,10 +137,10 @@ enum WorldClockTokens {
             dark: (0.055, 0.060, 0.098)
         )
         /// Subtle solar-illuminated ocean wash clipped to the daylight hemisphere.
-        static let daylightOcean = Color(nsColor: DesignTokens.Palette.dynamicNSColor((
-            light: (0.86, 0.90, 0.95, opaque),
-            dark: (0.095, 0.110, 0.175, opaque)
-        )))
+        static let daylightOcean = DesignTokens.Palette.dynamicColor(
+            light: (0.86, 0.90, 0.95),
+            dark: (0.095, 0.110, 0.175)
+        )
         /// 2-hour longitude graticule meridians (`-150°` through `+150°`).
         static let meridian = DesignTokens.Palette.dynamicColor(
             light: (0.60, 0.66, 0.76),
@@ -167,15 +167,15 @@ enum WorldClockTokens {
             dark: (0.37, 0.40, 0.54)
         )
         /// Wide twilight glow surrounding the solar terminator curve.
-        static let terminatorGlow = Color(nsColor: DesignTokens.Palette.dynamicNSColor((
+        static let terminatorGlow = DesignTokens.Palette.dynamicColor((
             light: (0.88, 0.55, 0.05, 0.22),
             dark: (0.96, 0.62, 0.04, 0.26)
-        )))
+        ))
         /// Mid-width twilight halo framing the terminator core stroke.
-        static let terminatorHalo = Color(nsColor: DesignTokens.Palette.dynamicNSColor((
+        static let terminatorHalo = DesignTokens.Palette.dynamicColor((
             light: (0.86, 0.52, 0.04, 0.42),
             dark: (0.97, 0.66, 0.12, 0.48)
-        )))
+        ))
         /// Crisp solar terminator line separating day and night hemispheres.
         static let terminatorStroke = DesignTokens.Palette.dynamicColor(
             light: (0.80, 0.46, 0.02),
@@ -187,15 +187,15 @@ enum WorldClockTokens {
             dark: (0.961, 0.620, 0.043)
         )
         /// Soft amber halo behind the Home anchor dot.
-        static let homeDotHalo = Color(nsColor: DesignTokens.Palette.dynamicNSColor((
+        static let homeDotHalo = DesignTokens.Palette.dynamicColor((
             light: (0.84, 0.48, 0.02, 0.28),
             dark: (0.961, 0.620, 0.043, 0.34)
-        )))
+        ))
         /// Soft violet halo behind selected city anchor dots.
-        static let cityDotHalo = Color(nsColor: DesignTokens.Palette.dynamicNSColor((
+        static let cityDotHalo = DesignTokens.Palette.dynamicColor((
             light: (0.30, 0.25, 0.47, 0.24),
             dark: (0.78, 0.72, 0.98, 0.30)
-        )))
+        ))
         /// High-contrast ring separating anchor dots from surrounding ocean or land fills.
         static let dotRing = DesignTokens.Palette.dynamicColor(
             light: (0.99, 0.99, 1.0),
@@ -207,60 +207,60 @@ enum WorldClockTokens {
             dark: (0.82, 0.80, 0.96)
         )
         /// Hairline leader connecting displaced selected city pills back to their anchor dot.
-        static let leaderLine = Color(nsColor: DesignTokens.Palette.dynamicNSColor((
+        static let leaderLine = DesignTokens.Palette.dynamicColor((
             light: (0.30, 0.25, 0.47, 0.56),
             dark: (0.78, 0.72, 0.98, 0.60)
-        )))
+        ))
         /// Amber leader connecting a displaced Home pill back to the Home anchor dot.
-        static let homeLeaderLine = Color(nsColor: DesignTokens.Palette.dynamicNSColor((
+        static let homeLeaderLine = DesignTokens.Palette.dynamicColor((
             light: (0.80, 0.46, 0.02, 0.74),
             dark: (0.961, 0.620, 0.043, 0.76)
-        )))
+        ))
         /// Frosted pill backdrop keeping placed city labels legible over both day and night terrain.
-        static let pillFill = Color(nsColor: DesignTokens.Palette.dynamicNSColor((
+        static let pillFill = DesignTokens.Palette.dynamicColor((
             light: (0.98, 0.98, 0.995, 0.90),
             dark: (0.10, 0.10, 0.15, 0.88)
-        )))
+        ))
         /// Elevated pill backdrop on pointer hover.
-        static let pillHoveredFill = Color(nsColor: DesignTokens.Palette.dynamicNSColor((
+        static let pillHoveredFill = DesignTokens.Palette.dynamicColor((
             light: (1.0, 1.0, 1.0, 0.98),
             dark: (0.15, 0.14, 0.22, 0.97)
-        )))
+        ))
         /// Standard and high-contrast pill borders for selected cities.
-        static let pillBorder = Color(nsColor: DesignTokens.Palette.dynamicNSColor((
+        static let pillBorder = DesignTokens.Palette.dynamicColor((
             light: (0.30, 0.25, 0.47, 0.24),
             dark: (0.78, 0.72, 0.98, 0.28)
-        )))
-        static let pillBorderIncreased = Color(nsColor: DesignTokens.Palette.dynamicNSColor((
+        ))
+        static let pillBorderIncreased = DesignTokens.Palette.dynamicColor((
             light: (0.30, 0.25, 0.47, 0.68),
             dark: (0.78, 0.72, 0.98, 0.72)
-        )))
+        ))
         /// Warm amber borders distinguishing the Home city pill.
-        static let homePillBorder = Color(nsColor: DesignTokens.Palette.dynamicNSColor((
+        static let homePillBorder = DesignTokens.Palette.dynamicColor((
             light: (0.82, 0.48, 0.02, 0.52),
             dark: (0.961, 0.620, 0.043, 0.58)
-        )))
-        static let homePillBorderIncreased = Color(nsColor: DesignTokens.Palette.dynamicNSColor((
+        ))
+        static let homePillBorderIncreased = DesignTokens.Palette.dynamicColor((
             light: (0.82, 0.48, 0.02, 0.88),
             dark: (0.961, 0.620, 0.043, 0.92)
-        )))
+        ))
         /// Frosted card fill and hairline border for floating search dropdown, hover bar, and Home picker.
-        static let overlayCardFill = Color(nsColor: DesignTokens.Palette.dynamicNSColor((
+        static let overlayCardFill = DesignTokens.Palette.dynamicColor((
             light: (0.965, 0.955, 0.99, 0.985),
             dark: (0.11, 0.105, 0.165, 0.985)
-        )))
-        static let overlayCardBorder = Color(nsColor: DesignTokens.Palette.dynamicNSColor((
+        ))
+        static let overlayCardBorder = DesignTokens.Palette.dynamicColor((
             light: (0.30, 0.25, 0.47, 0.22),
             dark: (0.78, 0.72, 0.98, 0.24)
-        )))
-        static let overlayCardBorderIncreased = Color(nsColor: DesignTokens.Palette.dynamicNSColor((
+        ))
+        static let overlayCardBorderIncreased = DesignTokens.Palette.dynamicColor((
             light: (0.30, 0.25, 0.47, 0.64),
             dark: (0.78, 0.72, 0.98, 0.68)
-        )))
-        static let dropdownSelectionFill = Color(nsColor: DesignTokens.Palette.dynamicNSColor((
+        ))
+        static let dropdownSelectionFill = DesignTokens.Palette.dynamicColor((
             light: (0.42, 0.36, 0.62, 0.20),
             dark: (0.44, 0.36, 0.68, 0.40)
-        )))
+        ))
         static let liveBadgeDot = DesignTokens.Palette.dynamicColor(
             light: (0.12, 0.56, 0.28),
             dark: (0.29, 0.84, 0.49)
@@ -269,14 +269,14 @@ enum WorldClockTokens {
             light: (0.82, 0.48, 0.02),
             dark: (0.961, 0.620, 0.043)
         )
-        static let noticeBackground = Color(nsColor: DesignTokens.Palette.dynamicNSColor((
+        static let noticeBackground = DesignTokens.Palette.dynamicColor((
             light: (0.98, 0.93, 0.84, 0.96),
             dark: (0.22, 0.15, 0.07, 0.95)
-        )))
-        static let removeButtonFill = Color(nsColor: DesignTokens.Palette.dynamicNSColor((
+        ))
+        static let removeButtonFill = DesignTokens.Palette.dynamicColor((
             light: (0.30, 0.25, 0.47, 0.14),
             dark: (0.78, 0.72, 0.98, 0.20)
-        )))
+        ))
     }
 
     /// Typography shared across the World Clock top bar, map pills, overlays, and slider footer.
@@ -286,7 +286,6 @@ enum WorldClockTokens {
 
         static let searchField = Font.body
         static let statusBadge = Font.caption.weight(.medium).monospacedDigit()
-        static let resetButton = Font.caption.weight(.semibold)
         static let pinCity = Font.system(size: pinCityFontSize, weight: .semibold)
         static let pinTime = Font.system(size: pinCityFontSize, weight: .semibold).monospacedDigit()
         static let pinMeta = Font.system(size: pinMetaFontSize, weight: .medium)
@@ -318,7 +317,6 @@ enum WorldClockTokens {
         static let resetAuto = "arrow.counterclockwise"
         static let warning = DesignTokens.Symbol.warning
         static let addPin = "plus.circle.fill"
-        static let chevronDown = "chevron.down"
     }
 
     /// Accessibility identifiers pinned for UI automation and tests.

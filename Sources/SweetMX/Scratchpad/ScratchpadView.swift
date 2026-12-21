@@ -13,7 +13,6 @@ struct ScratchpadView: View {
     let onAttachTextView: (ScratchpadTextView) -> Void
 
     @Environment(\.colorSchemeContrast) private var colorContrast
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     /// Escalates hairline opacity under Increase Contrast for clear panel edges over busy backdrops.
     private var hairlineOpacity: Double {
@@ -65,7 +64,7 @@ struct ScratchpadView: View {
         #if DEBUG
             .coordinateSpace(name: ScratchpadDogfoodFrameRegistry.coordinateSpaceName)
         #endif
-            .scratchpadSurface(in: shape, reduceTransparency: reduceTransparency, scrimOpacity: surfaceScrimOpacity)
+            .panelGlassSurface(in: shape, scrimOpacity: surfaceScrimOpacity)
             .overlay {
                 shape
                     .strokeBorder(
@@ -216,45 +215,7 @@ private struct ScratchpadFooterBar: View {
     }
 }
 
-/// Transparent AppKit drag surface backing the borderless panel's top header strip.
-private struct WindowDragHandle: NSViewRepresentable {
-    func makeNSView(context _: Context) -> DragSurfaceView {
-        DragSurfaceView()
-    }
-
-    func updateNSView(_: DragSurfaceView, context _: Context) {}
-
-    final class DragSurfaceView: NSView {
-        /// Lets users drag the non-activating floating panel on the first press without focusing it first.
-        override func acceptsFirstMouse(for _: NSEvent?) -> Bool {
-            true
-        }
-
-        override func mouseDown(with event: NSEvent) {
-            window?.performDrag(with: event)
-        }
-    }
-}
-
 private extension View {
-    /// Applies Liquid Glass with a calm readability scrim, or a solid surface under Reduce Transparency.
-    @ViewBuilder
-    func scratchpadSurface(
-        in shape: RoundedRectangle,
-        reduceTransparency: Bool,
-        scrimOpacity: Double
-    ) -> some View {
-        if reduceTransparency {
-            background(DesignTokens.Palette.surfaceTint)
-        } else {
-            background(DesignTokens.Palette.surfaceTint.opacity(scrimOpacity))
-                .launcherGlass(
-                    .regular.tint(DesignTokens.Palette.surfaceTint.opacity(DesignTokens.Palette.surfaceTintOpacity)),
-                    in: shape
-                )
-        }
-    }
-
     /// Tags chrome elements with their production accessibility identifier (and debug geometry probe when active).
     @ViewBuilder
     func scratchpadChrome(_ identifier: String) -> some View {

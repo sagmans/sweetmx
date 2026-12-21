@@ -75,9 +75,6 @@ final class ScratchpadController: NSObject, NSWindowDelegate, InProcessPasteTarg
     /// Lazily creates the panel, re-checks any prior safety/corrupt lock, positions on the active display,
     /// and focuses the editor immediately.
     func show() {
-        closeTask?.cancel()
-        closeTask = nil
-
         if !didStartInitialLoad {
             didStartInitialLoad = true
             model.loadInitialAsync()
@@ -87,8 +84,7 @@ final class ScratchpadController: NSObject, NSWindowDelegate, InProcessPasteTarg
 
         let activePanel = ensurePanel()
         // Re-enable input in case `show()` cancels an in-flight close fade.
-        activePanel.ignoresMouseEvents = false
-        activePanel.dropsKeyEvents = false
+        activePanel.cancelCloseFade(&closeTask)
 
         // Commit any debounced drag/resize before repositioning so a quick summon within 250 ms never snaps back.
         flushPendingFrameSave()
@@ -111,17 +107,8 @@ final class ScratchpadController: NSObject, NSWindowDelegate, InProcessPasteTarg
         model.isPresented = false
 
         guard let activePanel = panel, activePanel.isVisible, closeTask == nil else { return }
-        let duration = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-            ? DesignTokens.Motion.reducedFade
-            : DesignTokens.Motion.closeDuration
-        // Ignore pointer/key input while fading out so closing panels never swallow typing or clicks.
-        activePanel.ignoresMouseEvents = true
-        activePanel.dropsKeyEvents = true
-        closeTask = Task { [weak self, weak activePanel] in
-            try? await Task.sleep(for: .seconds(duration))
-            guard let self, !Task.isCancelled else { return }
-            closeTask = nil
-            activePanel?.orderOut(nil)
+        closeTask = activePanel.scheduleCloseFade { [weak self] in
+            self?.closeTask = nil
         }
     }
 

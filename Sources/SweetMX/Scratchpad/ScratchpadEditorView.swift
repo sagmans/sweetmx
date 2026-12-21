@@ -45,7 +45,7 @@ enum ScratchpadShortcut {
     /// Matches exact modifier flags so unrelated Command chords fall through untouched.
     static func match(_ event: NSEvent) -> ScratchpadShortcut? {
         guard event.type == .keyDown else { return nil }
-        let held = event.modifierFlags.intersection(CopyClipShortcut.relevantModifiers)
+        let held = event.modifierFlags.intersection(EditingShortcut.relevantModifiers)
         if held == .command,
            event.keyCode == LauncherKeyCode.returnKey || event.keyCode == LauncherKeyCode.keypadEnter
         {

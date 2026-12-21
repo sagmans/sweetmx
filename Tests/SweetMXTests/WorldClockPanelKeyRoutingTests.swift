@@ -164,8 +164,24 @@ final class WorldClockPanelKeyRoutingTests: XCTestCase {
         XCTAssertEqual(controller.model.searchFocusNonce, initialNonce + 1)
         XCTAssertFalse(controller.model.isHomePickerPresented)
 
-        controller.panel.sendEvent(cmdF)
-        XCTAssertEqual(controller.model.searchFocusNonce, initialNonce + 2)
+        let optCmdF = try keyEvent(KeyFixture.focusKeyCode, characters: "f", modifiers: [.command, .option])
+        XCTAssertFalse(controller.panel.performKeyEquivalent(with: optCmdF))
+        XCTAssertEqual(controller.model.searchFocusNonce, initialNonce + 1)
+
+        // Defer `⌘F` while IME composition holds active marked text on the first responder.
+        let textView = NSTextView(frame: NSRect(x: 0, y: 0, width: 120, height: 24))
+        let container = NSView(frame: NSRect(x: 0, y: 0, width: 120, height: 24))
+        container.addSubview(textView)
+        controller.panel.contentView = container
+        XCTAssertTrue(controller.panel.makeFirstResponder(textView))
+        textView.setMarkedText(
+            "あ",
+            selectedRange: NSRange(location: 0, length: 1),
+            replacementRange: NSRange(location: NSNotFound, length: 0)
+        )
+        XCTAssertTrue(textView.hasMarkedText())
+        XCTAssertFalse(controller.panel.performKeyEquivalent(with: cmdF))
+        XCTAssertEqual(controller.model.searchFocusNonce, initialNonce + 1)
     }
 
     func testEditingShortcutsDispatchToFirstResponder() throws {
@@ -212,10 +228,12 @@ final class WorldClockPanelKeyRoutingTests: XCTestCase {
         XCTAssertFalse(controller.panel.dropsKeyEvents)
         XCTAssertFalse(controller.panel.ignoresMouseEvents)
 
-        // Wait past closeDuration to prove the cancelled fade did not order out the reopened panel.
+        // Wait past closeDuration to prove the cancelled fade did not order out the reopened panel
+        // and the cancelled ticker task did not clear the replacement ticker handle.
         try await Task.sleep(for: KeyFixture.closeSettleWait)
         XCTAssertTrue(controller.isVisible)
         XCTAssertTrue(controller.panel.isVisible)
+        XCTAssertTrue(controller.isMinuteTickerRunning)
         XCTAssertFalse(controller.panel.dropsKeyEvents)
         XCTAssertFalse(controller.panel.ignoresMouseEvents)
     }

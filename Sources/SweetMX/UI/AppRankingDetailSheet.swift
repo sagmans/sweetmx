@@ -70,7 +70,7 @@ enum AppRankingDetailSheet {
         case LauncherKeyCode.returnKey, LauncherKeyCode.keypadEnter:
             // Ignore auto-repeated Return presses or modified chords so held keys never dismiss unintentionally.
             guard !event.isARepeat else { return true }
-            guard event.modifierFlags.isDisjoint(with: CopyClipShortcut.relevantModifiers) else { return false }
+            guard event.modifierFlags.isDisjoint(with: EditingShortcut.relevantModifiers) else { return false }
             parent.endSheet(sheet, returnCode: .OK)
             return true
         default:

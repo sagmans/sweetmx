@@ -3,6 +3,7 @@
 // Centralizes `launcherSnapshotMode` substitutions so snapshot tests replace live backdrop sampling
 // uniformly across every panel, button, and selection capsule.
 
+import AppKit
 import SwiftUI
 
 /// Process-wide fallbacks for views that were not given caches. Held once, because a default built
@@ -137,6 +138,79 @@ private struct PanelPresentationModifier: ViewModifier {
     }
 }
 
+/// Transparent AppKit drag surface backing floating borderless SweetMX panel bars.
+struct WindowDragHandle: NSViewRepresentable {
+    func makeNSView(context _: Context) -> DragSurfaceView {
+        DragSurfaceView()
+    }
+
+    func updateNSView(_: DragSurfaceView, context _: Context) {}
+
+    /// AppKit view enabling first-click drag without stealing activation from the foreground app.
+    final class DragSurfaceView: NSView {
+        /// Lets users drag a non-activating floating panel on the first press without focusing it first.
+        override func acceptsFirstMouse(for _: NSEvent?) -> Bool {
+            true
+        }
+
+        override func mouseDown(with event: NSEvent) {
+            window?.performDrag(with: event)
+        }
+    }
+}
+
+/// Applies Liquid Glass with a calm readability scrim, or a solid surface under Reduce Transparency.
+private struct PanelGlassSurface<S: Shape>: ViewModifier {
+    let shape: S
+    let scrimOpacity: Double
+
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
+    func body(content: Content) -> some View {
+        if reduceTransparency {
+            content.background(DesignTokens.Palette.surfaceTint)
+        } else {
+            content
+                .background(DesignTokens.Palette.surfaceTint.opacity(scrimOpacity))
+                .launcherGlass(
+                    .regular.tint(DesignTokens.Palette.surfaceTint.opacity(DesignTokens.Palette.surfaceTintOpacity)),
+                    in: shape
+                )
+        }
+    }
+}
+
+/// Applies a frosted overlay card surface that swaps cleanly to opaque fills in snapshot or Reduce Transparency mode.
+private struct OverlayCardSurface<S: InsettableShape>: ViewModifier {
+    let shape: S
+    let fill: Color
+    let borderColor: Color
+    let increasedBorderColor: Color
+
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.colorSchemeContrast) private var colorContrast
+
+    private var activeBorderColor: Color {
+        colorContrast == .increased ? increasedBorderColor : borderColor
+    }
+
+    func body(content: Content) -> some View {
+        let base = content
+            .background(fill, in: shape)
+            .overlay {
+                shape
+                    .strokeBorder(activeBorderColor, lineWidth: DesignTokens.Metrics.hairline)
+                    .allowsHitTesting(false)
+            }
+        if reduceTransparency {
+            base
+        } else {
+            // Preserve the card's own opaque background under `launcherSnapshotMode` instead of overwriting it.
+            base.launcherGlass(.regular, in: shape, snapshotFill: .clear)
+        }
+    }
+}
+
 extension View {
     /// Glass in `shape`, swapped for `snapshotFill` when the environment asks for stable snapshots.
     func launcherGlass(
@@ -155,5 +229,25 @@ extension View {
     /// Applies SweetMX's shared reduce-motion-aware panel open/close scale and opacity transitions.
     func panelPresentation(isPresented: Bool) -> some View {
         modifier(PanelPresentationModifier(isPresented: isPresented))
+    }
+
+    /// Applies SweetMX's floating-panel Liquid Glass backdrop with adaptive readability scrimming.
+    func panelGlassSurface(in shape: some Shape, scrimOpacity: Double) -> some View {
+        modifier(PanelGlassSurface(shape: shape, scrimOpacity: scrimOpacity))
+    }
+
+    /// Applies SweetMX's frosted overlay card surface with contrast-aware hairline borders.
+    func overlayCardSurface(
+        in shape: some InsettableShape,
+        fill: Color,
+        borderColor: Color,
+        increasedBorderColor: Color
+    ) -> some View {
+        modifier(OverlayCardSurface(
+            shape: shape,
+            fill: fill,
+            borderColor: borderColor,
+            increasedBorderColor: increasedBorderColor
+        ))
     }
 }

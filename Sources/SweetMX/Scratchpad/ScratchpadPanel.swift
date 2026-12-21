@@ -7,7 +7,7 @@
 import AppKit
 
 /// Floating Liquid Glass panel container for Quick Scratchpad.
-final class ScratchpadPanel: NSPanel {
+final class ScratchpadPanel: NSPanel, KeyDroppingPanel {
     /// Invoked when the user presses `Esc` outside an active IME marked-text composition.
     var onEscape: (() -> Void)?
     /// Drops stray key events during the brief close fade so closed panels never consume typing.
@@ -61,9 +61,7 @@ final class ScratchpadPanel: NSPanel {
     /// Routes standard editing chords (`⌘A/C/V/X/Z/⇧Z`) and Markdown formatting chords (`⌘B/I/E/⇧X/⏎`).
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         guard !dropsKeyEvents else { return false }
-        if let shortcut = EditingShortcut.match(event),
-           NSApp.sendAction(shortcut.action, to: nil, from: self)
-        {
+        if EditingShortcut.dispatch(event, from: self) {
             return true
         }
         if let textView = firstResponder as? ScratchpadTextView,

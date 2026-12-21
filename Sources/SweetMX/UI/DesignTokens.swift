@@ -134,12 +134,15 @@ enum DesignTokens {
             }
         }
 
+        /// Dynamic appearance-aware sRGB `Color` matching display-profile-independent RGBA swatches.
+        static func dynamicColor(_ swatch: DesignTokens.DynamicRGBA) -> Color {
+            Color(nsColor: dynamicNSColor(swatch))
+        }
+
         /// A color that resolves to one of two fixed opaque sRGB values by appearance, so snapshots stay stable
         /// and the palette does not depend on the display profile.
         static func dynamicColor(light: (CGFloat, CGFloat, CGFloat), dark: (CGFloat, CGFloat, CGFloat)) -> Color {
-            Color(nsColor: dynamicNSColor(
-                (light: (light.0, light.1, light.2, fixedAlpha), dark: (dark.0, dark.1, dark.2, fixedAlpha))
-            ))
+            dynamicColor((light: (light.0, light.1, light.2, fixedAlpha), dark: (dark.0, dark.1, dark.2, fixedAlpha)))
         }
 
         /// Badge color per clip kind. The switch has no default so a new kind fails to compile here

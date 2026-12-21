@@ -88,7 +88,7 @@ enum ClipboardRemovalPrompt {
                     // A Return held before opening the sheet must not confirm it.
                     guard !event.isARepeat else { return true }
                     // Modified Return chords (such as copy) must not confirm deletion.
-                    guard event.modifierFlags.isDisjoint(with: CopyClipShortcut.relevantModifiers) else { return false }
+                    guard event.modifierFlags.isDisjoint(with: EditingShortcut.relevantModifiers) else { return false }
                     confirm(sheet)
                     return true
                 default:

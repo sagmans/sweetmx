@@ -19,8 +19,6 @@ struct WorldClockMapView: View {
     @Environment(\.locale) private var locale
     @Environment(\.colorSchemeContrast) private var colorContrast
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-    @Environment(\.launcherSnapshotMode) private var snapshotMode
 
     private var projection: WorldClockProjection {
         WorldClockProjection()
@@ -32,12 +30,6 @@ struct WorldClockMapView: View {
             increased: WorldClockTokens.Palette.increasedMeridianOpacity,
             contrast: colorContrast
         )
-    }
-
-    private var overlayBorderColor: Color {
-        colorContrast == .increased
-            ? WorldClockTokens.Palette.overlayCardBorderIncreased
-            : WorldClockTokens.Palette.overlayCardBorder
     }
 
     var body: some View {
@@ -367,9 +359,9 @@ struct WorldClockMapView: View {
         .padding(.vertical, WorldClockTokens.Map.hoverPreviewVerticalPadding)
         .overlayCardSurface(
             in: shape,
-            snapshotMode: snapshotMode,
-            reduceTransparency: reduceTransparency,
-            borderColor: overlayBorderColor
+            fill: WorldClockTokens.Palette.overlayCardFill,
+            borderColor: WorldClockTokens.Palette.overlayCardBorder,
+            increasedBorderColor: WorldClockTokens.Palette.overlayCardBorderIncreased
         )
         .padding(.bottom, WorldClockTokens.Map.hoverPreviewBottomMargin)
         .frame(width: size.width, height: size.height, alignment: .bottom)
@@ -446,9 +438,9 @@ struct WorldClockMapView: View {
         .frame(width: width)
         .overlayCardSurface(
             in: shape,
-            snapshotMode: snapshotMode,
-            reduceTransparency: reduceTransparency,
-            borderColor: overlayBorderColor
+            fill: WorldClockTokens.Palette.overlayCardFill,
+            borderColor: WorldClockTokens.Palette.overlayCardBorder,
+            increasedBorderColor: WorldClockTokens.Palette.overlayCardBorderIncreased
         )
         .shadow(
             color: .black.opacity(WorldClockTokens.Layout.overlayShadowOpacity),
@@ -786,30 +778,6 @@ private final class LandPathCache {
         cachedSize = size
         cachedPath = rebuilt
         return rebuilt
-    }
-}
-
-extension View {
-    /// Applies a frosted overlay card surface that swaps cleanly to opaque fills in snapshot or
-    /// Reduce Transparency mode.
-    @ViewBuilder
-    func overlayCardSurface(
-        in shape: some InsettableShape,
-        snapshotMode: Bool,
-        reduceTransparency: Bool,
-        borderColor: Color
-    ) -> some View {
-        let base = background(WorldClockTokens.Palette.overlayCardFill, in: shape)
-            .overlay {
-                shape
-                    .strokeBorder(borderColor, lineWidth: DesignTokens.Metrics.hairline)
-                    .allowsHitTesting(false)
-            }
-        if snapshotMode || reduceTransparency {
-            base
-        } else {
-            base.glassEffect(.regular, in: shape)
-        }
     }
 }
 

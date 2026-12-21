@@ -97,11 +97,8 @@ final class LauncherController: NSObject, NSWindowDelegate {
     func show(mode: SearchMode?) {
         cancelConfirmation()
         // A reopen during the close motion must not be undone by the pending order-out.
-        closeTask?.cancel()
-        closeTask = nil
+        panel.cancelCloseFade(&closeTask)
         cancelPendingResize()
-        panel.ignoresMouseEvents = false
-        panel.dropsKeyEvents = false
         let activeTarget = inProcessPasteTargetProvider?().flatMap { $0.isActivePasteTarget ? $0 : nil }
         returnFocusTarget = activeTarget
         model.show(mode: mode, inProcessPasteTarget: activeTarget)
@@ -126,18 +123,10 @@ final class LauncherController: NSObject, NSWindowDelegate {
         model.hide()
         if panel.isVisible, closeTask == nil {
             // The model's close state drives the fade; the window must outlive it, or the motion is never seen.
-            let duration = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-                ? DesignTokens.Motion.reducedFade
-                : DesignTokens.Motion.closeDuration
-            // The fade keeps the panel key, so without this a second Return would replay the clip and typing
-            // would start a search in a hidden field. Keys are swallowed in `handle`; clicks are dropped here.
-            panel.ignoresMouseEvents = true
-            panel.dropsKeyEvents = true
-            closeTask = Task { [weak self] in
-                try? await Task.sleep(for: .seconds(duration))
-                guard let self, !Task.isCancelled else { return }
+            // Keys are swallowed in `handle`; clicks and stray typing are suppressed during close fade.
+            closeTask = panel.scheduleCloseFade { [weak self] in
+                guard let self else { return }
                 closeTask = nil
-                panel.orderOut(nil)
                 // After the fade, so the preview does not blank while it is still visible.
                 let removals = model.clips.removalsFinished
                 imageCache.releaseHidden(clipsWereRemoved: removals != removalsReleased)
@@ -308,15 +297,7 @@ final class LauncherController: NSObject, NSWindowDelegate {
     @discardableResult
     private func resizeAndPosition(on current: NSScreen? = nil) -> Bool {
         guard let screen = current ?? NSScreen.activeUnderPointer else { return false }
-        let size = Self.panelSize(for: model.mode)
-        let area = screen.visibleFrame
-        // Screen coordinates grow upward, so the anchor is measured down from the top of the area.
-        let topEdge = area.maxY - area.height * DesignTokens.Layout.verticalAnchor
-        let origin = NSPoint(x: area.midX - size.width / 2, y: topEdge - size.height)
-        // Clamp so a small screen or a low anchor never leaves part of the panel off screen.
-        let clampedX = min(max(origin.x, area.minX), max(area.minX, area.maxX - size.width))
-        let clampedY = min(max(origin.y, area.minY), max(area.minY, area.maxY - size.height))
-        panel.setFrame(NSRect(origin: NSPoint(x: clampedX, y: clampedY), size: size), display: true)
+        panel.positionAnchored(on: screen, size: Self.panelSize(for: model.mode))
         return true
     }
 }

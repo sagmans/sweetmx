@@ -27,14 +27,66 @@ enum LauncherKeyCode {
     static let keypadEnter: UInt16 = 76
 }
 
+/// Floating panels that suspend keyboard and pointer input while fading out.
+protocol KeyDroppingPanel: NSPanel {
+    /// Suspends key dispatch during close fade so dismissing windows cannot intercept typing.
+    var dropsKeyEvents: Bool { get set }
+}
+
+extension NSPanel {
+    /// Fade duration matched to Reduce Motion so closing windows never outlive their SwiftUI transition.
+    static func closeFadeDuration() -> Double {
+        NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+            ? DesignTokens.Motion.reducedFade
+            : DesignTokens.Motion.closeDuration
+    }
+
+    /// Anchors a floating panel horizontally centered on `screen` at `verticalAnchor` from the top edge.
+    func positionAnchored(
+        on screen: NSScreen,
+        size: NSSize,
+        verticalAnchor: CGFloat = DesignTokens.Layout.verticalAnchor
+    ) {
+        let area = screen.visibleFrame
+        // Screen coordinates grow upward, so the anchor is measured down from the top of the area.
+        let topEdge = area.maxY - area.height * verticalAnchor
+        let origin = NSPoint(x: area.midX - size.width / 2, y: topEdge - size.height)
+        // Clamp so a small screen or low anchor never leaves part of the panel off screen.
+        let clampedX = min(max(origin.x, area.minX), max(area.minX, area.maxX - size.width))
+        let clampedY = min(max(origin.y, area.minY), max(area.minY, area.maxY - size.height))
+        setFrame(NSRect(origin: NSPoint(x: clampedX, y: clampedY), size: size), display: true)
+    }
+}
+
+extension KeyDroppingPanel {
+    /// Cancels an in-flight close fade and re-enables keyboard and pointer interaction for reuse.
+    func cancelCloseFade(_ closeTask: inout Task<Void, Never>?) {
+        closeTask?.cancel()
+        closeTask = nil
+        ignoresMouseEvents = false
+        dropsKeyEvents = false
+    }
+
+    /// Disables input immediately and orders out the panel once the close animation completes.
+    func scheduleCloseFade(onOrderOut: @escaping @MainActor () -> Void = {}) -> Task<Void, Never> {
+        let duration = NSPanel.closeFadeDuration()
+        ignoresMouseEvents = true
+        dropsKeyEvents = true
+        return Task { [weak self] in
+            try? await Task.sleep(for: .seconds(duration))
+            guard let self, !Task.isCancelled else { return }
+            orderOut(nil)
+            onOrderOut()
+        }
+    }
+}
+
 /// The copy-clip key chord (Option-Return). One definition is shared by the panel's key routing and the
 /// row and footer hints that advertise it, so the chord the panel reserves and the chord the hints name
 /// cannot drift.
 enum CopyClipShortcut {
     static let key = "\r"
     static let modifiers: NSEvent.ModifierFlags = .option
-    /// Masks out non-chord flags (Caps Lock, Fn, numeric pad) so stray hardware bits cannot break matching.
-    static let relevantModifiers: NSEvent.ModifierFlags = [.command, .control, .option, .shift]
 }
 
 /// A standard editing chord and the responder action it stands for.
@@ -50,6 +102,9 @@ struct EditingShortcut: Equatable {
     /// text view answers to these standard names.
     private static let undoAction = Selector(("undo:"))
     private static let redoAction = Selector(("redo:"))
+
+    /// Masks out non-chord flags (Caps Lock, Fn, numeric pad) so stray hardware bits cannot break matching.
+    static let relevantModifiers: NSEvent.ModifierFlags = [.command, .control, .option, .shift]
 
     /// Exactly the chords the search field needs. Anything else, including other Command chords, must
     /// fall through so global hotkeys and the clipboard context menu keep working.
@@ -67,8 +122,17 @@ struct EditingShortcut: Equatable {
     static func match(_ event: NSEvent) -> EditingShortcut? {
         guard event.type == .keyDown,
               let key = event.charactersIgnoringModifiers?.lowercased() else { return nil }
-        let held = event.modifierFlags.intersection(CopyClipShortcut.relevantModifiers)
+        let held = event.modifierFlags.intersection(relevantModifiers)
         return all.first { $0.key == key && $0.modifiers == held }
+    }
+
+    /// Dispatches a matched editing chord to the key responder chain, with an off-screen fallback for headless tests.
+    static func dispatch(_ event: NSEvent, from window: NSWindow) -> Bool {
+        guard let shortcut = match(event) else { return false }
+        if NSApp.sendAction(shortcut.action, to: nil, from: window) {
+            return true
+        }
+        return NSApp.keyWindow !== window && window.firstResponder?.tryToPerform(shortcut.action, with: window) == true
     }
 }
 
@@ -76,7 +140,7 @@ struct EditingShortcut: Equatable {
 ///
 /// Non-activating, so opening it does not pull SweetMX to the front of the other apps, which keeps
 /// the app that will receive a paste focused. It can still become key, so the search field takes typing.
-final class LauncherPanel: NSPanel {
+final class LauncherPanel: NSPanel, KeyDroppingPanel {
     /// Match the Command-modified letter for layouts that remap keys while Command is held.
     private static let deleteClipKey = "d"
     /// Same reason as `deleteClipKey`: the character, not the key code, so remapped layouts still work.
@@ -131,7 +195,7 @@ final class LauncherPanel: NSPanel {
     /// cannot turn a copy into a paste. Arrow events also carry non-modifier flags that we ignore here.
     static func launcherKey(for event: NSEvent) -> LauncherKey? {
         guard event.type == .keyDown else { return nil }
-        let held = event.modifierFlags.intersection(CopyClipShortcut.relevantModifiers)
+        let held = event.modifierFlags.intersection(EditingShortcut.relevantModifiers)
         switch event.keyCode {
         case LauncherKeyCode.escape: return .escape
         case LauncherKeyCode.upArrow: return held.isEmpty ? .up : nil
@@ -190,8 +254,7 @@ final class LauncherPanel: NSPanel {
     /// cannot perform is declined, so it still reaches `super` and other handlers.
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         if !dropsKeyEvents,
-           let shortcut = EditingShortcut.match(event),
-           NSApp.sendAction(shortcut.action, to: nil, from: self)
+           EditingShortcut.dispatch(event, from: self)
         {
             return true
         }
