@@ -19,7 +19,7 @@ enum AppDirectoryFixture {
         static let main = ["Google Chrome", "Slack"]
     }
 
-    /// URLs match `ApplicationIndexer.searchPaths(homeDirectory:)` directory-flag conventions so
+    /// URLs match `ApplicationScanRoots.defaultURLs(homeDirectory:)` directory-flag conventions so
     /// `MockFileSystem.directoryContents` dictionary lookups match the production scan roots.
     static let applicationsURL = URL(fileURLWithPath: Path.applications)
     static let systemApplicationsURL = URL(fileURLWithPath: Path.systemApplications)

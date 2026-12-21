@@ -49,6 +49,24 @@ private nonisolated struct ApplicationIndexCache: Codable {
     let entries: [CachedApplication]
 }
 
+/// Cached per-root scan entry storing its symlink-resolved path and directness rank so scoped
+/// refreshes deduplicate across roots without re-statting unchanged folders.
+private nonisolated struct ScannedApplication {
+    enum DirectnessRank: Int, Comparable {
+        case symlinkAlias = 0
+        case nonSymlinkEntry = 1
+        case canonicalPath = 2
+
+        static func < (lhs: Self, rhs: Self) -> Bool {
+            lhs.rawValue < rhs.rawValue
+        }
+    }
+
+    let info: ApplicationInfo
+    let canonicalPath: String
+    let directnessRank: DirectnessRank
+}
+
 /// Scans run on private dispatch queues, so the type opts out of default main-actor isolation.
 /// `@unchecked Sendable` is safe because `applications`, `revision`, and `lastScanWasComplete` are
 /// only touched through `applicationsQueue`, `pendingRefresh` and per-root results only on
@@ -61,6 +79,7 @@ final nonisolated class ApplicationIndexer: @unchecked Sendable {
     private struct PendingRefresh {
         var scope: ApplicationRefreshScope
         var workItem: DispatchWorkItem
+        var fireTime: DispatchTime
         let deadline: DispatchTime
     }
 
@@ -84,7 +103,7 @@ final nonisolated class ApplicationIndexer: @unchecked Sendable {
     private var pendingRefresh: PendingRefresh?
     /// Last scan result per root scan path, so a folder event rescans only its own root and
     /// rebuilds the full list from the others' cached results.
-    private var rootApplications: [String: [ApplicationInfo]] = [:]
+    private var rootApplications: [String: [ScannedApplication]] = [:]
     /// Completeness flag paired per root with `rootApplications` on `scanQueue`.
     private var rootComplete: [String: Bool] = [:]
     /// Quiet window before rescanning after the last relevant FSEvent in a copy or install burst.
@@ -180,7 +199,27 @@ final nonisolated class ApplicationIndexer: @unchecked Sendable {
             let now = DispatchTime.now()
             let mergedScope = pendingRefresh?.scope.merging(scope) ?? scope
             let deadlineLimit = pendingRefresh?.deadline ?? (now + maximumRefreshDelay)
+
+            // Flush immediately once the burst ceiling expires so continuous writes never push it further out.
+            if now >= deadlineLimit {
+                pendingRefresh?.workItem.cancel()
+                pendingRefresh = nil
+                publishScan(scope: mergedScope, completion: nil)
+                return
+            }
+
             let fireTime = min(now + refreshDelay, deadlineLimit)
+
+            // When an already-queued refresh lands no later than the new window, widen its scope in place.
+            if let existing = pendingRefresh, existing.fireTime >= fireTime {
+                pendingRefresh = PendingRefresh(
+                    scope: mergedScope,
+                    workItem: existing.workItem,
+                    fireTime: existing.fireTime,
+                    deadline: deadlineLimit
+                )
+                return
+            }
 
             pendingRefresh?.workItem.cancel()
             let workItem = DispatchWorkItem { [weak self] in
@@ -188,7 +227,7 @@ final nonisolated class ApplicationIndexer: @unchecked Sendable {
                 pendingRefresh = nil
                 publishScan(scope: pending.scope, completion: nil)
             }
-            pendingRefresh = PendingRefresh(scope: mergedScope, workItem: workItem, deadline: deadlineLimit)
+            pendingRefresh = PendingRefresh(scope: mergedScope, workItem: workItem, fireTime: fireTime, deadline: deadlineLimit)
             scanQueue.asyncAfter(deadline: fireTime, execute: workItem)
         }
     }
@@ -282,7 +321,7 @@ final nonisolated class ApplicationIndexer: @unchecked Sendable {
     private func scanForApplicationsInternal(scope: ApplicationRefreshScope = .all) -> (applications: [ApplicationInfo], isComplete: Bool) {
         let signpost = PerformanceSignposts.begin(PerformanceSignposts.Name.appScan)
         defer { signpost.end() }
-        var found: [ApplicationInfo] = []
+        var found: [ScannedApplication] = []
         found.reserveCapacity(1024)
         var rescanned = 0
 
@@ -292,7 +331,7 @@ final nonisolated class ApplicationIndexer: @unchecked Sendable {
                 found.append(contentsOf: cached)
                 continue
             }
-            var rootFound: [ApplicationInfo] = []
+            var rootFound: [ScannedApplication] = []
             let rootIsComplete = scanRoot(at: root.url, into: &rootFound)
             rootApplications[root.scanPath] = rootFound
             rootComplete[root.scanPath] = rootIsComplete
@@ -301,27 +340,30 @@ final nonisolated class ApplicationIndexer: @unchecked Sendable {
         }
         logger.debug("Rescanned \(rescanned, privacy: .public) of \(self.scanRoots.roots.count, privacy: .public) application roots")
 
-        // Symlinked or firmlinked folders (such as an unhidden Cryptex alias) can expose one bundle under two roots.
-        var seenCanonicalPaths = Set<String>()
-        seenCanonicalPaths.reserveCapacity(found.count)
-        var deduped: [ApplicationInfo] = []
+        // Symlinked folders or aliases (such as an unhidden Cryptex alias) can expose one bundle under
+        // two paths; keep the direct canonical bundle over any symlink so uninstall and ranking stay intact.
+        var seenCanonicalIndices: [String: Int] = [:]
+        seenCanonicalIndices.reserveCapacity(found.count)
+        var deduped: [ScannedApplication] = []
         deduped.reserveCapacity(found.count)
-        for app in found {
-            let canonicalPath = fileSystem.resolvingSymlinks(URL(fileURLWithPath: app.bundlePath, isDirectory: true))
-                .standardizedFileURL
-                .path
-            if seenCanonicalPaths.insert(canonicalPath).inserted {
-                deduped.append(app)
+        for candidate in found {
+            if let existingIndex = seenCanonicalIndices[candidate.canonicalPath] {
+                if candidate.directnessRank > deduped[existingIndex].directnessRank {
+                    deduped[existingIndex] = candidate
+                }
+            } else {
+                seenCanonicalIndices[candidate.canonicalPath] = deduped.count
+                deduped.append(candidate)
             }
         }
 
         let isComplete = !scanRoots.roots.isEmpty && scanRoots.roots.allSatisfy { rootComplete[$0.scanPath] == true }
-        return (deduped, isComplete)
+        return (deduped.map(\.info), isComplete)
     }
 
     /// Walks `rootURL` breadth-first so shallow vendor folders cannot be starved by deep asset
     /// trees exhausting `maximumEntriesPerRoot` ahead of sibling folders.
-    private func scanRoot(at rootURL: URL, into results: inout [ApplicationInfo]) -> Bool {
+    private func scanRoot(at rootURL: URL, into results: inout [ScannedApplication]) -> Bool {
         guard fileSystem.fileExists(atPath: rootURL.path) else { return true }
         var remainingEntries = maximumEntriesPerRoot
         var queue: [(url: URL, depth: Int)] = [(rootURL, 0)]
@@ -351,7 +393,21 @@ final nonisolated class ApplicationIndexer: @unchecked Sendable {
                     if item.pathExtension.caseInsensitiveCompare(BundleLayout.applicationExtension) == .orderedSame {
                         // Never index embedded helpers, including inside malformed bundles.
                         if fileSystem.isApplicationBundle(at: item) {
-                            results.append(ApplicationInfo(name: displayName(for: item), bundlePath: item.path))
+                            let canonicalPath = fileSystem
+                                .resolvingSymlinks(URL(fileURLWithPath: item.path, isDirectory: true))
+                                .standardizedFileURL
+                                .path
+                            let info = ApplicationInfo(name: displayName(for: item), bundlePath: item.path)
+                            let directnessRank: ScannedApplication.DirectnessRank = if info.bundlePath.caseInsensitiveCompare(canonicalPath) == .orderedSame {
+                                .canonicalPath
+                            } else {
+                                fileSystem.isSymbolicLink(at: item) ? .symlinkAlias : .nonSymlinkEntry
+                            }
+                            results.append(ScannedApplication(
+                                info: info,
+                                canonicalPath: canonicalPath,
+                                directnessRank: directnessRank
+                            ))
                         }
                     } else if current.depth < maximumDirectoryDepth,
                               !scanRoots.isNestedRoot(item),

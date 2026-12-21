@@ -47,10 +47,11 @@ priority.
   `recent_applications.json` is written via `writePrivateFile` and read via
   `FileSystemProtocol`. Application discovery (`isApplicationBundle`) bypasses
   `NSBundle` caching and validates `Info.plist` via `O_DIRECTORY | O_NOFOLLOW`
-  dirfd-pinned bounded reads (`1 MiB`), rejecting executables outside the bundle
-  root, failing closed on unexpected `LSBackgroundOnly`/`LSUIElement` values,
-  and limiting `XPC!` package types strictly to user-facing apps under
-  `/System/Applications/`.
+  dirfd-pinned descriptor walks (`1 MiB`), rejecting executables outside the
+  bundle root and limiting `XPC!` package types strictly to user-facing apps
+  under `/System/Applications/` while failing closed on unexpected
+  `LSBackgroundOnly`/`LSUIElement` values (`APPL` apps remain indexed so
+  menu-bar utilities stay launchable).
 - **Clipboard privacy & integrity ([docs/CLIPBOARD.md](docs/CLIPBOARD.md)):**
   Excludes `org.nspasteboard.ConcealedType`, `org.nspasteboard.TransientType`,
   and `.generatedClipboardContent`; validates `sourceBundleID` (<=255 chars,

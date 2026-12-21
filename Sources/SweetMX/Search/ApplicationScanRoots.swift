@@ -235,14 +235,13 @@ nonisolated struct ApplicationScanRoots: Sendable {
             return contentsBundleLocation(of: rest)
         }
         if matchesCaseInsensitive(first, BundleLayout.wrappedBundleLink) {
-            return flatBundleLocation(of: rest, rootLocation: .bundle)
+            return flatBundleLocation(of: rest)
         }
         if matchesCaseInsensitive(first, BundleLayout.wrapperDirectory) {
             guard let inner = rest.first else { return .contents }
-            guard isApplicationComponent(inner) else { return .other }
-            return flatBundleLocation(of: rest.dropFirst(), rootLocation: .contents)
+            return isApplicationComponent(inner) ? flatBundleLocation(of: rest.dropFirst()) : .other
         }
-        return flatBundleLocation(of: subpath, rootLocation: .bundle)
+        return flatBundleLocation(of: subpath)
     }
 
     private static func contentsBundleLocation(of subpath: ArraySlice<String>) -> BundleLocation {
@@ -251,19 +250,28 @@ nonisolated struct ApplicationScanRoots: Sendable {
             return .infoPlist
         }
         if matchesCaseInsensitive(second, BundleLayout.macOSDirectory) {
-            return subpath.count == 1 ? .executableDirectory : .executable
+            if subpath.count == 1 {
+                return .executableDirectory
+            }
+            if subpath.count == 2, let executableName = subpath.last {
+                return isNonExecutableAsset(executableName) ? .other : .executable
+            }
         }
         return .other
     }
 
-    private static func flatBundleLocation(of subpath: ArraySlice<String>, rootLocation: BundleLocation) -> BundleLocation {
-        guard let leaf = subpath.first else { return rootLocation }
+    private static func flatBundleLocation(of subpath: ArraySlice<String>) -> BundleLocation {
+        guard let leaf = subpath.first else { return .bundle }
         guard subpath.count == 1 else { return .other }
         if matchesCaseInsensitive(leaf, BundleLayout.infoPlistFile) {
             return .infoPlist
         }
-        let ext = (leaf as NSString).pathExtension.lowercased()
-        return (!ext.isEmpty && nonExecutableAssetExtensions.contains(ext)) ? .other : .executable
+        return isNonExecutableAsset(leaf) ? .other : .executable
+    }
+
+    private static func isNonExecutableAsset(_ fileName: String) -> Bool {
+        let ext = (fileName as NSString).pathExtension.lowercased()
+        return !ext.isEmpty && nonExecutableAssetExtensions.contains(ext)
     }
 
     private static func matchesCaseInsensitive(_ component: String, _ expected: String) -> Bool {
