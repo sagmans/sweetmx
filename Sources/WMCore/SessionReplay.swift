@@ -349,21 +349,18 @@ private struct SessionRebuilder {
     ) -> FullScreenSlot.Location {
         switch location {
         case .soleRoot:
-            return .soleRoot
+            .soleRoot
         case let .split(rawParent, axis, rawAnchorNode, rawAnchorWindow, insertAfter, weight):
-            // A fresh unused NodeID when the saved parent collapsed guarantees `parentNode` stays
-            // strictly below `nodeIDs.next` while letting `Workspace.insert(_:at:ids:)` fall back
-            // cleanly to `anchorNode`/`anchorWindow` wrapping.
-            let parentNode = oldToNewNodeID[rawParent] ?? ids.make()
-            let anchorNode = rawAnchorNode.flatMap { oldToNewNodeID[$0] ?? hoistedNodeID[$0] }
-            let anchorWindow = rawAnchorWindow.flatMap { matching.liveBySavedID[WindowID($0)]?.id }
-            return .split(
-                parentNode: parentNode,
+            FullScreenSlot.Location.rebuiltSplit(
+                mappedParent: oldToNewNodeID[rawParent],
                 axis: axis,
-                anchorNode: anchorNode,
-                anchorWindow: anchorWindow,
-                insertAfterAnchor: insertAfter,
-                weight: weight
+                anchor: (
+                    node: rawAnchorNode.flatMap { oldToNewNodeID[$0] ?? hoistedNodeID[$0] },
+                    window: rawAnchorWindow.flatMap { matching.liveBySavedID[WindowID($0)]?.id },
+                    insertAfter: insertAfter
+                ),
+                weight: weight,
+                ids: &ids
             )
         }
     }

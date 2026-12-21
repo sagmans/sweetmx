@@ -136,12 +136,16 @@ struct WindowPlacementStore {
         }
     }
 
-    /// Captures a validated `WMSessionSnapshot` combining `state` with tracked pre-tiling frames.
+    /// Captures non-PII metadata and optional pre-tiling frames for every window in `state.orderedWindows`.
     ///
     /// Pass `retainedOriginalIDs` during stop so only stranded or native-full-screen windows keep
     /// saved pre-tiling frames on disk; restored windows drop stale originals until the next run.
-    func makeSessionSnapshot(state: WMState, processes: ProcessWatcher, retainedOriginalIDs: Set<WindowID>? = nil) -> WMSessionSnapshot {
-        let metadata: [SessionWindowMetadata] = state.orderedWindows.compactMap { id in
+    func sessionWindowMetadata(
+        state: WMState,
+        processes: ProcessWatcher,
+        retainedOriginalIDs: Set<WindowID>? = nil
+    ) -> [SessionWindowMetadata] {
+        state.orderedWindows.compactMap { id in
             guard let known = tracked[id] else { return nil }
             let keepOriginal = retainedOriginalIDs.map { $0.contains(id) } ?? true
             return SessionWindowMetadata(
@@ -151,7 +155,29 @@ struct WindowPlacementStore {
                 originalFrame: keepOriginal ? known.original : nil
             )
         }
-        return WMSessionSnapshot.capture(from: state, windows: metadata, bootSessionID: PrivateFileStore.currentBootSessionID)
+    }
+
+    /// Lists currently managed in-tree and native-full-screen windows for deferred replay.
+    /// Floating windows (minimized, hidden-app, or rule-floated) stay excluded so replay never
+    /// pulls them back into tiling trees.
+    func liveSessionWindows(
+        state: WMState,
+        processes: ProcessWatcher,
+        rules: AppRuleTable
+    ) -> [SessionLiveWindow] {
+        state.orderedWindows.compactMap { id in
+            guard let known = tracked[id],
+                  known.placement.isManagedInTree || known.placement == .fullScreen
+            else { return nil }
+            return SessionLiveWindow(
+                id: id,
+                processID: known.processID,
+                bundleIdentifier: processes.bundleIdentifier(for: known.processID),
+                display: state.displayID(of: id) ?? state.fullScreenDisplay(of: id),
+                ruleWorkspace: processes.appRule(for: known.processID, rules: rules)?.workspaceCoord,
+                isFullScreen: known.placement == .fullScreen
+            )
+        }
     }
 
     /// Publishes every currently hidden tracked window to `CrashRescue`.

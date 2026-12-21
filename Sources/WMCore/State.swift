@@ -194,6 +194,11 @@ public struct WMState: Equatable, Sendable {
         fullScreenSlots[window]?.workspace
     }
 
+    /// The display identifier saved for `window` while it is in macOS native full screen, or nil.
+    public func fullScreenDisplay(of window: WindowID) -> DisplayID? {
+        fullScreenSlots[window]?.display
+    }
+
     /// The smallest size the layout gives `window` while there is room.
     public func minimumSize(of window: WindowID) -> Size {
         minimumSizes[window] ?? .smallestWindow
@@ -351,6 +356,15 @@ public enum Command: Equatable, Sendable {
     case gotoWorkspace(Coord)
     /// Relocate the focused window to `coord` on the same display while staying on `currentCoord`.
     case sendToWorkspace(Coord)
+
+    /// True when the command reshapes workspace trees, weights, zoom, or window placement so
+    /// deferred startup arrivals merge around the user's change instead of replaying over it.
+    public var mutatesLayout: Bool {
+        switch self {
+        case .focus, .focusDisplay, .gotoWorkspace, .gridMove: false
+        case .move, .moveToDisplay, .split, .resize, .zoomIn, .zoomOut, .sendToWorkspace: true
+        }
+    }
 }
 
 /// What the platform layer saw happen to real windows and displays.

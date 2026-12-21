@@ -122,9 +122,10 @@ final class TilingRun: @unchecked Sendable {
     func detach(_ processID: pid_t) {
         guard !lifecycle.isStopped, world.processes.detach(processID) else { return }
         controllers.focus.forget(processID: processID)
+        let deferredPrune = world.dropDeferredProcess(processID)
         let inputs = world.dropWindows(of: processID) { controllers.focus.forget($0) }
         if ensureActiveUnlocked() {
-            world.step(inputs)
+            world.step(inputs, deferredPrune: deferredPrune)
             if controllers.focus.followSystemFocus(trigger: .passive, in: &world) == .screenLocked {
                 willSleep()
             }
@@ -134,7 +135,9 @@ final class TilingRun: @unchecked Sendable {
                 world.state = reduce(world.state, input).state
             }
             world.placements.publishCrashRescue(display: world.configuration.display)
-            world.scheduleSessionSave()
+            if deferredPrune != .unchanged || !inputs.isEmpty {
+                world.scheduleSessionSave(immediate: deferredPrune == .emptied)
+            }
         }
     }
 
@@ -180,6 +183,9 @@ final class TilingRun: @unchecked Sendable {
         guard ensureActiveUnlocked() else { return }
         controllers.focus.clearPending()
         world.output.preservingEmptyStartupSession = false
+        if command.mutatesLayout {
+            world.deferredSession?.markUserEdited()
+        }
         if command.targetsFocusedWindowOrDisplay, controllers.focus.syncVisibleFocusBeforeCommand(in: &world) == .screenLocked {
             willSleep()
             return

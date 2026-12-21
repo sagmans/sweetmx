@@ -8,8 +8,12 @@ extension Workspace {
     /// Consolidates one or more display trees for the same workspace cell without flattening
     /// internal splits or weights. A single occupied tree returns untouched (preserving zoom);
     /// multiple occupied trees combine into a side-by-side horizontal split keeping focus on the
-    /// first non-empty tree's focused window.
-    static func combining(_ trees: [Workspace], ids: inout NodeIDSource) -> Workspace {
+    /// first non-empty tree's focused window, optionally preserving its active zoomed view.
+    static func combining(
+        _ trees: [Workspace],
+        ids: inout NodeIDSource,
+        preserveFirstZoom: Bool = false
+    ) -> Workspace {
         let occupied = trees.filter { $0.root != nil }
         guard let first = occupied.first else { return Workspace() }
         if occupied.count == 1 {
@@ -19,9 +23,27 @@ extension Workspace {
             id: ids.make(),
             content: .split(Split(axis: .horizontal, nodes: occupied.compactMap(\.root)))
         )
+        if preserveFirstZoom,
+           let existingView = first.viewRoot,
+           existingView != first.root?.id,
+           let existingFocus = first.focus,
+           combinedRoot.path(to: existingView) != nil,
+           combinedRoot.path(to: existingFocus) != nil
+        {
+            return Workspace(root: combinedRoot, viewRoot: existingView, focus: existingFocus)
+        }
         let focus = first.focus.flatMap { combinedRoot.path(to: $0) != nil ? $0 : nil }
             ?? combinedRoot.leafNodes.first?.id
         return Workspace(root: combinedRoot, viewRoot: combinedRoot.id, focus: focus)
+    }
+
+    /// Rebuilds this workspace with fresh `NodeID`s drawn from `ids`, recording the mapping in `remap`.
+    func reindexed(ids: inout NodeIDSource, remap: inout [NodeID: NodeID]) -> Workspace? {
+        guard let root else { return nil }
+        let newRoot = root.reindexed(ids: &ids, remap: &remap)
+        let newView = viewRoot.flatMap { remap[$0] } ?? newRoot.id
+        let newFocus = focus.flatMap { remap[$0] } ?? newRoot.leafNodes.first?.id ?? newRoot.id
+        return Workspace(root: newRoot, viewRoot: newView, focus: newFocus)
     }
 
     /// Splits this workspace tree into `(matching, remaining)` while preserving split axes,
@@ -169,7 +191,82 @@ extension Workspace {
     }
 }
 
+private extension Node {
+    /// Returns a copy of this subtree with freshly allocated `NodeID`s recorded in `remap`.
+    func reindexed(ids: inout NodeIDSource, remap: inout [NodeID: NodeID]) -> Node {
+        let newID = ids.make()
+        remap[id] = newID
+        switch content {
+        case let .window(windowID):
+            return Node.window(windowID, id: newID)
+        case let .split(split):
+            let children = split.children.map {
+                Split.Child(node: $0.node.reindexed(ids: &ids, remap: &remap), weight: $0.weight)
+            }
+            return Node(id: newID, content: .split(Split(axis: split.axis, settledChildren: children)))
+        }
+    }
+}
+
 extension WMState {
+    /// Merges an incoming reconstructed `WMState` whose windows are disjoint from `self`,
+    /// re-indexing every node ID against `nodeIDs` while keeping existing zoom intact.
+    /// Fails closed (returning `false` without mutating `self`) when window sets overlap.
+    mutating func mergeDisjointState(_ incoming: WMState) -> Bool {
+        let existingWindows = Set(orderedWindows)
+        guard Set(incoming.orderedWindows).isDisjoint(with: existingWindows) else { return false }
+
+        var nodeRemap: [NodeID: NodeID] = [:]
+        for coord in incoming.grid.cells.keys.sorted() {
+            guard let cell = incoming.grid.cells[coord] else { continue }
+            for displayID in cell.displays.keys.sorted() {
+                let workspace = cell.tree(for: displayID)
+                guard let reindexed = workspace.reindexed(ids: &nodeIDs, remap: &nodeRemap) else { continue }
+                let targetDisplay = topology.contains(displayID) ? displayID : primaryDisplay
+                let existing = grid.workspace(at: coord, on: targetDisplay)
+                let combined = Workspace.combining([existing, reindexed], ids: &nodeIDs, preserveFirstZoom: true)
+                storeWorkspace(combined, at: coord, on: targetDisplay)
+            }
+        }
+
+        mergeDisjointMetadata(from: incoming, nodeRemap: nodeRemap)
+        return true
+    }
+
+    private mutating func mergeDisjointMetadata(from incoming: WMState, nodeRemap: [NodeID: NodeID]) {
+        for windowID in incoming.fullScreenSlots.keys.sorted() {
+            guard let slot = incoming.fullScreenSlots[windowID],
+                  location(of: windowID) == nil,
+                  fullScreenSlots[windowID] == nil
+            else { continue }
+            let remappedLocation = slot.location.remapped(using: nodeRemap, ids: &nodeIDs)
+            fullScreenSlots[windowID] = FullScreenSlot(
+                workspace: slot.workspace,
+                display: slot.display,
+                location: remappedLocation
+            )
+        }
+        for windowID in incoming.minimumSizes.keys.sorted() {
+            if let size = incoming.minimumSizes[windowID] {
+                recordMinimumSize(size, for: windowID)
+            }
+        }
+        for windowID in incoming.evacuatedDisplays.keys.sorted() {
+            guard let remembered = incoming.evacuatedDisplays[windowID],
+                  location(of: windowID) != nil,
+                  !topology.contains(remembered)
+            else { continue }
+            evacuatedDisplays[windowID] = remembered
+        }
+        for windowID in incoming.promotedSecondary.sorted() {
+            let onPrimaryTree = location(of: windowID)?.display == primaryDisplay
+            let onPrimaryFullScreen = fullScreenSlots[windowID]?.display == primaryDisplay
+            if evacuatedDisplays[windowID] == nil, onPrimaryTree || onPrimaryFullScreen {
+                promotedSecondary.insert(windowID)
+            }
+        }
+    }
+
     /// Reconciles connected displays via `DisplayTopology`, moving the Main Display layout cleanly
     /// with macOS primary-display changes, consolidating disconnected monitors into splits without
     /// flattening internal trees, restoring returning secondary displays, and keeping model focus

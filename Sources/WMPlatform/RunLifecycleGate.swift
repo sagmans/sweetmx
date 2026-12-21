@@ -265,22 +265,20 @@ struct RunLifecycleGate {
 
     private mutating func replayInitialSession(_ session: WMSessionSnapshot, targetProcesses: [pid_t], world: inout TilingWorld, controllers: inout TilingControllers) -> Bool {
         guard ensureActiveUnlocked(world: &world, controllers: &controllers) else { return false }
-        let discovered = WindowReconciler.discoverInitialWindows(targetProcesses, in: world)
+        let discovery = WindowReconciler.discoverInitialWindows(targetProcesses, in: world)
         guard ensureActiveUnlocked(world: &world, controllers: &controllers),
-              let plan = WindowReconciler.buildInitialSessionReplay(session, discovered: discovered, in: &world)
+              let plan = WindowReconciler.buildInitialSessionReplay(session, discovery: discovery, in: &world)
         else { return false }
         world.state = plan.state
-        let applied = world.apply(plan.effects, raise: true, outgoingFocus: nil)
-        controllers.focus.record(applied.focusEvents)
-        if !applied.limits.isEmpty {
-            world.step(applied.limits)
-        } else {
-            world.placements.publishCrashRescue(display: world.configuration.display)
-            world.publishSummary()
-        }
+        world.deferredSession = plan.deferredSession
+        let focusEvents = world.applySnapshotEffects(plan.effects, raise: true)
+        controllers.focus.record(focusEvents)
         world.output.preservingEmptyStartupSession = plan.preserveEmptySession
         if !plan.preserveEmptySession {
             world.scheduleSessionSave(immediate: true)
+        }
+        if let deferredCount = plan.deferredSession?.pendingWindows.count, deferredCount > 0 {
+            world.logger.info("Deferred unreachable same-boot session windows: count=\(deferredCount, privacy: .public)")
         }
         return true
     }

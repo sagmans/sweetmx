@@ -243,6 +243,42 @@ struct FullScreenSlot: Equatable, Sendable {
             insertAfterAnchor: Bool,
             weight: Double
         )
+
+        /// Rebuilds a split slot location, allocating a fresh unused `NodeID` when the saved parent
+        /// is absent so `StateCheck.nodeIDSource` holds while `Workspace.insert(_:at:ids:)` still
+        /// falls back cleanly to `anchorNode`/`anchorWindow` wrapping.
+        static func rebuiltSplit(
+            mappedParent: NodeID?,
+            axis: Axis,
+            anchor: (node: NodeID?, window: WindowID?, insertAfter: Bool),
+            weight: Double,
+            ids: inout NodeIDSource
+        ) -> Self {
+            .split(
+                parentNode: mappedParent ?? ids.make(),
+                axis: axis,
+                anchorNode: anchor.node,
+                anchorWindow: anchor.window,
+                insertAfterAnchor: anchor.insertAfter,
+                weight: weight
+            )
+        }
+
+        /// Remaps node references after re-indexing a merged tree against another `NodeIDSource`.
+        func remapped(using remap: [NodeID: NodeID], ids: inout NodeIDSource) -> Self {
+            switch self {
+            case .soleRoot:
+                .soleRoot
+            case let .split(parentNode, axis, anchorNode, anchorWindow, insertAfterAnchor, weight):
+                Self.rebuiltSplit(
+                    mappedParent: remap[parentNode],
+                    axis: axis,
+                    anchor: (node: anchorNode.flatMap { remap[$0] }, window: anchorWindow, insertAfter: insertAfterAnchor),
+                    weight: weight,
+                    ids: &ids
+                )
+            }
+        }
     }
 
     let workspace: Coord

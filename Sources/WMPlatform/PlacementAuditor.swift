@@ -107,6 +107,7 @@ struct PlacementAuditor {
                 return Self.crossDisplayMove(for: entry.id, from: entry.previousSettled, to: entry.actual, in: world)
             }
             if !crossDisplayInputs.isEmpty {
+                world.deferredSession?.markUserEdited()
                 world.step(crossDisplayInputs)
             }
         }

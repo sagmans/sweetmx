@@ -8,7 +8,7 @@ import WMCore
 /// per-app rules, native full-screen slots, and closed/minimized departures.
 enum WindowReconciler {
     /// Classification of one window discovered during initial startup scan.
-    fileprivate enum DiscoveredKind {
+    enum DiscoveredKind {
         /// Standard resizable window with a verified live frame.
         case tileable(Rect)
         /// Native full-screen window; frame is optional because another Space may decline reads.
@@ -20,7 +20,7 @@ enum WindowReconciler {
         let window: AccessibleWindow
         let processID: pid_t
         let bundleIdentifier: String?
-        fileprivate let kind: DiscoveredKind
+        let kind: DiscoveredKind
 
         var frame: Rect? {
             switch kind {
@@ -37,12 +37,24 @@ enum WindowReconciler {
         }
     }
 
+    /// Initial Accessibility window inventory paired with confirmed non-managed IDs and forced-float
+    /// processes so startup replay never defers windows the user intentionally minimized or floated.
+    struct InitialDiscovery {
+        let windows: [DiscoveredWindow]
+        /// Present non-tileable, non-full-screen window IDs belonging to visible (unhidden) apps.
+        let confirmedNonManagedIDs: Set<WindowID>
+        /// Processes excluded from tiling by a `float = true` rule at startup.
+        let forcedFloatProcessIDs: Set<pid_t>
+    }
+
     /// Output of preparing an initial session replay before applying layout effects.
     struct ReplayPlan {
         let state: WMState
         let effects: [Effect]
         /// True when a non-empty snapshot loaded before any managed window existed on screen.
         let preserveEmptySession: Bool
+        /// Same-boot live windows omitted from initial AX discovery, kept for deferred restoration.
+        let deferredSession: DeferredSession?
     }
 
     /// The windows of one app, sorted in a single Accessibility attribute pass by what tiling does
@@ -54,6 +66,12 @@ enum WindowReconciler {
         /// Listed windows minimized to the Dock (`AXMinimized == true`), tracked separately from
         /// on-screen floating windows so only true screen departures trigger close-fallback recovery.
         let minimizedWindows: Set<WindowID>
+        /// Windows definitively classified as minimized or floating (excluding `.unsupported` errors
+        /// so transient Accessibility failures never permanently prune deferred session entries).
+        let confirmedNonManaged: Set<WindowID>
+        /// True when the app is hidden (`Cmd+H`); its listed windows must not be treated as
+        /// permanently non-managed during deferred session discovery.
+        let isAppHidden: Bool
 
         init(of application: AccessibleApplication) throws(AccessibilityFailure) {
             let listed = try application.windows()
@@ -69,35 +87,49 @@ enum WindowReconciler {
                 fullScreenWindows = []
                 // App-wide hide (Cmd+H) floats every window without recording single-window departures.
                 minimizedWindows = []
+                confirmedNonManaged = []
+                isAppHidden = true
                 return
             }
             var present: [WindowID: AccessibleWindow] = Dictionary(minimumCapacity: listed.count)
             var tileable: [AccessibleWindow] = []
             var fullScreenWindows: [AccessibleWindow] = []
             var minimizedWindows: Set<WindowID> = []
+            var confirmedNonManaged: Set<WindowID> = []
             for window in listed {
                 let classification: WindowClassification
+                var classifiedDefinitively = true
                 do {
                     classification = try window.classify()
                 } catch .gone {
                     continue
                 } catch .unsupported {
                     classification = .floating
+                    classifiedDefinitively = false
                 }
                 if present[window.id] == nil {
                     present[window.id] = window
                 }
                 switch classification {
-                case .tileable: tileable.append(window)
-                case .fullScreen: fullScreenWindows.append(window)
-                case .minimized: minimizedWindows.insert(window.id)
-                case .floating: break
+                case .tileable:
+                    tileable.append(window)
+                case .fullScreen:
+                    fullScreenWindows.append(window)
+                case .minimized:
+                    minimizedWindows.insert(window.id)
+                    confirmedNonManaged.insert(window.id)
+                case .floating:
+                    if classifiedDefinitively {
+                        confirmedNonManaged.insert(window.id)
+                    }
                 }
             }
             self.present = present
             self.tileable = tileable
             self.fullScreenWindows = fullScreenWindows
             self.minimizedWindows = minimizedWindows
+            self.confirmedNonManaged = confirmedNonManaged
+            isAppHidden = false
         }
     }
 
@@ -107,10 +139,13 @@ enum WindowReconciler {
         let display: DisplayID?
     }
 
-    private struct ReconcileBatch {
+    struct ReconcileBatch {
         var inputs: [Input] = []
         var unfloated: [(id: WindowID, processID: pid_t, display: DisplayID?)] = []
         var found: [(window: AccessibleWindow, processID: pid_t, frame: Rect)] = []
+        var foundFullScreen: [(window: AccessibleWindow, processID: pid_t, frame: Rect?)] = []
+        var exitedFullScreen: Set<WindowID> = []
+        var nonManagedPending: Set<WindowID> = []
         /// Visible active-workspace windows closed or minimized during this pass, grouped by PID.
         var departedVisible: [pid_t: Set<WindowID>] = [:]
     }
@@ -126,16 +161,23 @@ enum WindowReconciler {
     }
 
     /// Lists every live tileable and native-full-screen window of `targetProcesses` in deterministic
-    /// left-to-right, top-to-bottom order ahead of initial session replay.
-    static func discoverInitialWindows(_ targetProcesses: [pid_t], in world: TilingWorld) -> [DiscoveredWindow] {
+    /// left-to-right, top-to-bottom order ahead of initial session replay, recording forced-float
+    /// apps and confirmed non-managed windows of visible apps.
+    static func discoverInitialWindows(_ targetProcesses: [pid_t], in world: TilingWorld) -> InitialDiscovery {
         var tileableFound: [(entry: DiscoveredWindow, frame: Rect)] = []
         var fullScreenFound: [DiscoveredWindow] = []
+        var confirmedNonManagedIDs: Set<WindowID> = []
+        var forcedFloatProcessIDs: Set<pid_t> = []
 
         for processID in targetProcesses {
-            guard let application = world.processes.application(for: processID),
-                  world.processes.appRule(for: processID, rules: world.configuration.rules) != .float,
-                  let listing = world.processes.attempt(processID, { () throws(AccessibilityFailure) in try Listing(of: application) })
-            else { continue }
+            guard let application = world.processes.application(for: processID) else { continue }
+            if world.processes.appRule(for: processID, rules: world.configuration.rules) == .float {
+                forcedFloatProcessIDs.insert(processID)
+                continue
+            }
+            guard let listing = world.processes.attempt(processID, { () throws(AccessibilityFailure) in try Listing(of: application) }) else {
+                continue
+            }
 
             let bundleID = world.processes.bundleIdentifier(for: processID)
             for window in listing.tileable {
@@ -148,32 +190,31 @@ enum WindowReconciler {
                 let frame = world.processes.attempt(processID) { () throws(AccessibilityFailure) in try window.frame() }
                 fullScreenFound.append(DiscoveredWindow(window: window, processID: processID, bundleIdentifier: bundleID, kind: .fullScreen(frame)))
             }
+            if !listing.isAppHidden {
+                confirmedNonManagedIDs.formUnion(listing.confirmedNonManaged)
+            }
         }
 
         tileableFound.sort { ($0.frame.x, $0.frame.y, $0.entry.window.id) < ($1.frame.x, $1.frame.y, $1.entry.window.id) }
         fullScreenFound.sort { $0.window.id < $1.window.id }
-        return tileableFound.map(\.entry) + fullScreenFound
+        return InitialDiscovery(
+            windows: tileableFound.map(\.entry) + fullScreenFound,
+            confirmedNonManagedIDs: confirmedNonManagedIDs,
+            forcedFloatProcessIDs: forcedFloatProcessIDs
+        )
     }
 
-    /// Replays `session` against `discovered` in a single pass, populating `world.placements` and
-    /// registering destroy observers without flashing windows onto Workspace 1.
+    /// Replays `session` against `discovery.windows` in a single pass, populating `world.placements`,
+    /// registering destroy observers, and deferring same-boot WindowServer-live windows absent from AX.
     static func buildInitialSessionReplay(
         _ session: WMSessionSnapshot,
-        discovered: [DiscoveredWindow],
+        discovery: InitialDiscovery,
         in world: inout TilingWorld
     ) -> ReplayPlan? {
+        let discovered = discovery.windows
         let display = world.configuration.display
         let rules = world.configuration.rules
-        let liveWindows = discovered.map { entry in
-            SessionLiveWindow(
-                id: entry.window.id,
-                processID: entry.processID,
-                bundleIdentifier: entry.bundleIdentifier,
-                display: entry.frame.flatMap { visibleDisplay(for: $0, on: display) },
-                ruleWorkspace: world.processes.appRule(for: entry.processID, rules: rules)?.workspaceCoord,
-                isFullScreen: entry.isFullScreen
-            )
-        }
+        let liveWindows = discovered.map { sessionLiveWindow(for: $0, in: world) }
         guard let result = WMState.replaying(
             session,
             displays: display.screens,
@@ -197,20 +238,22 @@ enum WindowReconciler {
             } else {
                 nil
             }
-            switch entry.kind {
-            case let .fullScreen(frame):
-                let fallback = frame.flatMap { $0.isUsable ? $0 : nil } ?? display.tilingArea
-                let original = StrandedWindows.adopt(id, clampTo: display)?.original ?? savedOriginal ?? fallback
-                world.placements.track(id, WindowPlacementStore.Tracked(window: entry.window, processID: entry.processID, original: original, knownSize: nil, placement: .fullScreen))
-            case let .tileable(frame):
-                let first = firstFrame(of: id, now: frame, savedOriginal: savedOriginal, display: display)
-                world.placements.track(id, WindowPlacementStore.Tracked(window: entry.window, processID: entry.processID, original: first.original, knownSize: frame.size, placement: first.isInPlace ? .tiled(settled: nil) : .hidden))
-            }
-            world.processes.watchWindow(entry.window, processID: entry.processID)
+            trackDiscoveredWindow(entry, savedOriginal: savedOriginal, in: &world)
         }
 
+        let deferredSession = DeferredSessionReconciler.makeDeferredSession(
+            session: session,
+            discovery: discovery,
+            result: result,
+            rules: rules
+        )
         let initialEffects = Presentation(of: world.state).effects(to: Presentation(of: result.state))
-        return ReplayPlan(state: result.state, effects: initialEffects, preserveEmptySession: discovered.isEmpty && !session.windows.isEmpty)
+        return ReplayPlan(
+            state: result.state,
+            effects: initialEffects,
+            preserveEmptySession: discovered.isEmpty && !session.windows.isEmpty,
+            deferredSession: deferredSession
+        )
     }
 
     /// Reconciles live window inventory for `targetProcesses`, steps layout changes in `world`, and
@@ -219,6 +262,23 @@ enum WindowReconciler {
         var batch = ReconcileBatch()
         for processID in targetProcesses {
             reconcileProcess(processID, in: &world, onUntrackFocus: onUntrackFocus, into: &batch)
+        }
+        var deferredPrune: DeferredSession.PruneOutcome = .unchanged
+        if world.deferredSession != nil {
+            if !batch.nonManagedPending.isEmpty {
+                deferredPrune = deferredPrune.merging(world.dropDeferredWindows(batch.nonManagedPending))
+            }
+            deferredPrune = deferredPrune.merging(world.pruneClosedDeferredWindows())
+            if let deferred = world.deferredSession,
+               DeferredSessionReconciler.hasAppearingPending(in: batch, deferred: deferred)
+            {
+                switch DeferredSessionReconciler.tryApplyDeferredBatch(&batch, in: &world) {
+                case .applied:
+                    return batch.departedVisible
+                case let .fellThrough(pruneOutcome):
+                    deferredPrune = deferredPrune.merging(pruneOutcome)
+                }
+            }
         }
         if !batch.unfloated.isEmpty || !batch.found.isEmpty {
             // Fold pre-creation transitions (closes, floats, full-screen enter/exit) so rule
@@ -236,7 +296,7 @@ enum WindowReconciler {
                 batch.inputs.append(creationInput(for: window.id, processID: processID, display: first.display, in: placementState, world: world))
             }
         }
-        world.step(batch.inputs)
+        world.step(batch.inputs, deferredPrune: deferredPrune)
         return batch.departedVisible
     }
 
@@ -249,6 +309,17 @@ enum WindowReconciler {
         guard let listing = world.processes.attempt(processID, { () throws(AccessibilityFailure) in try Listing(of: application) }) else { return }
 
         let tileable = Set(listing.tileable.map(\.id))
+        if let deferred = world.deferredSession {
+            if !listing.isAppHidden {
+                for id in listing.confirmedNonManaged where deferred.contains(id, processID: processID) {
+                    batch.nonManagedPending.insert(id)
+                }
+            }
+            for window in listing.fullScreenWindows where world.placements.entry(for: window.id) == nil && deferred.contains(window.id, processID: processID) {
+                let frame = world.processes.attempt(processID) { () throws(AccessibilityFailure) in try window.frame() }
+                batch.foundFullScreen.append((window: window, processID: processID, frame: frame))
+            }
+        }
         for id in world.placements.windows(of: processID) where !tileable.contains(id) {
             reconcileUntiledWindow(id, listing: listing, in: &world, onUntrackFocus: onUntrackFocus, into: &batch)
         }
@@ -258,6 +329,11 @@ enum WindowReconciler {
     }
 
     private static func reconcileForcedFloat(_ processID: pid_t, in world: inout TilingWorld, onUntrackFocus: (WindowID) -> Void, into batch: inout ReconcileBatch) {
+        if let deferred = world.deferredSession {
+            for (id, pid) in deferred.pendingWindows where pid == processID {
+                batch.nonManagedPending.insert(id)
+            }
+        }
         for id in world.placements.windows(of: processID) {
             if probeAbsent(id, in: world) == .gone {
                 dropDeparted(id, in: &world, onUntrackFocus: onUntrackFocus, into: &batch)
@@ -330,6 +406,7 @@ enum WindowReconciler {
                 guard !known.placement.isManagedInTree else { return }
                 world.placements.prepareForRetile(window.id)
                 if known.placement == .fullScreen, world.state.isFullScreen(window.id) {
+                    batch.exitedFullScreen.insert(window.id)
                     batch.inputs.append(.event(.exitedFullScreen(window.id)))
                 } else {
                     let targetDisplay = world.processes.attempt(processID) { () throws(AccessibilityFailure) in try window.frame() }
@@ -350,7 +427,35 @@ enum WindowReconciler {
         world.processes.watchWindow(window, processID: known.processID)
     }
 
-    private static func creationInput(for id: WindowID, processID: pid_t, display: DisplayID?, in placementState: WMState, world: TilingWorld) -> Input {
+    static func sessionLiveWindow(for entry: DiscoveredWindow, in world: TilingWorld) -> SessionLiveWindow {
+        SessionLiveWindow(
+            id: entry.window.id,
+            processID: entry.processID,
+            bundleIdentifier: entry.bundleIdentifier,
+            display: entry.frame.flatMap { visibleDisplay(for: $0, on: world.configuration.display) },
+            ruleWorkspace: world.processes.appRule(for: entry.processID, rules: world.configuration.rules)?.workspaceCoord,
+            isFullScreen: entry.isFullScreen
+        )
+    }
+
+    static func trackDiscoveredWindow(_ entry: DiscoveredWindow, savedOriginal: Rect?, in world: inout TilingWorld) {
+        let display = world.configuration.display
+        let id = entry.window.id
+        switch entry.kind {
+        case let .fullScreen(frame):
+            let fallback = frame.flatMap { $0.isUsable ? $0 : nil } ?? display.tilingArea
+            let original = StrandedWindows.adopt(id, clampTo: display)?.original ?? savedOriginal ?? fallback
+            world.placements.track(id, WindowPlacementStore.Tracked(window: entry.window, processID: entry.processID, original: original, knownSize: nil, placement: .fullScreen))
+        case let .tileable(frame):
+            let first = firstFrame(of: id, now: frame, savedOriginal: savedOriginal, display: display)
+            world.placements.track(id, WindowPlacementStore.Tracked(window: entry.window, processID: entry.processID, original: first.original, knownSize: frame.size, placement: first.isInPlace ? .tiled(settled: nil) : .hidden))
+        }
+        world.processes.watchWindow(entry.window, processID: entry.processID)
+    }
+
+    /// Generates `.created` inputs for unfloated windows and newly appearing unmatched windows
+    /// against `placementState` so merged deferred arrivals reuse normal rule placement.
+    static func creationInput(for id: WindowID, processID: pid_t, display: DisplayID?, in placementState: WMState, world: TilingWorld) -> Input {
         guard let ruleWorkspace = world.processes.appRule(for: processID, rules: world.configuration.rules)?.workspaceCoord else {
             return .event(.created(id, workspace: nil, display: display))
         }

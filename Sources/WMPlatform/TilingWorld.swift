@@ -59,16 +59,24 @@ struct RunOutput {
         onWorkspaceChange(summary)
     }
 
+    var canScheduleSave: Bool {
+        !isStopped && !preservingEmptyStartupSession && sessionWriter != nil
+    }
+
+    var canFlush: Bool {
+        !preservingEmptyStartupSession && sessionWriter != nil
+    }
+
     /// Queues a session save unless stopped or protecting a non-empty startup session from erasure.
-    func scheduleSave(immediate: Bool = false, snapshot: () -> WMSessionSnapshot) {
-        guard !isStopped, !preservingEmptyStartupSession, let sessionWriter else { return }
-        sessionWriter.schedule(snapshot(), immediate: immediate)
+    func scheduleSave(immediate: Bool = false, snapshot: WMSessionSnapshot) {
+        guard canScheduleSave, let sessionWriter else { return }
+        sessionWriter.schedule(snapshot, immediate: immediate)
     }
 
     /// Flushes synchronously even after `markStopped()` while honoring `preservingEmptyStartupSession`.
-    func flush(snapshot: () -> WMSessionSnapshot) {
-        guard !preservingEmptyStartupSession, let sessionWriter else { return }
-        sessionWriter.flush(snapshot())
+    func flush(snapshot: WMSessionSnapshot) {
+        guard canFlush, let sessionWriter else { return }
+        sessionWriter.flush(snapshot)
     }
 }
 
@@ -86,6 +94,8 @@ struct TilingWorld {
     var configuration: WindowEngineConfiguration
     var state: WMState
     var placements = WindowPlacementStore()
+    /// Same-boot saved windows awaiting reachability after partial startup discovery.
+    var deferredSession: DeferredSession?
     let processes: ProcessWatcher
     var output: RunOutput
     let scheduler: TilingScheduler
@@ -93,14 +103,23 @@ struct TilingWorld {
 
     /// Sends `inputs` through `reduce` and applies the resulting presentation diff up to
     /// `Timing.layoutRounds` without raising windows.
-    mutating func step(_ inputs: [Input]) {
-        _ = runStep(inputs, raise: false)
+    mutating func step(_ inputs: [Input], immediateSessionSave: Bool = false) {
+        _ = runStep(inputs, raise: false, immediateSessionSave: immediateSessionSave)
+    }
+
+    /// Steps `inputs` and coalesces session persistence for a preceding deferred-prune transition
+    /// so emptied prunes flush immediately and non-empty prunes save even when `inputs` is empty.
+    mutating func step(_ inputs: [Input], deferredPrune: DeferredSession.PruneOutcome) {
+        step(inputs, immediateSessionSave: deferredPrune == .emptied)
+        if inputs.isEmpty, deferredPrune != .unchanged {
+            scheduleSessionSave(immediate: deferredPrune == .emptied)
+        }
     }
 
     /// Sends `inputs` through `reduce`, raising focused windows and returning ordered focus
     /// transitions so `FocusCoordinator` records them once exclusive access to `self` ends.
     mutating func stepRaising(_ inputs: [Input]) -> [StepFocusEvent] {
-        runStep(inputs, raise: true)
+        runStep(inputs, raise: true, immediateSessionSave: false)
     }
 
     /// Re-applies the model's current visible frame or hiding corner to `ids`.
@@ -156,12 +175,94 @@ struct TilingWorld {
         output.publish(state.workspaceSummary)
     }
 
-    func scheduleSessionSave(immediate: Bool = false) {
-        output.scheduleSave(immediate: immediate) { placements.makeSessionSnapshot(state: state, processes: processes) }
+    /// Applies effects produced outside `step(...)` (startup replay and deferred restoration),
+    /// feeding any newly discovered minimum-size limits back through `step` and otherwise
+    /// publishing crash rescue state and the workspace summary.
+    mutating func applySnapshotEffects(_ effects: [Effect], raise: Bool) -> [StepFocusEvent] {
+        let applied = apply(effects, raise: raise, outgoingFocus: nil)
+        if !applied.limits.isEmpty {
+            step(applied.limits)
+        } else {
+            placements.publishCrashRescue(display: configuration.display)
+            publishSummary()
+        }
+        return applied.focusEvents
     }
 
-    func flushSession(retainedOriginalIDs: Set<WindowID>? = nil) {
-        output.flush { placements.makeSessionSnapshot(state: state, processes: processes, retainedOriginalIDs: retainedOriginalIDs) }
+    /// Removes deferred windows that WindowServer no longer reports alive under their saved PID.
+    mutating func pruneClosedDeferredWindows() -> DeferredSession.PruneOutcome {
+        guard let outcome = deferredSession?.pruneClosed(isAlive: { id, pid in
+            WindowServer.ownerPID(of: id) == pid
+        }) else {
+            return .unchanged
+        }
+        return finalizeDeferredPrune(outcome)
+    }
+
+    /// Removes explicitly non-managed or failed deferred window IDs.
+    mutating func dropDeferredWindows(_ ids: Set<WindowID>) -> DeferredSession.PruneOutcome {
+        guard !ids.isEmpty, let outcome = deferredSession?.drop(ids) else {
+            return .unchanged
+        }
+        return finalizeDeferredPrune(outcome)
+    }
+
+    /// Removes all deferred windows owned by a terminated process.
+    mutating func dropDeferredProcess(_ processID: pid_t) -> DeferredSession.PruneOutcome {
+        guard let outcome = deferredSession?.dropProcess(processID) else {
+            return .unchanged
+        }
+        return finalizeDeferredPrune(outcome)
+    }
+
+    private mutating func finalizeDeferredPrune(_ outcome: DeferredSession.PruneOutcome) -> DeferredSession.PruneOutcome {
+        if outcome == .emptied {
+            deferredSession = nil
+            // Once WindowServer-confirmed deferred windows are genuinely gone, stop latching the
+            // empty-startup protection so disk reflects the cleared session instead of dead entries.
+            output.preservingEmptyStartupSession = false
+        }
+        return outcome
+    }
+
+    /// Builds the snapshot persisted to `wm-session.json`, merging surviving deferred windows so
+    /// restarts while windows remain unreachable never truncate the saved layout.
+    mutating func makeEffectiveSessionSnapshot(retainedOriginalIDs: Set<WindowID>? = nil) -> WMSessionSnapshot? {
+        _ = pruneClosedDeferredWindows()
+        let liveMetadata = placements.sessionWindowMetadata(
+            state: state,
+            processes: processes,
+            retainedOriginalIDs: retainedOriginalIDs
+        )
+        if let deferredSession {
+            guard let merged = deferredSession.mergedSnapshotForPersistence(
+                liveState: state,
+                liveMetadata: liveMetadata,
+                liveDisplays: configuration.display.screens,
+                bootSessionID: PrivateFileStore.currentBootSessionID
+            ) else {
+                let pendingCount = deferredSession.pendingWindows.count
+                let liveCount = state.orderedWindows.count
+                logger.warning("Skipped session save because deferred session merge failed validation: pending=\(pendingCount, privacy: .public) live=\(liveCount, privacy: .public)")
+                return nil
+            }
+            return merged
+        }
+        return WMSessionSnapshot.capture(
+            from: state,
+            windows: liveMetadata,
+            bootSessionID: PrivateFileStore.currentBootSessionID
+        )
+    }
+
+    mutating func scheduleSessionSave(immediate: Bool = false) {
+        guard output.canScheduleSave, let snapshot = makeEffectiveSessionSnapshot() else { return }
+        output.scheduleSave(immediate: immediate, snapshot: snapshot)
+    }
+
+    mutating func flushSession(retainedOriginalIDs: Set<WindowID>? = nil) {
+        guard output.canFlush, let snapshot = makeEffectiveSessionSnapshot(retainedOriginalIDs: retainedOriginalIDs) else { return }
+        output.flush(snapshot: snapshot)
     }
 
     /// Re-attempts any pending crash rescue frames now that the active display or space is reachable.
@@ -170,7 +271,7 @@ struct TilingWorld {
         LaunchRescue.retryDeferred(context: context, display: configuration.display)
     }
 
-    private mutating func runStep(_ inputs: [Input], raise: Bool) -> [StepFocusEvent] {
+    private mutating func runStep(_ inputs: [Input], raise: Bool, immediateSessionSave: Bool) -> [StepFocusEvent] {
         let didReceiveInputs = !inputs.isEmpty
         var inputs = inputs
         var focusEvents: [StepFocusEvent] = []
@@ -208,7 +309,7 @@ struct TilingWorld {
             if !placements.isEmpty {
                 output.preservingEmptyStartupSession = false
             }
-            scheduleSessionSave()
+            scheduleSessionSave(immediate: immediateSessionSave)
         }
         return focusEvents
     }
