@@ -147,12 +147,13 @@ nonisolated enum SolarTerminator {
             return path
         }
         let projected = addCurvePolyline(curve.points, to: path, in: size, projection: projection)
+        guard let firstPoint = projected.first, let lastPoint = projected.last else {
+            return path
+        }
         // Positive declination illuminates the north pole (top edge y = 0); negative illuminates south.
         let closureY: CGFloat = curve.isNorthernSummer ? 0 : size.height
-        if let lastPoint = projected.last {
-            path.addLine(to: CGPoint(x: lastPoint.x, y: closureY))
-        }
-        path.addLine(to: CGPoint(x: projected[0].x, y: closureY))
+        path.addLine(to: CGPoint(x: lastPoint.x, y: closureY))
+        path.addLine(to: CGPoint(x: firstPoint.x, y: closureY))
         path.closeSubpath()
         return path.copy() ?? path
     }
@@ -168,10 +169,11 @@ nonisolated enum SolarTerminator {
             return path
         }
         if curve.isEquinox {
-            let west = wrap180(curve.subsolarLongitudeDegrees - Astronomy.quarterCircleDegrees)
-            let rawEast = west + Astronomy.halfCircleDegrees
-            let east = rawEast <= Astronomy.halfCircleDegrees ? rawEast : rawEast - Astronomy.fullCircleDegrees
-            for meridian in [west, east] {
+            let meridians = equinoxMeridians(subsolarLongitude: curve.subsolarLongitudeDegrees)
+            let wrappedEast = meridians.east <= Astronomy.halfCircleDegrees
+                ? meridians.east
+                : meridians.east - Astronomy.fullCircleDegrees
+            for meridian in [meridians.west, wrappedEast] {
                 let x = projection.point(longitude: meridian, latitude: 0, in: size).x
                 path.move(to: CGPoint(x: x, y: 0))
                 path.addLine(to: CGPoint(x: x, y: size.height))
@@ -183,6 +185,11 @@ nonisolated enum SolarTerminator {
         }
         _ = addCurvePolyline(curve.points, to: path, in: size, projection: projection)
         return path.copy() ?? path
+    }
+
+    private static func equinoxMeridians(subsolarLongitude: Double) -> (west: Double, east: Double) {
+        let west = wrap180(subsolarLongitude - Astronomy.quarterCircleDegrees)
+        return (west: west, east: west + Astronomy.halfCircleDegrees)
     }
 
     private static func addCurvePolyline(
@@ -207,17 +214,16 @@ nonisolated enum SolarTerminator {
         in size: CGSize,
         projection: WorldClockProjection
     ) {
-        let west = wrap180(subsolarLongitude - Astronomy.quarterCircleDegrees)
-        let east = west + Astronomy.halfCircleDegrees
-        if east <= Astronomy.halfCircleDegrees {
-            addLongitudeBand(to: path, west: west, east: east, in: size, projection: projection)
+        let meridians = equinoxMeridians(subsolarLongitude: subsolarLongitude)
+        if meridians.east <= Astronomy.halfCircleDegrees {
+            addLongitudeBand(to: path, west: meridians.west, east: meridians.east, in: size, projection: projection)
         } else {
             // Split the 180-degree daylight window across the antimeridian so the path never wraps backwards.
-            addLongitudeBand(to: path, west: west, east: Astronomy.halfCircleDegrees, in: size, projection: projection)
+            addLongitudeBand(to: path, west: meridians.west, east: Astronomy.halfCircleDegrees, in: size, projection: projection)
             addLongitudeBand(
                 to: path,
                 west: -Astronomy.halfCircleDegrees,
-                east: east - Astronomy.fullCircleDegrees,
+                east: meridians.east - Astronomy.fullCircleDegrees,
                 in: size,
                 projection: projection
             )

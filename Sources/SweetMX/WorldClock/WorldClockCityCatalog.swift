@@ -4,6 +4,13 @@
 import CoreGraphics
 import Foundation
 
+/// Shared `UserDefaults` keys for World Clock preferences owned by `WorldClock` so `Settings/`
+/// reconcilers stay layered strictly above the domain module.
+nonisolated enum WorldClockDefaultsKey {
+    static let cities = "WorldClock.cities"
+    static let homeCity = "WorldClock.homeCity"
+}
+
 /// Curated world city entry with geographic coordinates, IANA zone, and search aliases.
 nonisolated struct WorldClockCity: Identifiable, Hashable, Sendable {
     let id: String
@@ -37,8 +44,17 @@ nonisolated enum WorldClockCatalog {
         static let degreesToRadians = Double.pi / 180.0
         static let defaultSearchLimit = 12
         static let minimumFuzzyQueryLength = 2
-        static let posixLocale = Locale(identifier: "en_US_POSIX")
         static let abbreviationLocale = Locale(identifier: "en_US")
+        static let slashL = "\u{0142}"
+        static let replacementL = "l"
+        static let slashO = "\u{00F8}"
+        static let replacementO = "o"
+        static let strokeD = "\u{0111}"
+        static let replacementD = "d"
+        static let gmtPlusPrefix = "gmt+"
+        static let gmtMinusPrefix = "gmt-"
+        static let utcPrefix = "utc"
+        static let gmtPrefixLength = 3
     }
 
     private enum Rank {
@@ -73,14 +89,12 @@ nonisolated enum WorldClockCatalog {
         let byIANA: [String: [WorldClockCity]]
         let fallbackByIANA: [String: WorldClockCity]
         let uniqueIANAs: [String]
+        let timeZonesByIANA: [String: TimeZone]
         let staticAbbrsByIANA: [String: Set<String>]
         let entries: [SearchEntry]
 
         static func decode(from packed: StaticString) -> Storage {
-            let raw = String(
-                bytes: UnsafeBufferPointer(start: packed.utf8Start, count: packed.utf8CodeUnitCount),
-                encoding: .utf8
-            ) ?? ""
+            let raw = packed.withUTF8Buffer { String(bytes: $0, encoding: .utf8) ?? "" }
             var cities: [WorldClockCity] = []
             var byID: [String: WorldClockCity] = [:]
             var byIANA: [String: [WorldClockCity]] = [:]
@@ -88,6 +102,7 @@ nonisolated enum WorldClockCatalog {
             var entries: [SearchEntry] = []
             var seenIANAs: Set<String> = []
             var uniqueIANAs: [String] = []
+            var timeZonesByIANA: [String: TimeZone] = [:]
             var readingFallbacks = false
 
             for lineSub in raw.split(separator: "\n") {
@@ -107,6 +122,9 @@ nonisolated enum WorldClockCatalog {
                 byIANA[city.ianaIdentifier, default: []].append(city)
                 if seenIANAs.insert(city.ianaIdentifier).inserted {
                     uniqueIANAs.append(city.ianaIdentifier)
+                    if let tz = TimeZone(identifier: city.ianaIdentifier) {
+                        timeZonesByIANA[city.ianaIdentifier] = tz
+                    }
                 }
                 entries.append(makeSearchEntry(city: city, index: index))
             }
@@ -117,7 +135,8 @@ nonisolated enum WorldClockCatalog {
                 byIANA: byIANA,
                 fallbackByIANA: fallbackByIANA,
                 uniqueIANAs: uniqueIANAs,
-                staticAbbrsByIANA: buildStaticAbbreviations(uniqueIANAs: uniqueIANAs),
+                timeZonesByIANA: timeZonesByIANA,
+                staticAbbrsByIANA: buildStaticAbbreviations(uniqueIANAs: uniqueIANAs, timeZonesByIANA: timeZonesByIANA),
                 entries: entries
             )
         }
@@ -138,6 +157,16 @@ nonisolated enum WorldClockCatalog {
     /// True when `id` corresponds to a curated city in the catalog.
     static func contains(id: String) -> Bool {
         storage.byID[id] != nil
+    }
+
+    /// Validates both canonical slug syntax and membership in the curated catalog.
+    static func isValidCityID(_ id: String) -> Bool {
+        isValidSlugFormat(id) && contains(id: id)
+    }
+
+    /// Returns a cached `TimeZone` for known catalog identifiers, falling back to Foundation lookup.
+    static func timeZone(for identifier: String) -> TimeZone? {
+        storage.timeZonesByIANA[identifier] ?? TimeZone(identifier: identifier)
     }
 
     /// Validates lowercase ASCII slug format (`a-z`, `0-9`, `-`, 1...64 chars, no edge or double hyphens).
@@ -186,8 +215,8 @@ nonisolated enum WorldClockCatalog {
         let now = Date()
         let targetOffset = timeZone.secondsFromGMT(for: now)
         return storage.cities.min { lhs, rhs in
-            let lhsDelta = abs((TimeZone(identifier: lhs.ianaIdentifier)?.secondsFromGMT(for: now) ?? 0) - targetOffset)
-            let rhsDelta = abs((TimeZone(identifier: rhs.ianaIdentifier)?.secondsFromGMT(for: now) ?? 0) - targetOffset)
+            let lhsDelta = abs((storage.timeZonesByIANA[lhs.ianaIdentifier]?.secondsFromGMT(for: now) ?? 0) - targetOffset)
+            let rhsDelta = abs((storage.timeZonesByIANA[rhs.ianaIdentifier]?.secondsFromGMT(for: now) ?? 0) - targetOffset)
             return lhsDelta < rhsDelta
         } ?? storage.cities[0]
     }
@@ -208,9 +237,17 @@ nonisolated enum WorldClockCatalog {
         var scored: [(score: Int, index: Int, city: WorldClockCity)] = []
 
         for entry in storage.entries {
-            let abbrs = liveAbbrs[entry.city.ianaIdentifier] ?? []
-            let score = exactOrPrefixScore(entry, foldedQuery: foldedQuery, liveAbbrs: abbrs)
-                ?? substringOrFuzzyScore(entry, foldedQuery: foldedQuery, queryBytes: queryBytes, liveAbbrs: abbrs)
+            let iana = entry.city.ianaIdentifier
+            let staticAbbrs = storage.staticAbbrsByIANA[iana] ?? []
+            let liveAbbr = liveAbbrs[iana]
+            let score = exactOrPrefixScore(entry, foldedQuery: foldedQuery, staticAbbrs: staticAbbrs, liveAbbr: liveAbbr)
+                ?? substringOrFuzzyScore(
+                    entry,
+                    foldedQuery: foldedQuery,
+                    queryBytes: queryBytes,
+                    staticAbbrs: staticAbbrs,
+                    liveAbbr: liveAbbr
+                )
             if score > 0 {
                 scored.append((score, entry.index, entry.city))
             }
@@ -313,11 +350,14 @@ nonisolated enum WorldClockCatalog {
         )
     }
 
-    private static func buildStaticAbbreviations(uniqueIANAs: [String]) -> [String: Set<String>] {
+    private static func buildStaticAbbreviations(
+        uniqueIANAs: [String],
+        timeZonesByIANA: [String: TimeZone]
+    ) -> [String: Set<String>] {
         var map: [String: Set<String>] = [:]
         map.reserveCapacity(uniqueIANAs.count)
         for identifier in uniqueIANAs {
-            guard let tz = TimeZone(identifier: identifier) else { continue }
+            guard let tz = timeZonesByIANA[identifier] else { continue }
             var tokens: Set<String> = []
             for raw in [
                 tz.localizedName(for: .shortStandard, locale: Codec.abbreviationLocale),
@@ -329,7 +369,7 @@ nonisolated enum WorldClockCatalog {
             map[identifier] = tokens
         }
         for (abbr, target) in TimeZone.abbreviationDictionary {
-            let resolved = TimeZone(identifier: target)?.identifier ?? target
+            let resolved = timeZonesByIANA[target]?.identifier ?? TimeZone(identifier: target)?.identifier ?? target
             let folded = foldSearchText(abbr)
             map[target, default: []].insert(folded)
             map[resolved, default: []].insert(folded)
@@ -337,30 +377,60 @@ nonisolated enum WorldClockCatalog {
         return map
     }
 
-    private static func liveAbbreviationsByIANA(at date: Date) -> [String: Set<String>] {
-        var map = storage.staticAbbrsByIANA
+    private static func liveAbbreviationsByIANA(at date: Date) -> [String: String] {
+        var map: [String: String] = [:]
+        map.reserveCapacity(storage.uniqueIANAs.count)
         for identifier in storage.uniqueIANAs {
-            guard let tz = TimeZone(identifier: identifier) else { continue }
-            var tokens = map[identifier] ?? []
-            insertAbbreviationToken(tz.abbreviation(for: date), into: &tokens)
-            map[identifier] = tokens
+            guard let tz = storage.timeZonesByIANA[identifier],
+                  let raw = tz.abbreviation(for: date),
+                  !raw.isEmpty
+            else { continue }
+            map[identifier] = foldSearchText(raw)
         }
         return map
+    }
+
+    private static func utcAlias(of foldedAbbreviation: String) -> String? {
+        guard foldedAbbreviation.hasPrefix(Codec.gmtPlusPrefix)
+            || foldedAbbreviation.hasPrefix(Codec.gmtMinusPrefix)
+        else { return nil }
+        return Codec.utcPrefix + foldedAbbreviation.dropFirst(Codec.gmtPrefixLength)
     }
 
     private static func insertAbbreviationToken(_ raw: String?, into tokens: inout Set<String>) {
         guard let raw, !raw.isEmpty else { return }
         let folded = foldSearchText(raw)
         tokens.insert(folded)
-        if folded.hasPrefix("gmt+") || folded.hasPrefix("gmt-") {
-            tokens.insert("utc" + folded.dropFirst(3))
+        if let alias = utcAlias(of: folded) {
+            tokens.insert(alias)
         }
+    }
+
+    private static func matchesLiveAbbreviation(
+        staticAbbrs: Set<String>,
+        liveAbbr: String?,
+        query: String,
+        prefixMatch: Bool
+    ) -> Bool {
+        if prefixMatch {
+            if staticAbbrs.contains(where: { $0.hasPrefix(query) }) {
+                return true
+            }
+            guard let liveAbbr else { return false }
+            return liveAbbr.hasPrefix(query) || (utcAlias(of: liveAbbr)?.hasPrefix(query) ?? false)
+        }
+        if staticAbbrs.contains(query) {
+            return true
+        }
+        guard let liveAbbr else { return false }
+        return liveAbbr == query || utcAlias(of: liveAbbr) == query
     }
 
     private static func exactOrPrefixScore(
         _ entry: SearchEntry,
         foldedQuery: String,
-        liveAbbrs: Set<String>
+        staticAbbrs: Set<String>,
+        liveAbbr: String?
     ) -> Int? {
         if entry.foldedName == foldedQuery {
             return Rank.exactName
@@ -374,7 +444,7 @@ nonisolated enum WorldClockCatalog {
         if entry.foldedWords.contains(where: { $0.hasPrefix(foldedQuery) }) {
             return Rank.nameWordPrefix
         }
-        if liveAbbrs.contains(foldedQuery) {
+        if matchesLiveAbbreviation(staticAbbrs: staticAbbrs, liveAbbr: liveAbbr, query: foldedQuery, prefixMatch: false) {
             return Rank.liveAbbreviationExact
         }
         if entry.foldedAliases.contains(where: { $0.hasPrefix(foldedQuery) }) {
@@ -387,7 +457,8 @@ nonisolated enum WorldClockCatalog {
         _ entry: SearchEntry,
         foldedQuery: String,
         queryBytes: ContiguousArray<UInt8>,
-        liveAbbrs: Set<String>
+        staticAbbrs: Set<String>,
+        liveAbbr: String?
     ) -> Int {
         if entry.foldedName.contains(foldedQuery) {
             return Rank.nameSubstring
@@ -397,7 +468,7 @@ nonisolated enum WorldClockCatalog {
         }
         if entry.foldedIANA.contains(foldedQuery)
             || entry.foldedAliases.contains(where: { $0.contains(foldedQuery) })
-            || liveAbbrs.contains(where: { $0.hasPrefix(foldedQuery) })
+            || matchesLiveAbbreviation(staticAbbrs: staticAbbrs, liveAbbr: liveAbbr, query: foldedQuery, prefixMatch: true)
         {
             return Rank.ianaOrAliasSubstring
         }
@@ -411,11 +482,10 @@ nonisolated enum WorldClockCatalog {
     }
 
     private static func foldSearchText(_ text: String) -> String {
-        text.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: Codec.posixLocale)
-            .replacingOccurrences(of: "\u{0131}", with: "i")
-            .replacingOccurrences(of: "\u{0142}", with: "l")
-            .replacingOccurrences(of: "\u{00F8}", with: "o")
-            .replacingOccurrences(of: "\u{0111}", with: "d")
+        FuzzyText.foldPOSIX(text)
+            .replacingOccurrences(of: Codec.slashL, with: Codec.replacementL)
+            .replacingOccurrences(of: Codec.slashO, with: Codec.replacementO)
+            .replacingOccurrences(of: Codec.strokeD, with: Codec.replacementD)
     }
 
     private static func sphericalAngle(lat1: Double, lon1: Double, city: WorldClockCity) -> Double {

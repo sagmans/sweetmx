@@ -6,13 +6,6 @@
 import CryptoKit
 import Foundation
 
-/// Shared `UserDefaults` keys for World Clock preferences so `AppSettingsReconciler` and
-/// `WorldClock` models never drift on key names.
-enum WorldClockDefaultsKey {
-    static let cities = "WorldClock.cities"
-    static let homeCity = "WorldClock.homeCity"
-}
-
 /// Versioned, non-PII representation of SweetMX's app-level feature settings.
 struct AppSettingsSnapshot: Codable, Equatable, Sendable {
     static let currentVersion = 1
@@ -129,7 +122,7 @@ struct AppSettingsSnapshot: Codable, Equatable, Sendable {
     /// Validates lowercase ASCII city slug format (`a-z`, `0-9`, `-`, length 1...64, no
     /// leading, trailing, or consecutive `-`) and confirms membership in `WorldClockCatalog`.
     static func isValidWorldClockCityID(_ id: String) -> Bool {
-        WorldClockCatalog.isValidSlugFormat(id) && WorldClockCatalog.contains(id: id)
+        WorldClockCatalog.isValidCityID(id)
     }
 
     /// Encodes a validated snapshot with sorted keys within `Limit.maxBytes`.

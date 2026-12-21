@@ -219,16 +219,37 @@ final class WorldClockMathTests: XCTestCase {
     }
 
     func testEveryKnownTimeZoneResolvesNonNilHomeCity() throws {
-        let probeDate = Date()
-        for identifier in TimeZone.knownTimeZoneIdentifiers + ["UTC", "GMT", "Etc/UTC", "Etc/GMT+5", "Etc/GMT-9", "Asia/Kolkata"] {
+        let iso = ISO8601DateFormatter()
+        let winterProbe = try XCTUnwrap(iso.date(from: "2026-01-15T12:00:00Z"))
+        let summerProbe = try XCTUnwrap(iso.date(from: "2026-07-15T12:00:00Z"))
+        let probeDates = [winterProbe, summerProbe]
+        let identifiers = TimeZone.knownTimeZoneIdentifiers
+            + ["UTC", "GMT", "Etc/UTC", "Etc/GMT+5", "Etc/GMT+8", "Etc/GMT+9", "Etc/GMT-9", "Asia/Kolkata"]
+
+        for identifier in identifiers {
             let tz = try XCTUnwrap(TimeZone(identifier: identifier))
             let city = WorldClockCatalog.resolveHomeCity(for: tz, preferredCityID: nil)
             let cityTZ = try XCTUnwrap(TimeZone(identifier: city.ianaIdentifier))
-            XCTAssertEqual(
-                cityTZ.secondsFromGMT(for: probeDate),
-                tz.secondsFromGMT(for: probeDate),
-                "Offset mismatch resolving \(identifier) -> \(city.id) (\(city.ianaIdentifier))"
-            )
+            for probeDate in probeDates {
+                XCTAssertEqual(
+                    cityTZ.secondsFromGMT(for: probeDate),
+                    tz.secondsFromGMT(for: probeDate),
+                    "Offset mismatch resolving \(identifier) -> \(city.id) (\(city.ianaIdentifier)) at \(probeDate)"
+                )
+            }
+        }
+
+        let seasonalCities = [
+            ("America/Adak", "adak"),
+            ("America/Miquelon", "saint-pierre"),
+            ("Antarctica/Troll", "troll"),
+            ("Pacific/Easter", "hanga-roa"),
+            ("Pacific/Gambier", "rikitea"),
+            ("Pacific/Pitcairn", "adamstown"),
+        ]
+        for (iana, expectedID) in seasonalCities {
+            let tz = try XCTUnwrap(TimeZone(identifier: iana))
+            XCTAssertEqual(WorldClockCatalog.resolveHomeCity(for: tz, preferredCityID: nil).id, expectedID)
         }
 
         let istanbulTZ = try XCTUnwrap(TimeZone(identifier: "Europe/Istanbul"))
@@ -240,7 +261,7 @@ final class WorldClockMathTests: XCTestCase {
 
         let fixedHalfHour = try XCTUnwrap(TimeZone(secondsFromGMT: 19800))
         let fixedResolved = WorldClockCatalog.resolveHomeCity(for: fixedHalfHour, preferredCityID: nil)
-        XCTAssertEqual(TimeZone(identifier: fixedResolved.ianaIdentifier)?.secondsFromGMT(for: probeDate), 19800)
+        XCTAssertEqual(TimeZone(identifier: fixedResolved.ianaIdentifier)?.secondsFromGMT(for: winterProbe), 19800)
     }
 
     func testCitySearchBursaIstanbulUTCAndNearestLookup() throws {

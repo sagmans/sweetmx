@@ -52,6 +52,11 @@ nonisolated enum FuzzyText: Sendable {
     private static let dotlessI = "ı"
     private static let foldedI = "i"
 
+    static func foldPOSIX(_ text: String) -> String {
+        text.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: foldingLocale)
+            .replacingOccurrences(of: dotlessI, with: foldedI)
+    }
+
     init(_ text: String) {
         // CRLF is a single Swift character, so byte positions can differ even in ASCII text.
         if text.utf8.allSatisfy({ $0 < Self.asciiLimit && $0 != Self.carriageReturn }) {
@@ -67,9 +72,8 @@ nonisolated enum FuzzyText: Sendable {
                 offsets.append(index)
                 continue
             }
-            let folded = String(character).folding(options: [.caseInsensitive, .diacriticInsensitive], locale: Self.foldingLocale)
             // Find Turkish I variants across keyboard layouts without changing ASCII ranking by locale.
-            let normalized = folded == Self.dotlessI ? Self.foldedI : folded
+            let normalized = Self.foldPOSIX(String(character))
             for unit in normalized {
                 characters.append(unit)
                 offsets.append(index)

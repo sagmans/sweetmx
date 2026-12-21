@@ -2,7 +2,7 @@
 // Timezone fallback metadata derives from Public Domain tzdb zone.tab.
 
 nonisolated extension WorldClockCatalog {
-    /// Packed table of 313 curated cities followed by 266 `#IANA` fallback rows, decoded once lazily.
+    /// Packed table of 319 curated cities followed by 260 `#IANA` fallback rows, decoded once lazily.
     static let packedCatalog: StaticString = """
     new-york|New York|United States|US|America/New_York|4071|-7401|NYC,Manhattan,EST,EDT,ET
     san-francisco|San Francisco|United States|US|America/Los_Angeles|3777|-12242|SF,Bay Area,PST,PDT,PT
@@ -32,6 +32,7 @@ nonisolated extension WorldClockCatalog {
     boise|Boise|United States|US|America/Boise|4362|-11621|BOI
     anchorage|Anchorage|United States|US|America/Anchorage|6122|-14990|ANC,Alaska,AKST,AKDT
     honolulu|Honolulu|United States|US|Pacific/Honolulu|2131|-15786|HNL,Hawaii,HST
+    adak|Adak|United States|US|America/Adak|5188|-17666|ADK,Aleutian,HST,HDT
     toronto|Toronto|Canada|CA|America/Toronto|4365|-7938|YYZ,Ontario,EST,EDT
     vancouver|Vancouver|Canada|CA|America/Vancouver|4928|-12312|YVR,PST,PDT
     montreal|Montreal|Canada|CA|America/Toronto|4550|-7357|YUL,Montréal,Quebec
@@ -42,6 +43,7 @@ nonisolated extension WorldClockCatalog {
     regina|Regina|Canada|CA|America/Regina|5045|-10462|YQR,Saskatchewan
     halifax|Halifax|Canada|CA|America/Halifax|4465|-6357|YHZ,Nova Scotia,AST,ADT
     st-johns|St. John's|Canada|CA|America/St_Johns|4756|-5271|YYT,Newfoundland,NST,NDT
+    saint-pierre|Saint-Pierre|Saint Pierre and Miquelon|PM|America/Miquelon|4678|-5618|FSP,Miquelon
     nuuk|Nuuk|Greenland|GL|America/Nuuk|6418|-5172|GOH,Godthab,Kalaallit Nunaat
     mexico-city|Mexico City|Mexico|MX|America/Mexico_City|1943|-9913|CDMX,MEX,Ciudad de Mexico
     guadalajara|Guadalajara|Mexico|MX|America/Mexico_City|2066|-10335|GDL,Jalisco
@@ -76,6 +78,7 @@ nonisolated extension WorldClockCatalog {
     cordoba|Córdoba|Argentina|AR|America/Argentina/Cordoba|-3142|-6419|COR,Cordoba
     mendoza|Mendoza|Argentina|AR|America/Argentina/Mendoza|-3289|-6885|MDZ
     santiago|Santiago|Chile|CL|America/Santiago|-3345|-7067|SCL,CLT
+    hanga-roa|Hanga Roa|Chile|CL|Pacific/Easter|-2715|-10943|IPC,Easter Island,Rapa Nui
     bogota|Bogotá|Colombia|CO|America/Bogota|471|-7407|BOG,Bogota,COT
     medellin|Medellín|Colombia|CO|America/Bogota|624|-7558|MDE,Medellin
     cali|Cali|Colombia|CO|America/Bogota|345|-7653|CLO
@@ -90,6 +93,7 @@ nonisolated extension WorldClockCatalog {
     paramaribo|Paramaribo|Suriname|SR|America/Paramaribo|585|-5520|PBM
     cayenne|Cayenne|French Guiana|GF|America/Cayenne|492|-5231|CAY
     stanley|Stanley|Falkland Islands|FK|Atlantic/Stanley|-5170|-5785|MPN
+    troll|Troll|Antarctica|AQ|Antarctica/Troll|-7201|253|Antarctica
     london|London|United Kingdom|GB|Europe/London|5151|-13|LHR,UK,Britain,England,UTC,GMT,BST
     edinburgh|Edinburgh|United Kingdom|GB|Europe/London|5595|-319|EDI,Scotland,UK
     manchester|Manchester|United Kingdom|GB|Europe/London|5348|-224|MAN,UK
@@ -310,7 +314,9 @@ nonisolated extension WorldClockCatalog {
     kiritimati|Kiritimati|Kiribati|KI|Pacific/Kiritimati|187|-15736|CXI,Christmas Island,LINT
     pago-pago|Pago Pago|American Samoa|AS|Pacific/Pago_Pago|-1428|-17070|PPG,Samoa,SST
     papeete|Papeete|French Polynesia|PF|Pacific/Tahiti|-1754|-14957|PPT,Tahiti,TAHT
+    rikitea|Rikitea|French Polynesia|PF|Pacific/Gambier|-2312|-13497|GMR,Gambier
     taiohae|Taiohae|French Polynesia|PF|Pacific/Marquesas|-891|-14010|NHV,Marquesas,MART
+    adamstown|Adamstown|Pitcairn Islands|PN|Pacific/Pitcairn|-2507|-13010|Pitcairn
     rarotonga|Avarua|Cook Islands|CK|Pacific/Rarotonga|-2121|-15978|RAR,Rarotonga
     alofi|Alofi|Niue|NU|Pacific/Niue|-1906|-16992|IUE,Niue
     funafuti|Funafuti|Tuvalu|TV|Pacific/Funafuti|-852|17920|FUN
@@ -318,75 +324,74 @@ nonisolated extension WorldClockCatalog {
     palikir|Palikir|Micronesia|FM|Pacific/Pohnpei|692|15816|PNI,Pohnpei
     koror|Koror|Palau|PW|Pacific/Palau|734|13448|ROR
     #IANA
-    Africa/Asmara|167
-    Africa/Bamako|191
-    Africa/Bangui|195
-    Africa/Banjul|190
-    Africa/Bissau|190
-    Africa/Blantyre|205
-    Africa/Brazzaville|193
-    Africa/Bujumbura|200
-    Africa/Ceuta|103
-    Africa/Conakry|190
-    Africa/Djibouti|197
-    Africa/El_Aaiun|183
-    Africa/Freetown|190
-    Africa/Juba|200
-    Africa/Libreville|195
-    Africa/Lome|187
-    Africa/Lubumbashi|206
-    Africa/Malabo|195
-    Africa/Maseru|204
-    Africa/Mbabane|207
-    Africa/Mogadishu|196
-    Africa/Monrovia|191
-    Africa/Ndjamena|189
-    Africa/Niamey|189
-    Africa/Nouakchott|190
-    Africa/Ouagadougou|187
-    Africa/Porto-Novo|188
-    Africa/Sao_Tome|187
-    America/Adak|27
-    America/Anguilla|47
-    America/Antigua|47
-    America/Araguaina|60
-    America/Argentina/Catamarca|69
-    America/Argentina/Jujuy|69
-    America/Argentina/La_Rioja|69
-    America/Argentina/Rio_Gallegos|68
-    America/Argentina/Salta|69
-    America/Argentina/San_Juan|70
-    America/Argentina/San_Luis|70
-    America/Argentina/Tucuman|69
-    America/Argentina/Ushuaia|68
-    America/Aruba|78
-    America/Atikokan|42
-    America/Bahia_Banderas|40
-    America/Belem|65
-    America/Belize|52
-    America/Blanc-Sablon|47
-    America/Boa_Vista|66
-    America/Cambridge_Bay|33
-    America/Campo_Grande|66
-    America/Cayman|46
-    America/Chihuahua|41
+    Africa/Asmara|171
+    Africa/Bamako|195
+    Africa/Bangui|199
+    Africa/Banjul|194
+    Africa/Bissau|194
+    Africa/Blantyre|209
+    Africa/Brazzaville|197
+    Africa/Bujumbura|204
+    Africa/Ceuta|107
+    Africa/Conakry|194
+    Africa/Djibouti|201
+    Africa/El_Aaiun|187
+    Africa/Freetown|194
+    Africa/Juba|204
+    Africa/Libreville|199
+    Africa/Lome|191
+    Africa/Lubumbashi|210
+    Africa/Malabo|199
+    Africa/Maseru|208
+    Africa/Mbabane|211
+    Africa/Mogadishu|200
+    Africa/Monrovia|195
+    Africa/Ndjamena|193
+    Africa/Niamey|193
+    Africa/Nouakchott|194
+    Africa/Ouagadougou|191
+    Africa/Porto-Novo|192
+    Africa/Sao_Tome|191
+    America/Anguilla|49
+    America/Antigua|49
+    America/Araguaina|62
+    America/Argentina/Catamarca|71
+    America/Argentina/Jujuy|71
+    America/Argentina/La_Rioja|71
+    America/Argentina/Rio_Gallegos|70
+    America/Argentina/Salta|71
+    America/Argentina/San_Juan|72
+    America/Argentina/San_Luis|72
+    America/Argentina/Tucuman|71
+    America/Argentina/Ushuaia|70
+    America/Aruba|81
+    America/Atikokan|44
+    America/Bahia_Banderas|42
+    America/Belem|67
+    America/Belize|54
+    America/Blanc-Sablon|49
+    America/Boa_Vista|68
+    America/Cambridge_Bay|34
+    America/Campo_Grande|68
+    America/Cayman|48
+    America/Chihuahua|43
     America/Ciudad_Juarez|4
-    America/Coyhaique|85
+    America/Coyhaique|88
     America/Creston|16
-    America/Cuiaba|66
-    America/Curacao|78
-    America/Danmarkshavn|92
+    America/Cuiaba|68
+    America/Curacao|81
+    America/Danmarkshavn|96
     America/Dawson|16
     America/Dawson_Creek|16
-    America/Dominica|56
-    America/Eirunepe|75
+    America/Dominica|58
+    America/Eirunepe|78
     America/Fort_Nelson|16
-    America/Glace_Bay|36
-    America/Godthab|38
-    America/Goose_Bay|36
-    America/Grand_Turk|49
-    America/Grenada|57
-    America/Guadeloupe|56
+    America/Glace_Bay|37
+    America/Godthab|40
+    America/Goose_Bay|37
+    America/Grand_Turk|51
+    America/Grenada|59
+    America/Guadeloupe|58
     America/Hermosillo|16
     America/Indiana/Knox|3
     America/Indiana/Marengo|24
@@ -395,194 +400,189 @@ nonisolated extension WorldClockCatalog {
     America/Indiana/Vevay|24
     America/Indiana/Vincennes|24
     America/Indiana/Winamac|24
-    America/Inuvik|33
-    America/Iqaluit|30
+    America/Inuvik|34
+    America/Iqaluit|31
     America/Juneau|26
     America/Kentucky/Louisville|24
     America/Kentucky/Monticello|10
-    America/Kralendijk|78
-    America/Lower_Princes|47
-    America/Maceio|64
-    America/Marigot|47
-    America/Martinique|56
+    America/Kralendijk|81
+    America/Lower_Princes|49
+    America/Maceio|66
+    America/Marigot|49
+    America/Martinique|58
     America/Matamoros|14
     America/Mazatlan|16
     America/Menominee|3
-    America/Merida|39
+    America/Merida|41
     America/Metlakatla|26
-    America/Miquelon|83
-    America/Moncton|36
-    America/Montreal|28
-    America/Montserrat|47
-    America/Nipigon|28
+    America/Moncton|37
+    America/Montreal|29
+    America/Montserrat|49
+    America/Nipigon|29
     America/Nome|26
     America/North_Dakota/Beulah|15
     America/North_Dakota/Center|15
     America/North_Dakota/New_Salem|15
     America/Ojinaga|6
-    America/Pangnirtung|30
-    America/Porto_Velho|66
-    America/Punta_Arenas|85
-    America/Rainy_River|34
-    America/Rankin_Inlet|34
-    America/Resolute|34
-    America/Rio_Branco|75
-    America/Santa_Isabel|43
-    America/Santarem|60
-    America/Scoresbysund|38
+    America/Pangnirtung|31
+    America/Porto_Velho|68
+    America/Punta_Arenas|88
+    America/Rainy_River|35
+    America/Rankin_Inlet|35
+    America/Resolute|35
+    America/Rio_Branco|78
+    America/Santa_Isabel|45
+    America/Santarem|62
+    America/Scoresbysund|40
     America/Shiprock|4
     America/Sitka|26
-    America/St_Barthelemy|47
-    America/St_Kitts|47
-    America/St_Lucia|56
-    America/St_Thomas|47
-    America/St_Vincent|56
-    America/Swift_Current|35
-    America/Thule|36
-    America/Thunder_Bay|28
-    America/Tortola|47
+    America/St_Barthelemy|49
+    America/St_Kitts|49
+    America/St_Lucia|58
+    America/St_Thomas|49
+    America/St_Vincent|58
+    America/Swift_Current|36
+    America/Thule|37
+    America/Thunder_Bay|29
+    America/Tortola|49
     America/Whitehorse|16
     America/Yakutat|26
-    America/Yellowknife|32
-    Antarctica/Casey|282
-    Antarctica/Davis|248
-    Antarctica/DumontDUrville|281
-    Antarctica/Macquarie|285
-    Antarctica/Mawson|229
-    Antarctica/McMurdo|291
-    Antarctica/Palmer|85
-    Antarctica/Rothera|85
-    Antarctica/South_Pole|289
-    Antarctica/Syowa|210
-    Antarctica/Troll|104
-    Antarctica/Vostok|229
-    Arctic/Longyearbyen|128
-    Asia/Aden|197
-    Asia/Anadyr|310
-    Asia/Aqtau|232
-    Asia/Aqtobe|232
-    Asia/Atyrau|232
-    Asia/Barnaul|237
-    Asia/Calcutta|213
-    Asia/Chita|278
-    Asia/Choibalsan|271
-    Asia/Chongqing|263
-    Asia/Damascus|172
-    Asia/Famagusta|148
-    Asia/Gaza|164
-    Asia/Harbin|263
-    Asia/Hebron|165
-    Asia/Hovd|237
-    Asia/Kamchatka|310
-    Asia/Kashgar|270
-    Asia/Katmandu|222
-    Asia/Khandyga|274
-    Asia/Krasnoyarsk|237
-    Asia/Kuching|254
-    Asia/Magadan|311
-    Asia/Novokuznetsk|237
-    Asia/Omsk|233
-    Asia/Oral|232
-    Asia/Pontianak|248
-    Asia/Qostanay|232
-    Asia/Qyzylorda|232
-    Asia/Rangoon|240
-    Asia/Sakhalin|311
-    Asia/Samarkand|230
-    Asia/Srednekolymsk|311
-    Asia/Tel_Aviv|164
-    Asia/Tomsk|237
-    Asia/Ust-Nera|239
-    Asia/Yakutsk|274
-    Atlantic/Bermuda|36
-    Atlantic/Faroe|90
-    Atlantic/Madeira|93
-    Atlantic/South_Georgia|67
-    Atlantic/St_Helena|191
-    Australia/Broken_Hill|283
-    Australia/Currie|285
-    Australia/Lindeman|281
-    Etc/GMT|92
-    Etc/GMT+0|92
-    Etc/GMT+1|192
+    America/Yellowknife|33
+    Antarctica/Casey|286
+    Antarctica/Davis|252
+    Antarctica/DumontDUrville|285
+    Antarctica/Macquarie|289
+    Antarctica/Mawson|233
+    Antarctica/McMurdo|295
+    Antarctica/Palmer|88
+    Antarctica/Rothera|88
+    Antarctica/South_Pole|293
+    Antarctica/Syowa|214
+    Antarctica/Vostok|233
+    Arctic/Longyearbyen|132
+    Asia/Aden|201
+    Asia/Anadyr|316
+    Asia/Aqtau|236
+    Asia/Aqtobe|236
+    Asia/Atyrau|236
+    Asia/Barnaul|241
+    Asia/Calcutta|217
+    Asia/Chita|282
+    Asia/Choibalsan|275
+    Asia/Chongqing|267
+    Asia/Damascus|176
+    Asia/Famagusta|152
+    Asia/Gaza|168
+    Asia/Harbin|267
+    Asia/Hebron|169
+    Asia/Hovd|241
+    Asia/Kamchatka|316
+    Asia/Kashgar|274
+    Asia/Katmandu|226
+    Asia/Khandyga|278
+    Asia/Krasnoyarsk|241
+    Asia/Kuching|258
+    Asia/Magadan|317
+    Asia/Novokuznetsk|241
+    Asia/Omsk|237
+    Asia/Oral|236
+    Asia/Pontianak|252
+    Asia/Qostanay|236
+    Asia/Qyzylorda|236
+    Asia/Rangoon|244
+    Asia/Sakhalin|317
+    Asia/Samarkand|234
+    Asia/Srednekolymsk|317
+    Asia/Tel_Aviv|168
+    Asia/Tomsk|241
+    Asia/Ust-Nera|243
+    Asia/Yakutsk|278
+    Atlantic/Bermuda|37
+    Atlantic/Faroe|94
+    Atlantic/Madeira|97
+    Atlantic/South_Georgia|69
+    Atlantic/St_Helena|195
+    Australia/Broken_Hill|287
+    Australia/Currie|289
+    Australia/Lindeman|285
+    Etc/GMT|96
+    Etc/GMT+0|96
+    Etc/GMT+1|196
     Etc/GMT+10|27
-    Etc/GMT+11|304
-    Etc/GMT+12|304
-    Etc/GMT+2|67
-    Etc/GMT+3|68
-    Etc/GMT+4|78
-    Etc/GMT+5|75
-    Etc/GMT+6|50
+    Etc/GMT+11|308
+    Etc/GMT+12|308
+    Etc/GMT+2|69
+    Etc/GMT+3|70
+    Etc/GMT+4|81
+    Etc/GMT+5|78
+    Etc/GMT+6|52
     Etc/GMT+7|16
-    Etc/GMT+8|43
-    Etc/GMT+9|26
-    Etc/GMT-0|92
-    Etc/GMT-1|188
-    Etc/GMT-10|294
-    Etc/GMT-11|296
-    Etc/GMT-12|302
-    Etc/GMT-13|300
-    Etc/GMT-14|303
-    Etc/GMT-2|202
-    Etc/GMT-3|158
-    Etc/GMT-4|162
-    Etc/GMT-5|225
-    Etc/GMT-6|223
-    Etc/GMT-7|242
-    Etc/GMT-8|253
-    Etc/GMT-9|272
-    Etc/GMT0|92
-    Etc/Greenwich|92
-    Etc/UTC|92
-    Etc/Universal|92
-    Etc/Zulu|92
-    Europe/Andorra|101
-    Europe/Astrakhan|157
-    Europe/Busingen|117
-    Europe/Gibraltar|103
-    Europe/Guernsey|86
-    Europe/Isle_of_Man|91
-    Europe/Jersey|86
-    Europe/Kiev|150
-    Europe/Kirov|154
-    Europe/Mariehamn|132
-    Europe/Monaco|99
-    Europe/Podgorica|143
-    Europe/San_Marino|118
-    Europe/Saratov|157
-    Europe/Simferopol|160
-    Europe/Ulyanovsk|157
-    Europe/Uzhgorod|150
-    Europe/Vaduz|109
-    Europe/Vatican|118
-    Europe/Volgograd|154
-    Europe/Zaporozhye|150
-    GMT|92
-    Indian/Chagos|223
-    Indian/Christmas|248
-    Indian/Comoro|199
-    Indian/Kerguelen|229
-    Indian/Mayotte|210
-    Indian/Reunion|211
-    Pacific/Bougainville|297
-    Pacific/Chuuk|295
-    Pacific/Easter|75
-    Pacific/Enderbury|300
-    Pacific/Fakaofo|300
-    Pacific/Galapagos|54
-    Pacific/Gambier|26
+    Etc/GMT+8|312
+    Etc/GMT+9|310
+    Etc/GMT-0|96
+    Etc/GMT-1|192
+    Etc/GMT-10|298
+    Etc/GMT-11|300
+    Etc/GMT-12|306
+    Etc/GMT-13|304
+    Etc/GMT-14|307
+    Etc/GMT-2|206
+    Etc/GMT-3|162
+    Etc/GMT-4|166
+    Etc/GMT-5|229
+    Etc/GMT-6|227
+    Etc/GMT-7|246
+    Etc/GMT-8|257
+    Etc/GMT-9|276
+    Etc/GMT0|96
+    Etc/Greenwich|96
+    Etc/UTC|96
+    Etc/Universal|96
+    Etc/Zulu|96
+    Europe/Andorra|105
+    Europe/Astrakhan|161
+    Europe/Busingen|121
+    Europe/Gibraltar|107
+    Europe/Guernsey|90
+    Europe/Isle_of_Man|95
+    Europe/Jersey|90
+    Europe/Kiev|154
+    Europe/Kirov|158
+    Europe/Mariehamn|136
+    Europe/Monaco|103
+    Europe/Podgorica|147
+    Europe/San_Marino|122
+    Europe/Saratov|161
+    Europe/Simferopol|164
+    Europe/Ulyanovsk|161
+    Europe/Uzhgorod|154
+    Europe/Vaduz|113
+    Europe/Vatican|122
+    Europe/Volgograd|158
+    Europe/Zaporozhye|154
+    GMT|96
+    Indian/Chagos|227
+    Indian/Christmas|252
+    Indian/Comoro|203
+    Indian/Kerguelen|233
+    Indian/Mayotte|214
+    Indian/Reunion|215
+    Pacific/Bougainville|301
+    Pacific/Chuuk|299
+    Pacific/Enderbury|304
+    Pacific/Fakaofo|304
+    Pacific/Galapagos|56
     Pacific/Johnston|27
-    Pacific/Kanton|300
-    Pacific/Kosrae|311
-    Pacific/Kwajalein|310
-    Pacific/Midway|304
-    Pacific/Nauru|302
-    Pacific/Pitcairn|43
-    Pacific/Ponape|311
-    Pacific/Saipan|295
-    Pacific/Truk|295
-    Pacific/Wake|310
-    Pacific/Wallis|309
-    UTC|92
+    Pacific/Kanton|304
+    Pacific/Kosrae|317
+    Pacific/Kwajalein|316
+    Pacific/Midway|308
+    Pacific/Nauru|306
+    Pacific/Ponape|317
+    Pacific/Saipan|299
+    Pacific/Truk|299
+    Pacific/Wake|316
+    Pacific/Wallis|315
+    UTC|96
     """
 }
