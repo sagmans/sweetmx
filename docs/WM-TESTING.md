@@ -79,6 +79,7 @@ One line is one input (`#` starts a comment; directions are `left`, `right`,
 | `repeat <count> <input> ; <input>` / `gaps <inner> <outer>` | Repeat inputs (`gaps` must be first effective line) |
 | `app <win> <pid> <bundle \| ->` | Attach process metadata for session capture |
 | `session-save <boot \| ->` / `session-replay <boot \| -> [<spec>...]` | Capture or replay `WMSessionSnapshot` (`<wid>:<pid>:<bundle\|->[,d=][,r=][,fs]`) |
+| `session-replay-deferred` / `session-appear` / `session-prune` / `session-persist` | Replay with `--pending <wid>:<pid>...`, deliver late arrivals (`--exited <wid>...`), prune closed entries, and persist merged snapshots |
 
 Output blocks print `> <input>`, `grid`, `tree` (`@` = `viewRoot`, `*` = focus),
 whole-point `frame`, `hidden`, and platform `effects`. To add a scenario, write
@@ -167,7 +168,7 @@ focus, or restoration. Each check isolates itself via `wmctl scope`,
 | Hotkeys (`scripts/wm-live/checks-hotkeys.sh`) | Default chord routing, atomic `window-manager.toml` reload, unbound typing pass-through, switch-off unregistration, launcher latency, and hotkey timing |
 | Workspaces and zoom (`scripts/wm-live/checks-workspaces.sh`) | Repeated grid switches, zoom-in/create/restore, empty-cell switches, App Search workspace focus, Clipboard History paste while zoomed, and quit restore from zoom |
 | Focus recovery (`scripts/wm-live/checks-focus.sh`) | Hidden-sibling focus fallback on same-app close, cross-app close, minimize, empty-workspace hold, post-grace activation, and no-`AXFocusedUIElement` (Chromium/Electron) selection, `send`, and follow-focus |
-| Daily safety (`scripts/wm-live/checks-daily.sh`) | Multi-workspace `SIGKILL` rescue, native full-screen round-trips, workspace-first `[[rules]]` placement, multi-display sync and reconciliation, and screen-lock / overlap healing |
+| Daily safety (`scripts/wm-live/checks-daily.sh`) | Multi-workspace `SIGKILL` rescue, native full-screen round-trips, workspace-first `[[rules]]` placement, multi-display sync and reconciliation, screen-lock / overlap healing, and deferred full-screen/stalled-app restart preservation |
 
 If AeroSpace is active, TextEdit and helper checks fail closed unless
 `WM_LIVE_USE_OTHER_MANAGER=1` permits floating only test windows.

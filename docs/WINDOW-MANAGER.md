@@ -48,6 +48,15 @@ When **Window Manager** is on:
     restores original frames. If Accessibility permission, a display, or an
     unlocked session is missing at launch, SweetMX leaves `wm-session.json`
     untouched until tiling starts cleanly.
+  - **Deferred partial-discovery preservation:** On same-boot restarts where
+    Accessibility sees only a subset of windows (for example during a native
+    full-screen Space, on another Space, in a hidden app, or during a momentary
+    app stall), SweetMX keeps every saved window that `WindowServer` still
+    reports alive in `wm-session.json` across repeated restarts. When those
+    windows become reachable, they restore into their saved workspaces, split
+    trees, weights, zoom views, and full-screen slots (merging around any
+    layout edits made in the meantime). Closed windows, exited processes, and
+    confirmed minimized/floating windows are pruned cleanly.
 - **Preference persistence:** The `WindowManager.tiling` and
   `WindowManager.gestureGuidanceShown` flags mirror atomically through
   `app-settings.json` alongside other app settings (see
