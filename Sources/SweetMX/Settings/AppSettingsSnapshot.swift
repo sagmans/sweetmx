@@ -17,25 +17,21 @@ enum WorldClockDefaultsKey {
 struct AppSettingsSnapshot: Codable, Equatable, Sendable {
     static let currentVersion = 1
 
-    /// Bounds and formatting constants enforcing payload caps and locale-free ASCII validation.
+    /// Bounds and formatting constants enforcing payload caps and locale-free hex validation.
     enum Limit {
         /// Caps JSON reads and writes so corrupt or adversarial files cannot bloat memory at startup.
         static let maxBytes = 64 * 1024
         /// Expected byte length of a lowercase SHA-256 hex digest.
         static let bundleDigestLength = 64
-        /// Caps persisted pinned cities to match the World Clock panel limit and bound snapshot size.
-        static let maxWorldClockCities = 10
-        /// Caps city slug identifier length to reject oversized or crafted preference payloads.
-        static let maxWorldClockCitySlugLength = 64
+        /// Caps persisted pinned cities to match `WorldClockCatalog.maxSelectedCities`.
+        static let maxWorldClockCities = WorldClockCatalog.maxSelectedCities
         static let bundlePathExtension = "app"
         static let hexByteFormat = "%02x"
-        /// Explicit ASCII bounds avoid locale-sensitive character classification during digest/slug checks.
+        /// Explicit ASCII bounds avoid locale-sensitive character classification during digest checks.
         static let asciiZero: UInt8 = 0x30
         static let asciiNine: UInt8 = 0x39
         static let asciiLowerA: UInt8 = 0x61
         static let asciiLowerF: UInt8 = 0x66
-        static let asciiLowerZ: UInt8 = 0x7A
-        static let asciiHyphen: UInt8 = 0x2D
     }
 
     static let empty = AppSettingsSnapshot(
@@ -131,28 +127,9 @@ struct AppSettingsSnapshot: Codable, Equatable, Sendable {
     }
 
     /// Validates lowercase ASCII city slug format (`a-z`, `0-9`, `-`, length 1...64, no
-    /// leading, trailing, or consecutive `-`). `WorldClockCatalog.contains(id:)` will tighten this
-    /// structural check once merged.
+    /// leading, trailing, or consecutive `-`) and confirms membership in `WorldClockCatalog`.
     static func isValidWorldClockCityID(_ id: String) -> Bool {
-        let bytes = id.utf8
-        guard !bytes.isEmpty, bytes.count <= Limit.maxWorldClockCitySlugLength else {
-            return false
-        }
-        // Start true so leading hyphens fail on the exact same guard as consecutive hyphens.
-        var previousWasHyphen = true
-        for byte in bytes {
-            if byte == Limit.asciiHyphen {
-                guard !previousWasHyphen else { return false }
-                previousWasHyphen = true
-            } else if (byte >= Limit.asciiZero && byte <= Limit.asciiNine)
-                || (byte >= Limit.asciiLowerA && byte <= Limit.asciiLowerZ)
-            {
-                previousWasHyphen = false
-            } else {
-                return false
-            }
-        }
-        return !previousWasHyphen
+        WorldClockCatalog.isValidSlugFormat(id) && WorldClockCatalog.contains(id: id)
     }
 
     /// Encodes a validated snapshot with sorted keys within `Limit.maxBytes`.

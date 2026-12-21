@@ -44,11 +44,14 @@ final class AppSettingsStoreTests: XCTestCase {
         static let duplicateWorldClockCities = ["istanbul", "bursa", "istanbul"]
         static let validHomeCity = "istanbul"
         static let updatedHomeCity = "san-francisco"
-        static let maxLengthCity = String(repeating: "a", count: AppSettingsSnapshot.Limit.maxWorldClockCitySlugLength)
-        static let oversizedCity = String(repeating: "a", count: AppSettingsSnapshot.Limit.maxWorldClockCitySlugLength + 1)
+        static let maxSlugLength = 64
+        static let maxLengthCity = String(repeating: "a", count: maxSlugLength)
+        static let oversizedCity = String(repeating: "a", count: maxSlugLength + 1)
+        static let unknownCatalogCity = "not-a-real-city"
         static let invalidWorldClockCityIDs = [
             "", "-istanbul", "istanbul-", "-", "san--francisco", "Istanbul",
             "san_francisco", "san francisco", "zurich!", "zürich", oversizedCity,
+            unknownCatalogCity,
         ]
         static let legacyV1JSON = Data(
             """
@@ -156,7 +159,10 @@ final class AppSettingsStoreTests: XCTestCase {
         XCTAssertNil(legacy.worldClockCities)
         XCTAssertNil(legacy.worldClockHomeCity)
 
-        for validCity in Fixture.validWorldClockCities + ["a", "city-2", Fixture.maxLengthCity] {
+        for validSlug in Fixture.validWorldClockCities + ["a", "city-2", Fixture.maxLengthCity] {
+            XCTAssertTrue(WorldClockCatalog.isValidSlugFormat(validSlug), validSlug)
+        }
+        for validCity in Fixture.validWorldClockCities {
             XCTAssertTrue(AppSettingsSnapshot.isValidWorldClockCityID(validCity), validCity)
         }
         for invalidCity in Fixture.invalidWorldClockCityIDs {
