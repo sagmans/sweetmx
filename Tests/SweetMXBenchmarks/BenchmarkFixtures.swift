@@ -108,23 +108,6 @@ final nonisolated class SandboxFileSystem: FileSystemProtocol, @unchecked Sendab
         return try system.itemKind(at: url)
     }
 
-    func copyItem(at source: URL, to destination: URL) throws {
-        try requireInside(source)
-        try requireInside(destination)
-        try system.copyItem(at: source, to: destination)
-    }
-
-    func moveItem(at source: URL, to destination: URL) throws {
-        try requireInside(source)
-        try requireInside(destination)
-        try system.moveItem(at: source, to: destination)
-    }
-
-    func removeItem(at url: URL) throws {
-        try requireInside(url)
-        try system.removeItem(at: url)
-    }
-
     func trashItem(at url: URL) throws -> URL? {
         try requireInside(url)
         return try system.trashItem(at: url)

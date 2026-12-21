@@ -40,11 +40,6 @@ warning. To update a downloaded copy, download the new release and replace
 the app in Applications. Your clips, recent apps, scratchpad notes, saved
 settings, and window manager layout stay.
 
-If you used Bitekey or AppleBox, quit it and turn off its login item before
-step 3. The first launch of SweetMX copies your data; see
-[Moving from Bitekey or AppleBox](#moving-from-bitekey-or-applebox), step 4
-onward.
-
 ### Update checks
 
 SweetMX checks for new releases at most once a day and on demand via
@@ -131,31 +126,6 @@ in the menu bar. Select it again to disable it. If macOS asks for approval,
 choose **Open Login Items Settings** from the same submenu. You can also add or
 remove the installed app under **System Settings → General → Login Items &
 Extensions → Open at Login**. Disable automatic startup before uninstalling.
-
-## Moving from Bitekey or AppleBox
-
-SweetMX was named Bitekey before, and AppleBox before that. Follow these steps
-to move. "The old app" is the one you have installed.
-
-1. Quit the old app. Turn off its login item.
-2. Run `make local-signing`. It makes the new identity,
-   "SweetMX Local Development".
-3. Run `make install`. It refuses to run while Bitekey or AppleBox runs.
-4. Open SweetMX. The first launch copies clip history, recent apps, and
-   shortcut choices. Each kind of data comes from the newest old app that left
-   it. Old app data stays unchanged.
-5. Grant the paste permission to SweetMX once.
-6. Check that your old clips show in the SweetMX clipboard history. Then move
-   the old data folder (`~/Library/Application Support/Bitekey` or
-   `~/Library/Application Support/AppleBox`) and the old app
-   (`~/Applications/Bitekey.app` or `~/Applications/AppleBox.app`) to the
-   Trash. If you installed AppleBox from a release download, the old app is
-   `/Applications/AppleBox.app`.
-
-If your old clips do not show in step 6, the copy failed. Keep the old app
-data. Quit SweetMX, move `~/Library/Application Support/SweetMX` to the Trash,
-and open SweetMX again. The next launch tries the copy again. Clips that
-SweetMX saved before this step are lost.
 
 ## Testing
 

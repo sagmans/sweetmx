@@ -32,17 +32,11 @@ final nonisolated class MockFileSystem: FileSystemProtocol, Sendable {
         /// Kind reported per path; a path absent here reads as `.missing`.
         var itemKinds: [String: FileItemKind] = [:]
         var itemKindError: (any Error)?
-        var copyItemError: (any Error)?
-        var moveItemError: (any Error)?
-        var removeItemError: (any Error)?
         /// Scripted outcome of `trashItem` per path; an absent path succeeds and lands in `defaultTrashURL`.
         var trashItemResults: [String: Result<URL?, any Error>] = [:]
         /// Optional side effect run after `trashItem` releases the lock, so tests can simulate
         /// filesystem races between a failed Trash move and the Finder hand-off.
         var onTrashItem: (@Sendable (URL) -> Void)?
-        /// Optional side effect run after `copyItem` releases the lock, so tests can mutate the
-        /// destination (for example simulating a non-directory copy) or inject post-copy errors.
-        var onCopyItem: (@Sendable (URL, URL) throws -> Void)?
         /// Where an unscripted `trashItem` reports the item landed.
         var defaultTrashURL: URL? = URL(fileURLWithPath: Defaults.trashPath)
         /// Paths that answer true to `isWritableDirectory`.
@@ -59,9 +53,6 @@ final nonisolated class MockFileSystem: FileSystemProtocol, Sendable {
 
         // MARK: - Invocation Tracking
 
-        var copyItemCalls: [(source: URL, destination: URL)] = []
-        var moveItemCalls: [(source: URL, destination: URL)] = []
-        var removeItemCalls: [URL] = []
         var fileExistsAtPathCalls: [String] = []
         var fileExistsWithDirectoryCalls: [(path: String, isDirectory: Bool)] = []
         var contentsOfDirectoryCalls: [URL] = []
@@ -84,13 +75,6 @@ final nonisolated class MockFileSystem: FileSystemProtocol, Sendable {
             existingFiles[path] = nil
             directoryFlags[path] = nil
             itemKinds[path] = nil
-        }
-
-        /// Mirrors the source flags onto the destination; caller holds `state`.
-        mutating func placeItem(from source: String, to destination: String) {
-            existingFiles[destination] = true
-            directoryFlags[destination] = directoryFlags[source] ?? false
-            itemKinds[destination] = itemKinds[source]
         }
     }
 
@@ -233,39 +217,6 @@ final nonisolated class MockFileSystem: FileSystemProtocol, Sendable {
                 throw error
             }
             return current.itemKinds[url.path] ?? .missing
-        }
-    }
-
-    func copyItem(at source: URL, to destination: URL) throws {
-        let hook = try state.withLock { current -> (@Sendable (URL, URL) throws -> Void)? in
-            current.copyItemCalls.append((source: source, destination: destination))
-            if let error = current.copyItemError {
-                throw error
-            }
-            current.placeItem(from: source.path, to: destination.path)
-            return current.onCopyItem
-        }
-        try hook?(source, destination)
-    }
-
-    func moveItem(at source: URL, to destination: URL) throws {
-        try state.withLock { current in
-            current.moveItemCalls.append((source: source, destination: destination))
-            if let error = current.moveItemError {
-                throw error
-            }
-            current.placeItem(from: source.path, to: destination.path)
-            current.clearItem(at: source.path)
-        }
-    }
-
-    func removeItem(at url: URL) throws {
-        try state.withLock { current in
-            current.removeItemCalls.append(url)
-            if let error = current.removeItemError {
-                throw error
-            }
-            current.clearItem(at: url.path)
         }
     }
 

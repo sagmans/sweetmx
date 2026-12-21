@@ -11,7 +11,7 @@ The dogfood runner compiles strictly under `#if DEBUG` and never touches a
 user's live environment:
 
 - Runs with `.accessory` activation policy and skips `AppDelegate`,
-  `RelaunchHandoff`, `LegacyDataMigration`, `AppSettingsStore`,
+  `RelaunchHandoff`, `AppSettingsStore`,
   `HotkeyManager`, `ClipboardManager`, `ApplicationIndexer`, and
   `WindowManagerController`.
 - Never stops, signals, or replaces `~/Applications/SweetMX.app` or any

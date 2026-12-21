@@ -9,9 +9,12 @@ import XCTest
 final class SystemUninstallSeamsTests: XCTestCase {
     private enum Names {
         static let rootPrefix = "sweetmx-seams-"
+        static let directory = "dir"
+        static let missing = "missing"
         static let target = "target"
         static let link = "link"
         static let file = "file"
+        static let fileContents = "contents"
         static let tree = "tree"
         static let leaf = "leaf"
         static let bundle = "Throwaway.app"
@@ -255,5 +258,28 @@ final class SystemUninstallSeamsTests: XCTestCase {
         try Data("<plist/>".utf8).write(to: contents.appendingPathComponent(Names.infoPlist))
 
         XCTAssertNil(SystemCodeIdentity().signedIdentifier(at: bundle))
+    }
+
+    func testItemKindDirectory() throws {
+        XCTAssertEqual(try fileSystem.itemKind(at: makeDirectory(Names.directory)), .directory)
+    }
+
+    func testItemKindSymlinkToDirectoryIsSymbolicLink() throws {
+        let target = try makeDirectory(Names.target)
+        let link = root.appendingPathComponent(Names.link)
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: target)
+
+        XCTAssertEqual(try fileSystem.itemKind(at: link), .symbolicLink)
+    }
+
+    func testItemKindMissing() throws {
+        XCTAssertEqual(try fileSystem.itemKind(at: root.appendingPathComponent(Names.missing)), .missing)
+    }
+
+    func testItemKindRegularFileIsOther() throws {
+        let file = root.appendingPathComponent(Names.file)
+        try Data(Names.fileContents.utf8).write(to: file)
+
+        XCTAssertEqual(try fileSystem.itemKind(at: file), .other)
     }
 }

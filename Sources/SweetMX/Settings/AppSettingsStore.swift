@@ -61,8 +61,8 @@ final class AppSettingsStore {
         }
     }
 
-    /// Reconciles `app-settings.json` with `UserDefaults` at launch, right after
-    /// `LegacyDataMigration` and before any feature service reads its preferences.
+    /// Reconciles `app-settings.json` with `UserDefaults` at launch before any feature service reads
+    /// its preferences.
     func bootstrap() {
         let diskSnapshot: AppSettingsSnapshot?
         let isCorrupt: Bool

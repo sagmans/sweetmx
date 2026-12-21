@@ -7,11 +7,11 @@ public nonisolated enum FileItemKind: Equatable, Sendable {
     case missing
     case directory
     case symbolicLink
-    /// Any non-directory, non-symlink entry (regular file, FIFO, socket), never copied as a data folder.
+    /// Any non-directory, non-symlink entry (regular file, FIFO, socket).
     case other
 }
 
-/// Abstracts `FileManager` so indexing, migration, clipboard archives, and uninstall can run
+/// Abstracts `FileManager` so indexing, stores, and uninstall can run
 /// deterministically in tests without touching real disk state.
 ///
 /// Nonisolated and Sendable because indexing and clipboard persistence call it
@@ -23,7 +23,7 @@ public nonisolated protocol FileSystemProtocol: Sendable {
     /// Match the localized name that a person sees in Finder.
     func displayName(atPath path: String) -> String
 
-    /// Resolves standard macOS folders through the seam so migration and stores stay sandboxable in tests.
+    /// Resolves standard macOS folders through the seam so stores and uninstall stay sandboxable in tests.
     func urls(for directory: FileManager.SearchPathDirectory, in domainMask: FileManager.SearchPathDomainMask) -> [URL]
 
     /// Probes existence without exposing real disk paths to models and uninstall flows.
@@ -53,7 +53,7 @@ public nonisolated protocol FileSystemProtocol: Sendable {
     /// Persists bytes with caller-selected `Data.WritingOptions` (such as `.atomic` replacement).
     func write(_ data: Data, to url: URL, options: Data.WritingOptions) throws
 
-    /// Keep clipboard archives owner-only and refuse to read past the migration bound.
+    /// Read an owner-only file without following symlinks and fail closed if it exceeds `maximumBytes`.
     func readPrivateFile(at url: URL, maximumBytes: Int) throws -> Data?
 
     /// Replace a clipboard archive without exposing its temporary file or following links.
@@ -62,19 +62,9 @@ public nonisolated protocol FileSystemProtocol: Sendable {
     /// Delete a clipboard file inside the owner-only folder; a file that is already gone is not an error.
     func removePrivateFile(at url: URL) throws
 
-    /// Classify an item without following links, so a symlink cannot pull data from outside the
-    /// legacy location. Only a missing item maps to `.missing`; any other read error is thrown so
-    /// a transient failure is never mistaken for "nothing to migrate".
+    /// Classify an item without following links, so uninstall checks never traverse symlinks when
+    /// inspecting protected folders or related-item receipts; only a missing path maps to `.missing`.
     func itemKind(at url: URL) throws -> FileItemKind
-
-    /// Duplicate the legacy data so the source stays untouched.
-    func copyItem(at source: URL, to destination: URL) throws
-
-    /// Publish a finished copy under its final name in one step.
-    func moveItem(at source: URL, to destination: URL) throws
-
-    /// Discard a partial copy; an item that is already gone is not an error.
-    func removeItem(at url: URL) throws
 
     /// The only removal path for app uninstall: the item goes to the Trash, so a person can put it
     /// back. Returns where it landed, or nil when the system does not say.

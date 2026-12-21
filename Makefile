@@ -4,7 +4,7 @@
 
 .PHONY: build test wm-scenarios wm-live scratchpad-dogfood release-check benchmark-windows \
         python-policy format format-check swiftformat-version swiftlint-version lint lint-scripts \
-        check-comments hooks bundle bundle-check run stop status logs install uninstall clean icons \
+        check-comments check-legacy-names hooks bundle bundle-check run stop status logs install uninstall clean icons \
         audit-swift-dependencies swift-sast duplication benchmark benchmark-baseline \
         profile-app profile-trace local-signing version-bump help
 
@@ -12,9 +12,6 @@
 
 APP_NAME := SweetMX
 BUNDLE_ID := com.sagmans.sweetmx
-# Former bundle IDs, newest first, for one-time migration; keep in step with
-# `legacySources` in LegacyDataMigration.swift so `make install` blocks overlap.
-LEGACY_BUNDLE_IDS := com.assagman.bitekey com.assagman.applebox
 # Fixed build root; SwiftPM, bundle-app.sh, icon catalog guards, and `clean` all pin `.build`.
 override BUILD_ROOT := .build
 BUILD_DIR := $(BUILD_ROOT)/release
@@ -25,8 +22,8 @@ RELEASE_MAKEFILE := release.mk
 BUNDLE_SCRIPT := scripts/bundle-app.sh
 INSTALL_DIR := $(HOME)/Applications
 INSTALLED_BUNDLE := $(INSTALL_DIR)/$(APP_NAME).app
-# Shared operands so check, install, and uninstall always guard the same bundles.
-INSTALLER_ARGS = "$(APP_BUNDLE)" "$(INSTALLED_BUNDLE)" "$(BUNDLE_ID)" $(LEGACY_BUNDLE_IDS)
+# Shared operands so check, install, and uninstall always guard the same bundle.
+INSTALLER_ARGS = "$(APP_BUNDLE)" "$(INSTALLED_BUNDLE)" "$(BUNDLE_ID)"
 LOCAL_INSTALLER := scripts/install-local.swift
 # Multi-file Swift icon generator compiled into `.build` with absolute source
 # paths so it locates the repository root from its compile-time path.
@@ -114,6 +111,7 @@ help:
 	@echo "  make lint         - Run SwiftLint"
 	@echo "  make lint-scripts - Format-check and lint repo shell and Python scripts"
 	@echo "  make check-comments - Verify comment headers, doc attachment, param drift, and attribution"
+	@echo "  make check-legacy-names - Fail if pre-rename identifiers appear in tracked files"
 	@echo "  make hooks        - Enable tracked git hooks (run once per clone)"
 	@echo "  make icons        - Regenerate the committed icon files"
 	@echo "  make bundle       - Create .app bundle"
@@ -261,6 +259,11 @@ lint-scripts:
 check-comments:
 	@echo "$(BLUE)Checking comment freshness...$(NC)"
 	@bash scripts/check-comments.sh
+
+# Fails closed if pre-rename identifiers re-enter any tracked regular file.
+check-legacy-names:
+	@echo "$(BLUE)Checking for forbidden pre-rename identifiers...$(NC)"
+	@bash scripts/check-legacy-names.sh
 
 # Compiles the icon generator atomically via a temp binary so a killed compile
 # never leaves a partial output that Make treats as up to date.

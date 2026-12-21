@@ -10,6 +10,7 @@ readonly MISE_CONFIG='mise.toml'
 readonly LINT_SCRIPT='scripts/lint-scripts.sh'
 readonly MISE_HELPER='scripts/mise-tool.sh'
 readonly CHECK_COMMENTS_SCRIPT='scripts/check-comments.sh'
+readonly CHECK_LEGACY_SCRIPT='scripts/check-legacy-names.sh'
 readonly CHECK_COMMENTS_MODULE='scripts/check_comments.py'
 readonly COMMENT_PACKAGE_DIR='scripts/comment_check'
 readonly COMMENT_MODULES=(
@@ -83,13 +84,13 @@ for dir in scripts "$COMMENT_PACKAGE_DIR"; do
 done
 for file in Makefile release.mk .swiftformat .swiftlint.yml \
 	"$MISE_CONFIG" "$LINT_SCRIPT" "$MISE_HELPER" \
-	"$CHECK_COMMENTS_SCRIPT" "$CHECK_COMMENTS_MODULE" "${COMMENT_MODULES[@]}"; do
+	"$CHECK_LEGACY_SCRIPT" "$CHECK_COMMENTS_SCRIPT" "$CHECK_COMMENTS_MODULE" "${COMMENT_MODULES[@]}"; do
 	if [ -L "$tree/$file" ] || [ ! -f "$tree/$file" ] || [ ! -s "$tree/$file" ]; then
 		echo "pre-commit: staged $file must be a nonempty regular file" >&2
 		exit 1
 	fi
 done
-for file in "$LINT_SCRIPT" "$MISE_HELPER" "$CHECK_COMMENTS_SCRIPT"; do
+for file in "$LINT_SCRIPT" "$MISE_HELPER" "$CHECK_LEGACY_SCRIPT" "$CHECK_COMMENTS_SCRIPT"; do
 	if [ ! -x "$tree/$file" ]; then
 		echo "pre-commit: staged $file must be executable" >&2
 		exit 1
@@ -103,6 +104,11 @@ run_commit_step() {
 	install_signal_traps
 	[ "$rc" -eq 0 ] || exit "$rc"
 }
+
+# Check the exported staged tree with the staged checker so partial commits
+# cannot run an unstaged bypass or miss legacy names in staged filenames.
+run_commit_step 'staged legacy names check' "$STAGED_TOOL_TIMEOUT_SECONDS" \
+	"$tree/$CHECK_LEGACY_SCRIPT" --snapshot "$tree"
 
 # The snapshot is intentionally untrusted by mise. The staged helper verifies pins.
 export MISE_IGNORED_CONFIG_PATHS="${MISE_IGNORED_CONFIG_PATHS:+$MISE_IGNORED_CONFIG_PATHS:}$tree"

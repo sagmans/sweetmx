@@ -235,8 +235,7 @@ Versioning](https://semver.org/spec/v2.0.0.html).
   - Finder display names shown and matched alongside installed filenames
 - **Project & documentation:**
   - Release-download install steps in the README, including the first-open
-    confirmation, old app cleanup under `/Applications`, and retry steps for a
-    failed data migration
+    confirmation
   - MIT license, contributing guide (issues open to all; pull requests limited
     to collaborators), security policy with a private reporting path, and
     GitHub issue templates (bug report, feature request, docs improvement,
@@ -250,13 +249,8 @@ Versioning](https://semver.org/spec/v2.0.0.html).
 ### Changed
 
 - **Branding & icon:**
-  - Renamed AppleBox to SweetMX with bundle ID `com.sagmans.sweetmx`; first
-    launch copies clip history, recent apps, and shortcut choices from AppleBox
-    or unreleased Bitekey builds (newest source per data kind), leaves old data
-    unchanged, logs copy failures on launch without blocking startup, and
-    requires granting paste permission again
-  - Replaced the apple-shaped logo with a candy (bonbon) icon on the launcher's
-    violet and shipped a native glass icon with dark and tinted variants;
+  - Shipped under SweetMX (`com.sagmans.sweetmx`) with a bonbon candy logo on
+    the launcher's violet and a native glass icon with dark and tinted variants;
     `make bundle` and `make install` now require full Xcode
 - **Storage, limits & privacy:**
   - Moved saved clipboard images into separate owner-only files under
@@ -347,9 +341,8 @@ Versioning](https://semver.org/spec/v2.0.0.html).
   - Feedback motion fires reliably for repeated launch errors, failed deletes,
     and initial toast sizing
 - **Build, install, release & docs:**
-  - `make install` checks guards (including refusing to run while AppleBox or
-    Bitekey is open) before stopping the running app, and reopens the prior
-    copy if installation fails
+  - `make install` runs preflight bundle checks before stopping the running
+    app, and reopens the prior copy if installation fails
   - The app bundle and DMG volume display the app icon (`CFBundleIconFile` and
     `.VolumeIcon.icns`)
   - The release disk image is signed so Gatekeeper accepts it, failed image

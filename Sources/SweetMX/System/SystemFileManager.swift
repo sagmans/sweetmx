@@ -200,22 +200,6 @@ public extension SystemFileManager {
         }
     }
 
-    func copyItem(at source: URL, to destination: URL) throws {
-        try fileManager.copyItem(at: source, to: destination)
-    }
-
-    func moveItem(at source: URL, to destination: URL) throws {
-        try fileManager.moveItem(at: source, to: destination)
-    }
-
-    func removeItem(at url: URL) throws {
-        do {
-            try fileManager.removeItem(at: url)
-        } catch CocoaError.fileNoSuchFile {
-            // Cleanup of a path that is already gone has the wanted result.
-        }
-    }
-
     func readPrivateFile(at url: URL, maximumBytes: Int) throws -> Data? {
         guard maximumBytes > 0, maximumBytes < Int.max else { throw PrivateFileError.exceedsReadLimit }
         let directory = try openPrivateDirectory(for: url)

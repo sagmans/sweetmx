@@ -105,8 +105,9 @@ scanners listed in `.githooks/lib/checks`):
 
 - **`pre-commit` / `pre-merge-commit`:** Generic secret, whitespace/conflict,
   and Markdown checks, plus `.githooks/<hook>.d/10-staged-style` (runs
-  `make format-check lint`, `scripts/lint-scripts.sh`, and
-  `scripts/check-comments.sh` against one staged index snapshot).
+  `scripts/check-legacy-names.sh`, `make format-check lint`,
+  `scripts/lint-scripts.sh`, and `scripts/check-comments.sh` against one staged
+  index snapshot).
 - **`prepare-commit-msg` / `commit-msg`:** Injects `Signed-off-by`; enforces
   Conventional subject, WHY body, and DCO ([.githooks/GIT_CONVENTION.md](.githooks/GIT_CONVENTION.md)).
 - **`pre-push`:** Per-commit verification (signature, DCO, message, secret scan),

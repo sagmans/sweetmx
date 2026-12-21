@@ -27,9 +27,8 @@ and `@concurrent` tasks. When a mock is accessed off the main actor:
   [MockFileSystem.swift](../Tests/SweetMXTests/Mocks/MockFileSystem.swift)
   (using `@dynamicMemberLookup` for concise test setup like
   `mockFileSystem.existingFiles[path] = true`).
-- Run injectable race hooks (such as `onTrashItem`, `onCopyItem`, or
-  `MockFinderTrash.onMove`) **after** releasing the lock so concurrent TOCTOU
-  tests never deadlock.
+- Run injectable race hooks (such as `onTrashItem` or `MockFinderTrash.onMove`)
+  **after** releasing the lock so concurrent TOCTOU tests never deadlock.
 
 Prefer creating fresh mocks per test in `setUp()` over mutating shared
 singletons or maintaining manual reset helpers that drift.

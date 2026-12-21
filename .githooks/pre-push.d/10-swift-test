@@ -32,7 +32,7 @@ verify_swift_tip() {
 	wt=$(pwd -P)
 	export MISE_IGNORED_CONFIG_PATHS="${MISE_IGNORED_CONFIG_PATHS:+$MISE_IGNORED_CONFIG_PATHS:}$wt"
 	run_step "Swift lint and SAST at $short_sha" "$SWIFT_LINT_TIMEOUT_SECONDS" \
-		make format-check lint lint-scripts check-comments cask-check audit-swift-dependencies swift-sast duplication || return 1
+		make format-check lint lint-scripts check-comments check-legacy-names cask-check audit-swift-dependencies swift-sast duplication || return 1
 	run_step "Swift build at $short_sha" "$SWIFT_BUILD_TIMEOUT_SECONDS" \
 		swift build || return 1
 	run_step "Swift test, release, and benchmark at $short_sha" "$SWIFT_TEST_TIMEOUT_SECONDS" \

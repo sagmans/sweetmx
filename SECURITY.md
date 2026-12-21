@@ -62,10 +62,10 @@ priority.
   checks `SecStaticCode` bundle-ID binding; re-validates target and ancestor
   symlinks before quit and move; uses structured Apple Events (`core`/`delo`,
   never AppleScript text or shells) for Finder hand-off.
-- **Log hygiene:** `OSLog` relies on default redaction for queries, clip
-  payloads, and migration details (`PasteRelaunch.swift` explicitly logs the
-  app bundle path publicly on relaunch failures); release SAST
-  (`.semgrep-swift.yml`) forbids `print` and `NSLog` in shipped targets.
+- **Log hygiene:** `OSLog` relies on default redaction for queries and clip
+  payloads (`PasteRelaunch.swift` explicitly logs the app bundle path publicly
+  on relaunch failures); release SAST (`.semgrep-swift.yml`) forbids `print`
+  and `NSLog` in shipped targets.
 
 ## Window manager security model
 

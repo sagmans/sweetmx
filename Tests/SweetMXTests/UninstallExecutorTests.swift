@@ -353,7 +353,7 @@ final class UninstallExecutorTests: XCTestCase {
         XCTAssertTrue(harness.finder.moveToTrashCalls.isEmpty)
     }
 
-    // MARK: - App Failures and Removal Invariants
+    // MARK: - App Failures
 
     func testAppThatVanishesBeforeTheMoveIsReportedMissing() async {
         harness.fileSystem.trashItemResults[Fixture.appPath] = .failure(CocoaError(.fileNoSuchFile))
@@ -370,15 +370,5 @@ final class UninstallExecutorTests: XCTestCase {
         let results = await harness.run(harness.executor(), items: [harness.item(Fixture.cachePath)])
 
         XCTAssertEqual(harness.reasons(results), [.other(domain: NSPOSIXErrorDomain, code: Fixture.failureCode), .appDidNotMove])
-    }
-
-    func testNeverCallsRemoveItem() async {
-        harness.fileSystem.trashItemResults[Fixture.cachePath] = .failure(harness.permissionError())
-
-        _ = await harness.run(harness.executor(), items: [harness.item(Fixture.cachePath), harness.item(Fixture.prefsPath)])
-
-        XCTAssertTrue(harness.fileSystem.removeItemCalls.isEmpty)
-        XCTAssertTrue(harness.fileSystem.moveItemCalls.isEmpty)
-        XCTAssertTrue(harness.fileSystem.copyItemCalls.isEmpty)
     }
 }

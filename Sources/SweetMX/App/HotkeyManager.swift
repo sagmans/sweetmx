@@ -111,10 +111,10 @@ final class HotkeyManager {
         let reference: EventHotKeyRef
     }
 
-    /// Four-char OSType `'ABOX'` kept distinct from `WMPlatform.KeyRegistry` so both Carbon handlers
-    /// coexist on `GetApplicationEventTarget()` without misrouting each other's hotkey events.
-    private static let signature: OSType = 0x4142_4F58
-    /// Prefix also allowlisted by `LegacyDataMigration.allowedKeyPrefixes` for preference carryover.
+    /// Four-char OSType `'SWMX'` kept distinct from `WMPlatform.KeyRegistry` (`'SWMK'`) so both
+    /// Carbon handlers coexist on `GetApplicationEventTarget()` without misrouting hotkey events.
+    private static let signature: OSType = 0x5357_4D58
+    /// UserDefaults key prefix grouping global shortcut preset choices.
     private static let preferencePrefix = "GlobalShortcut."
     private let callback: (HotkeyMode) -> Void
     private let preferences: UserDefaults

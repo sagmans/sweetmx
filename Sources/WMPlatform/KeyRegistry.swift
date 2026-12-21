@@ -48,7 +48,7 @@ public final class KeyRegistry {
         case removeObsolete = "remove-obsolete"
     }
 
-    /// Distinct from `HotkeyManager` (`'ABOX'`), so both handlers coexist on the app event target
+    /// Distinct from `HotkeyManager` (`'SWMX'`), so both handlers coexist on the app event target
     /// and pass non-matching events through via `eventNotHandledErr`.
     private static let signature: OSType = 0x5357_4D4B
     private static let logCategory = "wm-keys"

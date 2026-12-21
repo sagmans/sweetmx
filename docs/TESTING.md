@@ -45,7 +45,7 @@ make scratchpad-dogfood           # Isolated Quick Scratchpad real-app suite
 | --- | --- |
 | Search & Indexing | `FuzzyMatcher`, `ApplicationIndexer` roots/recents/deduplication, `SearchService` ranking, and end-to-end search flow |
 | Clipboard | Capture pace, limits, privacy filters, `ClipboardHistoryStore` atomic persistence/images, search ranking, and restart flow |
-| Settings & Migration | `AppSettingsStore` / `AppSettingsSnapshot` v1 schema, defaults sync, corrupt/unsafe FSM, `LegacyDataMigration`, and `SystemFileManager` temp-dir link checks (`SystemFileManagerMigrationTests.swift`) |
+| Settings & File Safety | `AppSettingsStore` / `AppSettingsSnapshot` v1 schema, defaults sync, corrupt/unsafe FSM (`AppSettingsStoreTests.swift`) |
 | Quick Scratchpad | UTF-16 `MarkdownSyntax` fences, `http`/`https` link allowlist, checkbox edits, and subtree clear |
 | Window Manager & Gestures | `FocusTracker` grace/bounce/close recovery, fail-closed `Touch` loader, gesture latch rules, and system conflict checks |
 | Launcher UI, Snapshots & A11y | `LauncherModel` modes/selection (`LauncherTestHarness`), panel key routing (`Cmd+U`), light/dark `SnapshotTests`, and VoiceOver labels/controls (`AccessibilityTests`) |
@@ -75,7 +75,7 @@ every test obeys one rule:
 
 | Seam | Mock | What Tests Script |
 | --- | --- | --- |
-| `FileSystemProtocol` | `MockFileSystem` | `trashItemResults`, writable dirs, links, resolved paths, resource IDs, sizes, race hooks (`onTrashItem`, `onCopyItem`) |
+| `FileSystemProtocol` | `MockFileSystem` | `trashItemResults`, writable dirs, links, resolved paths, resource IDs, sizes, race hooks (`onTrashItem`) |
 | `WorkspaceProtocol` | `MockWorkspace` | Running apps per bundle path, bundle-ID lookups, reveal and open spies |
 | `RunningApplicationHandle` | `MockRunningApplication` | `isTerminated`, `terminate()`, `terminatesAfterReads` without wall-clock waits |
 | `CodeIdentityProtocol` | `MockCodeIdentity` | Signed identifier per bundle (unscripted bundles read as unsigned) |
@@ -100,7 +100,7 @@ All sheet model and snapshot suites share `Fixtures/UninstallSheetFixture.swift`
 - **Execution & real filesystem seams:** `UninstallExecutorTests.swift`,
   `UninstallExecutorFinderTests.swift`, `UninstallExecutorRealFileSystemTests.swift`,
   and `SystemUninstallSeamsTests.swift` (quit waits, TOCTOU symlink gates,
-  Finder hand-off, zero `removeItem` calls, real temp-dir seams).
+  Finder hand-off, real temp-dir `itemKind`/link/size seams).
 - **Sheet UI, snapshots & keys:** `UninstallSheetModelTests.swift` (`Cmd+A`,
   two-way choice, locked rows), `UninstallSheetExecutionTests.swift`,
   `UninstallSheetSnapshotTests.swift`, and `LauncherPanelKeyRoutingTests.swift`

@@ -1,6 +1,6 @@
 // Local install/uninstall helper for `~/Applications/SweetMX.app`, kept separate from
 // release packaging so local rebuilds swap atomically and never disturb saved user history.
-// Usage: swift scripts/install-local.swift <check|install|uninstall> <src> <dst> <id> <legacy-id>...
+// Usage: swift scripts/install-local.swift <check|install|uninstall> <src> <dst> <id>
 // Exit: 0 on success; EXIT_FAILURE on guard refusal, running app conflict, or I/O error.
 
 import AppKit
@@ -21,14 +21,12 @@ private enum LocalInstall {
         case invalidArguments
         case unexpectedBundle(URL)
         case running
-        case legacyRunning(String)
 
         var errorDescription: String? {
             switch self {
-            case .invalidArguments: "Expected check, install or uninstall, source bundle, destination bundle, bundle identifier, and one or more legacy bundle identifiers."
+            case .invalidArguments: "Expected check, install or uninstall, source bundle, destination bundle, and bundle identifier."
             case let .unexpectedBundle(url): "Refusing to replace or remove an unexpected item at \(url.path)."
             case .running: "Quit SweetMX from its menu before installing, updating, or uninstalling."
-            case let .legacyRunning(name): "Quit \(name) and turn off its login item before you install SweetMX."
             }
         }
     }
@@ -38,40 +36,35 @@ private enum LocalInstall {
     private static let stagingPrefix = ".sweetmx-install-"
     /// Restricts staging access to the current user until the atomic swap completes.
     private static let privateDirectoryMode = 0o700
-    /// Program, action, source, destination and identifier come first; legacy identifiers follow.
-    private static let legacyIdentifiersStart = 5
-    /// At least one legacy identifier, so the running-app guard can never be skipped by accident.
-    private static let minimumArgumentCount = legacyIdentifiersStart + 1
+    /// Program, action, source, destination, and bundle identifier.
+    private static let requiredArgumentCount = 5
 
     static func run(_ arguments: [String]) throws {
-        guard arguments.count >= minimumArgumentCount, let action = Action(rawValue: arguments[1]) else {
+        guard arguments.count == requiredArgumentCount, let action = Action(rawValue: arguments[1]) else {
             throw Failure.invalidArguments
         }
         let source = URL(fileURLWithPath: arguments[2], isDirectory: true)
         let destination = URL(fileURLWithPath: arguments[3], isDirectory: true)
         let identifier = arguments[4]
-        let legacyIdentifiers = Array(arguments[legacyIdentifiersStart...])
-        // An empty or equal ID would make the guard test the wrong app, so fail closed.
-        guard legacyIdentifiers.allSatisfy({ !$0.isEmpty && $0 != identifier }) else {
+        guard !identifier.isEmpty else {
             throw Failure.invalidArguments
         }
         switch action {
         case .check:
             // The current copy may still run here: `make install` stops it only after this
             // check passes, and the install action checks again once it has stopped.
-            try validateInstallPreconditions(source: source, destination: destination, identifier: identifier, legacyIdentifiers: legacyIdentifiers)
+            try validateInstallPreconditions(source: source, destination: destination, identifier: identifier)
             // The bundle URL comes from Launch Services, so no process path is parsed.
             if let running = NSRunningApplication.runningApplications(withBundleIdentifier: identifier).first?.bundleURL {
                 print(running.path)
             }
         case .install:
             try requireNotRunning(identifier)
-            let installed = try validateInstallPreconditions(source: source, destination: destination, identifier: identifier, legacyIdentifiers: legacyIdentifiers)
+            let installed = try validateInstallPreconditions(source: source, destination: destination, identifier: identifier)
             try install(source, to: destination, replacing: installed)
             print("Installed \(destination.path)")
         case .uninstall:
-            // Uninstall skips the legacy-app guard: it neither registers shortcuts nor
-            // copies data, so it must work while the old app runs.
+            // Uninstall neither registers shortcuts nor touches saved history.
             try requireNotRunning(identifier)
             if try validateInstalledBundle(at: destination, identifier: identifier) {
                 try fileManager.trashItem(at: destination, resultingItemURL: nil)
@@ -91,16 +84,8 @@ private enum LocalInstall {
     /// Returns whether a SweetMX bundle already sits at the destination; install needs it
     /// to swap rather than create, and check has no use for it.
     @discardableResult
-    private static func validateInstallPreconditions(source: URL, destination: URL, identifier: String, legacyIdentifiers: [String]) throws -> Bool {
+    private static func validateInstallPreconditions(source: URL, destination: URL, identifier: String) throws -> Bool {
         let installed = try validateInstalledBundle(at: destination, identifier: identifier)
-        // An old app would register the same global shortcuts, and it could write data
-        // after the first SweetMX launch copies it. Every former name clashes the same way.
-        for legacyIdentifier in legacyIdentifiers {
-            if let running = NSRunningApplication.runningApplications(withBundleIdentifier: legacyIdentifier).first {
-                // The app name is what the user sees in the menu bar; the ID is the fallback.
-                throw Failure.legacyRunning(running.localizedName ?? legacyIdentifier)
-            }
-        }
         guard try validateInstalledBundle(at: source, identifier: identifier) else {
             throw Failure.unexpectedBundle(source)
         }

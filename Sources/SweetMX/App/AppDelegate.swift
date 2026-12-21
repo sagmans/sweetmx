@@ -9,8 +9,6 @@ import WMCore
 
 /// Composition root owning service startup order, graceful exit flushing, and floating panel toggles.
 final class AppDelegate: NSObject, NSApplicationDelegate {
-    /// Shared OSLog category separating migration diagnostics from general launcher lifecycle logs.
-    private static let migrationLogCategory = "migration"
     /// Process termination signals handled unconditionally so normal installs (`make install` /
     /// `pkill`) flush window layouts, app settings, clipboard history, and recent apps even when
     /// the window manager is off.
@@ -18,11 +16,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Fallback exit delay after flushing on a termination signal, in case AppKit menu tracking
     /// prevents `NSApp.terminate(nil)` from completing promptly.
     private static let forcedSignalExitDelay: DispatchTimeInterval = .seconds(1)
-
-    /// Names the migration steps in the log so a filter can pick one.
-    private enum MigrationStep: String {
-        case staleTemps, folder, preferences
-    }
 
     /// Linear lifecycle stages guarding graceful-exit flushing against duplicate runs or premature
     /// teardown when `RelaunchHandoff` aborts before services start.
@@ -92,11 +85,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         updateController.start()
     }
 
-    /// Runs legacy data migration, bootstraps durable settings, and arms POSIX exit signal handlers.
+    /// Bootstraps durable settings and arms POSIX exit signal handlers before launcher services start.
     private func bootstrapPersistenceAndLifecycle() -> AppSettingsStore {
-        // Before any store loads, so none reads the new, still empty location first.
-        logMigration(LegacyDataMigration().run())
-        // Reconcile durable app settings right after migration and before services read defaults.
+        // Reconcile durable app settings before services read defaults.
         let store = AppSettingsStore()
         store.bootstrap()
         appSettingsStore = store
@@ -205,22 +196,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             quit: { NSApp.terminate(nil) },
             updateSearchShortcutHelp: { [weak launcher] help in launcher?.setSearchShortcutHelp(help) }
         )
-    }
-
-    /// Logs step results only, never contents or preference values. The free-text cause may hold
-    /// paths, so it stays private; the domain and code are stable and safe to share.
-    private func logMigration(_ report: LegacyDataMigration.Report) {
-        let logger = Logger(subsystem: LogSubsystem.name, category: Self.migrationLogCategory)
-        let steps: [(MigrationStep, LegacyDataMigration.StepResult)] = [
-            (.staleTemps, report.staleTemps), (.folder, report.folder), (.preferences, report.preferences),
-        ]
-        for (step, result) in steps {
-            if case let .failed(failure) = result {
-                logger.error("Legacy migration step failed: step=\(step.rawValue, privacy: .public) domain=\(failure.domain, privacy: .public) code=\(failure.code, privacy: .public) cause=\(failure.detail, privacy: .private)")
-            } else {
-                logger.debug("Legacy migration step finished: step=\(step.rawValue, privacy: .public) result=\(String(describing: result), privacy: .public)")
-            }
-        }
     }
 
     // MARK: - Shutdown & Signals

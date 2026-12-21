@@ -35,8 +35,7 @@ routes to the isolated dogfood runner instead of `AppDelegate`.
 
 1. **Relaunch handoff:** Wait on `--relaunch-after <pid>` so an exiting copy
    releases global hotkeys and files before the new instance initializes.
-2. **Migration, settings, and signals:** Run `LegacyDataMigration` (read-only
-   copy from `com.assagman.bitekey` then `com.assagman.applebox`), reconcile
+2. **Settings and signals:** Reconcile
    `AppSettingsStore`, and arm POSIX `SIGTERM`, `SIGINT`, and `SIGHUP` exit
    handlers.
 3. **Launcher, indexing, and clipboard:** Construct `LauncherController` and
@@ -93,7 +92,7 @@ and protocols below coordinators and views:
 | Domain Directory | Responsibility & Layering Invariant |
 | --- | --- |
 | `Sources/SweetMX/Protocols/` & `System/` | Protocol seams above AppKit/Foundation globals; `FileSystemProtocol` owns local/standardized URL and ancestor symlink checks |
-| `Sources/SweetMX/Settings/` | Pure `AppSettingsSnapshot` and `AppSettingsReconciler` below `AppSettingsStore` (`PrivateFileStore`) and `LegacyDataMigration` |
+| `Sources/SweetMX/Settings/` | Pure `AppSettingsSnapshot` and `AppSettingsReconciler` below `AppSettingsStore` (`PrivateFileStore`) |
 | `Sources/SweetMX/Updates/` | Strict `ReleaseVersion` and zero-body `HEAD` `UpdateFetcher.swift` below `InstallSource` (reusing `HomebrewReceipt.findCaskToken`), `UpdateController`, and `UpdateMenu` |
 | `Sources/SweetMX/Search/` | Pure `FuzzyMatcher` and scan roots below FSEvents monitoring, `ApplicationIndexer`, locked `SearchService`, and `RecentApplicationsStore` |
 | `Sources/SweetMX/Clipboard/` | Retention limits and external SHA-256 image storage below `ClipboardHistoryStore`, `@MainActor ClipboardManager`, and replay ([CLIPBOARD.md](CLIPBOARD.md)) |
@@ -123,8 +122,6 @@ All durable user files live under `~/Library/Application Support/SweetMX/`
 
 | Key | Type | Mirrored in `app-settings.json` | Purpose |
 | --- | --- | --- | --- |
-| `LegacyDataMigration.preferencesDone` | `Bool` | No (migration marker) | Guards against re-copying legacy preferences |
-| `LegacyDataMigration.folderDone` | `Bool` | No (migration marker) | Guards against re-copying legacy data folders |
 | `AppSettings.synced` | `Bool` | No (defaults-domain marker) | Tracks whether `app-settings.json` synced with defaults |
 | `GlobalShortcut.application` | `String` preset | Yes | App Search global shortcut preset |
 | `GlobalShortcut.clipboard` | `String` preset | Yes | Clipboard History global shortcut preset |

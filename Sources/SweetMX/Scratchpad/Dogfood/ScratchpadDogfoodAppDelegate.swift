@@ -1,7 +1,7 @@
 // Isolated NSApplicationDelegate and controlled Liquid Glass backdrop window for Quick Scratchpad dogfooding.
 //
 // Runs strictly in `#if DEBUG` without touching global hotkeys, Window Manager, Clipboard Manager,
-// `LegacyDataMigration`, `RelaunchHandoff`, `~/Library/Application Support/SweetMX/`, or `UserDefaults.standard`.
+// `RelaunchHandoff`, `~/Library/Application Support/SweetMX/`, or `UserDefaults.standard`.
 
 #if DEBUG
     import AppKit

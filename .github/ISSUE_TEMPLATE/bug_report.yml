@@ -88,8 +88,6 @@ body:
         Paste relevant logs. To capture SweetMX logs run:
         `log stream --style syslog --predicate 'subsystem == "com.sagmans.sweetmx"' --info`
 
-        Builds before the rename log under `com.assagman.bitekey` or
-        `com.assagman.applebox`.
         If built from source, include `swift run` output.
       render: text
     validations:
