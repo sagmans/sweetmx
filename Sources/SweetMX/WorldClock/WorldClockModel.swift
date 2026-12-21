@@ -17,8 +17,9 @@ struct WorldClockDisplayedClock: Equatable {
 /// Observable state and intents driving SweetMX's floating World Clock panel.
 @Observable
 final class WorldClockModel {
+    private static let gregorianCalendarTemplate = Calendar(identifier: .gregorian)
     private static let gregorianUTC: Calendar = {
-        var calendar = Calendar(identifier: .gregorian)
+        var calendar = gregorianCalendarTemplate
         calendar.timeZone = TimeZone(secondsFromGMT: 0) ?? .gmt
         return calendar
     }()
@@ -43,10 +44,8 @@ final class WorldClockModel {
     private(set) var searchResults: [WorldClockCity] = []
     /// Highlighted row inside `searchResults`, or `nil` when empty.
     private(set) var selectedSearchIndex: Int?
-    /// Catalog city currently hovered on the map canvas away from placed pills.
-    var hoveredMapCity: WorldClockCity?
     /// Whether the inline Home-city chooser overlay is open.
-    var isHomePickerPresented = false
+    private(set) var isHomePickerPresented = false
     /// Transient notice shown when the user tries to pin beyond the 10-city limit.
     private(set) var limitNotice: String?
     /// Monotonic counter incremented when `⌘F` requests search field focus.
@@ -57,6 +56,7 @@ final class WorldClockModel {
     /// Invoked whenever `isPreviewing` changes so the controller starts or stops the live ticker.
     @ObservationIgnored var onPreviewStateChanged: (() -> Void)?
     @ObservationIgnored private let preferences: UserDefaults
+    @ObservationIgnored private var homeCalendar: Calendar
 
     /// True while the user is scrubbing a simulated local hour instead of viewing live time.
     var isPreviewing: Bool {
@@ -76,7 +76,7 @@ final class WorldClockModel {
     /// Instant currently rendered on the map terminator and every city readout.
     var effectiveDate: Date {
         guard let scrubbedHomeMinutes else { return liveDate }
-        return Self.date(forHomeMinutes: scrubbedHomeMinutes, onDayOf: liveDate, in: homeTimeZone)
+        return Self.date(forHomeMinutes: scrubbedHomeMinutes, onDayOf: liveDate, in: homeCalendar)
     }
 
     /// Current slider value aligned to 15-minute steps (`0...1425`) so live binding never drifts.
@@ -84,12 +84,15 @@ final class WorldClockModel {
         if let scrubbedHomeMinutes {
             return scrubbedHomeMinutes
         }
-        var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = homeTimeZone
-        let components = calendar.dateComponents([.hour, .minute], from: liveDate)
+        let components = homeCalendar.dateComponents([.hour, .minute], from: liveDate)
         let rawMinutes = (components.hour ?? 0) * WorldClockTokens.Slider.minutesPerHour + (components.minute ?? 0)
+        return Self.snapSliderMinutes(Double(rawMinutes))
+    }
+
+    /// Rounds raw slider minutes to the nearest 15-minute step within `[0, 1425]`.
+    static func snapSliderMinutes(_ rawMinutes: Double) -> Int {
         let step = WorldClockTokens.Slider.stepMinutes
-        let rounded = Int((Double(rawMinutes) / Double(step)).rounded()) * step
+        let rounded = Int((rawMinutes / Double(step)).rounded()) * step
         return min(max(rounded, WorldClockTokens.Slider.minMinutes), WorldClockTokens.Slider.maxMinutes)
     }
 
@@ -107,6 +110,7 @@ final class WorldClockModel {
         self.preferences = preferences
         liveDate = now
         self.homeTimeZone = homeTimeZone
+        homeCalendar = Self.gregorianCalendar(in: homeTimeZone)
 
         let savedHomeID = preferences.string(forKey: WorldClockDefaultsKey.homeCity)
         let validHomeID = savedHomeID.flatMap { WorldClockCatalog.isValidCityID($0) ? $0 : nil }
@@ -124,13 +128,11 @@ final class WorldClockModel {
         isPresented = true
         liveDate = now
         scrubbedHomeMinutes = nil
-        searchQuery = ""
-        searchResults = []
-        selectedSearchIndex = nil
-        hoveredMapCity = nil
+        clearSearchState()
         isHomePickerPresented = false
         limitNotice = nil
         homeTimeZone = timeZone
+        homeCalendar = Self.gregorianCalendar(in: timeZone)
         homeCity = WorldClockCatalog.resolveHomeCity(for: timeZone, preferredCityID: preferredHomeCityID)
         deduplicateSelectedCitiesAgainstHome()
         if wasPreviewing {
@@ -138,11 +140,10 @@ final class WorldClockModel {
         }
     }
 
-    /// Marks the session closed and clears transient popovers/hover state.
+    /// Marks the session closed and clears transient overlays and notices.
     func close() {
         isPresented = false
         isHomePickerPresented = false
-        hoveredMapCity = nil
         limitNotice = nil
     }
 
@@ -198,11 +199,24 @@ final class WorldClockModel {
         persistSelectedCities()
     }
 
+    /// Toggles the Home-city chooser popover and clears any active search query so overlays never overlap.
+    func toggleHomePicker() {
+        isHomePickerPresented.toggle()
+        limitNotice = nil
+        if isHomePickerPresented {
+            clearSearchState()
+        }
+    }
+
+    /// Dismisses the Home-city chooser popover if currently open.
+    func dismissHomePicker() {
+        isHomePickerPresented = false
+    }
+
     /// Handles clicking a city on the map: toggles Home picker for Home, removes pinned cities, or adds new ones.
     func toggleMapCity(_ city: WorldClockCity) {
         if city.id == homeCity.id {
-            isHomePickerPresented.toggle()
-            limitNotice = nil
+            toggleHomePicker()
             return
         }
         isHomePickerPresented = false
@@ -277,9 +291,7 @@ final class WorldClockModel {
         } else {
             limitNotice = nil
         }
-        searchQuery = ""
-        searchResults = []
-        selectedSearchIndex = nil
+        clearSearchState()
     }
 
     /// Dismisses active overlays in priority order (Home picker -> search query -> panel), returning
@@ -309,13 +321,16 @@ final class WorldClockModel {
     /// Computes locale-respecting time, signed offset, calendar day delta, and TZ abbreviation for `city`.
     func displayedClock(for city: WorldClockCity, locale: Locale, at overrideDate: Date? = nil) -> WorldClockDisplayedClock {
         let targetDate = overrideDate ?? effectiveDate
-        let cityTimeZone = TimeZone(identifier: city.ianaIdentifier) ?? .gmt
+        // Use the live Home timezone directly for Home so seasonal/fixed fallbacks never skew by an hour.
+        let cityTimeZone = (city.id == homeCity.id)
+            ? homeTimeZone
+            : (WorldClockCatalog.timeZone(for: city.ianaIdentifier) ?? .gmt)
 
         var style = Date.FormatStyle(
             date: .omitted,
             time: .shortened,
             locale: locale,
-            calendar: Calendar(identifier: .gregorian)
+            calendar: Self.gregorianCalendarTemplate
         )
         style.timeZone = cityTimeZone
         let formattedTime = style.format(targetDate)
@@ -330,6 +345,7 @@ final class WorldClockModel {
         let dayDeltaLabel = Self.dayDeltaString(
             cityTimeZone: cityTimeZone,
             homeTimeZone: homeTimeZone,
+            homeCalendar: homeCalendar,
             at: targetDate
         )
         let isDST = cityTimeZone.isDaylightSavingTime(for: targetDate)
@@ -347,6 +363,18 @@ final class WorldClockModel {
     }
 
     // MARK: - Helpers
+
+    private func clearSearchState() {
+        searchQuery = ""
+        searchResults = []
+        selectedSearchIndex = nil
+    }
+
+    private static func gregorianCalendar(in timeZone: TimeZone) -> Calendar {
+        var calendar = gregorianCalendarTemplate
+        calendar.timeZone = timeZone
+        return calendar
+    }
 
     private func deduplicateSelectedCitiesAgainstHome() {
         let previousCount = selectedCities.count
@@ -374,11 +402,9 @@ final class WorldClockModel {
         return result
     }
 
-    /// Resolves `minutes` on the Gregorian calendar day of `reference` in `timeZone`, keeping DST gaps
+    /// Resolves `minutes` on the Gregorian calendar day of `reference` in `calendar`, keeping DST gaps
     /// on the same local day without returning nil.
-    private static func date(forHomeMinutes minutes: Int, onDayOf reference: Date, in timeZone: TimeZone) -> Date {
-        var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = timeZone
+    private static func date(forHomeMinutes minutes: Int, onDayOf reference: Date, in calendar: Calendar) -> Date {
         var components = calendar.dateComponents([.year, .month, .day], from: reference)
         components.hour = minutes / WorldClockTokens.Slider.minutesPerHour
         components.minute = minutes % WorldClockTokens.Slider.minutesPerHour
@@ -387,7 +413,7 @@ final class WorldClockModel {
             return resolved
         }
         let dayStart = calendar.startOfDay(for: reference)
-        return dayStart.addingTimeInterval(TimeInterval(minutes * WorldClockTokens.Slider.minutesPerHour))
+        return dayStart.addingTimeInterval(TimeInterval(minutes) * WorldClockTokens.Timing.secondsPerMinute)
     }
 
     private static func offsetString(
@@ -420,12 +446,10 @@ final class WorldClockModel {
     private static func dayDeltaString(
         cityTimeZone: TimeZone,
         homeTimeZone: TimeZone,
+        homeCalendar: Calendar,
         at date: Date
     ) -> String {
-        var homeCalendar = Calendar(identifier: .gregorian)
-        homeCalendar.timeZone = homeTimeZone
-        var cityCalendar = Calendar(identifier: .gregorian)
-        cityCalendar.timeZone = cityTimeZone
+        let cityCalendar = cityTimeZone == homeTimeZone ? homeCalendar : gregorianCalendar(in: cityTimeZone)
 
         let homeYMD = homeCalendar.dateComponents([.year, .month, .day], from: date)
         let cityYMD = cityCalendar.dateComponents([.year, .month, .day], from: date)

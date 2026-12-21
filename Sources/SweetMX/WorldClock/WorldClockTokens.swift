@@ -96,7 +96,6 @@ enum WorldClockTokens {
         static let pillHeight: CGFloat = 34
         static let pillWidthSafetyMargin: CGFloat = 12
         static let pillMinTitleGap: CGFloat = 6
-        static let hoveredTitleMaxGap: CGFloat = 10
         static let pillHomeIndicatorSize: CGFloat = 6
         static let pillHomeSpacing: CGFloat = 4
         static let pillRemoveButtonSize: CGFloat = 14

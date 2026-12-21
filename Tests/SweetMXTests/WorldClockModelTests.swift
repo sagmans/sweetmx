@@ -160,6 +160,20 @@ final class WorldClockModelTests: XCTestCase {
         let summer = try makeDate(Fixture.summerReferenceISO)
         try model.open(now: summer, timeZone: makeTimeZone(Fixture.istanbulTZ))
         XCTAssertEqual(model.displayedClock(for: sf, locale: Fixture.enUS).timeZoneAbbreviation, "PDT")
+
+        // Home clock formatting must track live homeTimeZone even when resolved from seasonal or fixed fallbacks.
+        let julyMidnightAdak = try makeDate("2026-07-15T09:30:00Z")
+        try model.open(now: julyMidnightAdak, timeZone: makeTimeZone("America/Adak"))
+        let adakHome = model.displayedClock(for: model.homeCity, locale: Fixture.enGB)
+        XCTAssertEqual(adakHome.formattedTime, "0:30")
+        XCTAssertEqual(adakHome.offsetLabel, "Home")
+        XCTAssertEqual(adakHome.dayDeltaLabel, "Today")
+
+        try model.open(now: summer, timeZone: makeTimeZone("Etc/GMT+12"))
+        let gmtMinus12Home = model.displayedClock(for: model.homeCity, locale: Fixture.enGB)
+        XCTAssertEqual(gmtMinus12Home.formattedTime, "0:00")
+        XCTAssertEqual(gmtMinus12Home.offsetLabel, "Home")
+        XCTAssertEqual(gmtMinus12Home.dayDeltaLabel, "Today")
     }
 
     // MARK: - Home City Override & Travel Fallback
@@ -282,15 +296,20 @@ final class WorldClockModelTests: XCTestCase {
         XCTAssertTrue(model.selectedCities.contains(chosen))
         XCTAssertEqual(model.searchQuery, "")
 
-        // Escape priority: Home picker -> search query -> panel close.
-        model.isHomePickerPresented = true
+        // Mutual exclusion & Escape priority: Home picker -> search query -> panel close.
         model.setSearchQuery("San")
-        model.isHomePickerPresented = true
+        XCTAssertTrue(model.isSearchDropdownVisible)
+        model.toggleHomePicker()
+        XCTAssertTrue(model.isHomePickerPresented)
+        XCTAssertEqual(model.searchQuery, "")
 
         XCTAssertTrue(model.handleEscape())
         XCTAssertFalse(model.isHomePickerPresented)
-        XCTAssertEqual(model.searchQuery, "San")
         XCTAssertTrue(model.isPresented)
+
+        model.setSearchQuery("San")
+        XCTAssertTrue(model.isSearchDropdownVisible)
+        XCTAssertFalse(model.isHomePickerPresented)
 
         XCTAssertTrue(model.handleEscape())
         XCTAssertEqual(model.searchQuery, "")

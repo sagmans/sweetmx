@@ -17,7 +17,7 @@ interactive local-hour preview slider.
   `DesignTokens.Layout.verticalAnchor` (`1/3` down from `visibleFrame.maxY`,
   clamped inside `visibleFrame`). Floats across Spaces and full-screen apps
   without activating SweetMX (`level = .floating`, `canBecomeKey = true`,
-  `canBecomeMain = false`), and can be dragged via `WorldClockDragHandle` on the
+  `canBecomeMain = false`), and can be dragged via `WindowDragHandle` on the
   top or bottom bar.
 - **Dismissal:** Click outside (`windowDidResignKey(_:)`), click the `×` close
   button (`SweetMXWorldClockClose`), press the toggle shortcut again, or press
@@ -28,11 +28,12 @@ interactive local-hour preview slider.
 
   `WorldClockPanel` defers `Esc` in `sendEvent(_:)` and `cancelOperation(_:)`
   whenever `(firstResponder as? NSTextView)?.hasMarkedText() == true` so active
-  IME text composition is never interrupted. During the close fade
-  (`DesignTokens.Motion.closeDuration` `0.12 s`, or `reducedFade` `0.10 s` under
-  Reduce Motion), `WorldClockController.hide()` stops the live ticker, sets
-  `dropsKeyEvents = true` and `ignoresMouseEvents = true`, and cancels the
-  pending fade cleanly if toggled open again.
+  IME text composition is never interrupted, and also guards `⌘F` in
+  `performKeyEquivalent(with:)` on `!hasActiveMarkedText()`. During the close fade
+  (`NSPanel.closeFadeDuration()`, `0.12 s` or `0.10 s` under Reduce Motion),
+  `WorldClockController.hide()` stops the live ticker (`minuteTickerID`),
+  triggers `scheduleCloseFade(...)`, and cancels any pending fade cleanly via
+  `cancelCloseFade(...)` if toggled open again.
 
 ## Day/Night World Map and Pin Controls
 
@@ -77,7 +78,11 @@ interactive local-hour preview slider.
   non-Home pins. Moving the pointer within `24 pt`
   (`WorldClockTokens.Map.hoverHitRadius`) of any catalog city away from placed
   pills previews it in a bottom capsule; clicking toggles pinned state (or
-  toggles the Home-city chooser for Home).
+  toggles the Home-city chooser for Home). Hover tracking runs through
+  `MapHoverTrackingOverlay` (`NSTrackingArea` `.activeAlways`) inside
+  `WorldClockMapInteractiveOverlay`, keeping pointer updates isolated from
+  heavy backdrop/terminator geometry and deterministic pill sizing in
+  `WorldClockCityPinView`.
 
 ## Inline Search and Home City Override
 
@@ -106,16 +111,20 @@ interactive local-hour preview slider.
 - **Home city override and travel fallback:** Clicking the Home pin, Home anchor
   dot, or Home label in the bottom slider bar opens the inline **Home City**
   chooser (`WorldClockTokens.Identifier.homePicker`), listing curated cities
-  sharing `TimeZone.current.identifier` (canonical city first, e.g., `Istanbul`,
-  `Bursa`, `Ankara`, `Izmir`). Choosing `Bursa, Turkey` instead of `Istanbul,
-  Turkey` stores `bursa` in `WorldClock.homeCity`, promotes it to Home, and
-  deduplicates it from `selectedCities`. **Reset to Automatic** clears
+  sharing the snapshotted `TimeZone.autoupdatingCurrent.identifier` (canonical
+  city first, e.g., `Istanbul`, `Bursa`, `Ankara`, `Izmir`). Choosing
+  `Bursa, Turkey` instead of `Istanbul, Turkey` stores `bursa` in
+  `WorldClock.homeCity`, promotes it to Home, and deduplicates it from
+  `selectedCities`. Opening the Home picker (`toggleHomePicker()`) clears any
+  open search query and opening a search closes the Home picker so overlays
+  never overlap. **Reset to Automatic** clears
   `WorldClock.homeCity` and reverts to the zone's canonical city. When you
   travel to a different timezone,
   `WorldClockCatalog.resolveHomeCity(for:preferredCityID:)` switches Home to
   the new zone's canonical city (or matched IANA zone / offset fallback)
-  whenever `preferredCityID`'s IANA identifier differs from `TimeZone.current`,
-  preserving `WorldClock.homeCity` on disk so returning restores your choice.
+  whenever `preferredCityID`'s IANA identifier differs from the snapshotted
+  Home timezone, preserving `WorldClock.homeCity` on disk so returning restores
+  your choice.
 
 ## Reference Time Slider
 
@@ -138,7 +147,8 @@ interactive local-hour preview slider.
 
 - **Zero network and zero Location Services:** Never imports `CoreLocation`,
   prompts for Location Services, or makes network requests at runtime; Home
-  resolution relies strictly on `TimeZone.current` and bundled offline data.
+  resolution relies strictly on the snapshotted `TimeZone.autoupdatingCurrent`
+  and bundled offline data.
 - **Zero idle background timers:** Runs no background timer or task when closed.
   Only while `model.isPresented && !model.isPreviewing` does
   `WorldClockController` schedule a single minute-aligned `Task`
@@ -159,31 +169,34 @@ interactive local-hour preview slider.
 ## Offline Data Provenance and Maintainer Invariants
 
 - **Offline data generator (`scripts/generate-world-clock-data.py`):** Python
-  `>= 3.11` stdlib-only generator rebuilding `WorldClockMapData.swift` and
+  `>= 3.11` stdlib-only generator reading `scripts/world-clock-cities.txt`
+  (`319` curated cities) and rebuilding `WorldClockMapPayload.swift` and
   `WorldClockCatalogData.swift`:
-  - `Sources/SweetMX/WorldClock/WorldClockMapData.swift`: Public Domain Natural
-    Earth `110m` `v5.1.2` (`ne_110m_land.geojson`, SHA-256 verified over HTTPS
-    with `--fetch` using a `30 s` timeout and `8 MiB` cap, or read from a local
-    non-symlink file via `--land-geojson`), quantized to `0.01°` and packed as
-    Base64 zigzag delta varints in `StaticString` (`128` rings, `5,001`
-    vertices).
+  - `Sources/SweetMX/WorldClock/WorldClockMapData.swift` and
+    `WorldClockMapPayload.swift`: Public Domain Natural Earth `110m` `v5.1.2`
+    (`ne_110m_land.geojson`, SHA-256 verified over HTTPS with `--fetch` and
+    redirect disabled using a `30 s` timeout and `8 MiB` cap, or read from a
+    local regular non-symlink file via `--land-geojson`), quantized to `0.01°`
+    and packed as Base64 zigzag delta varints in `StaticString` (`128` rings,
+    `5,001` vertices) decoded with bounded `UInt64` reads.
   - `Sources/SweetMX/WorldClock/WorldClockCatalogData.swift`: macOS IANA
-    `/usr/share/zoneinfo/zone.tab` plus `LEGACY_TIMEZONE_LINKS` and the curated
-    `313`-city `CURATED_CITY_TABLE`, packed into a pipe-delimited `StaticString`
-    (`313` cities and `266` `#IANA` zone fallbacks) consumed lazily once by
+    `/usr/share/zoneinfo/zone.tab` (opened with `O_NOFOLLOW`) plus
+    `LEGACY_TIMEZONE_LINKS` and `scripts/world-clock-cities.txt` (`319` curated
+    cities and `260` `#IANA` seasonal/fixed zone fallbacks) packed into a
+    pipe-delimited `StaticString` consumed lazily once by
     `WorldClockCityCatalog.swift`.
 - **Layering and actor isolation:** Under `SweetMX`'s
   `.defaultIsolation(MainActor.self)`, pure math and data types
-  (`WorldClockProjection`, `WorldClockMapData`, `SolarTerminator`,
-  `WorldClockCity`, `WorldClockCatalog`, `WorldClockPinLayout`) are explicitly
-  `nonisolated` (`Sendable` where instantiated) beneath `@MainActor`
-  `WorldClockTokens`, `WorldClockModel`, `WorldClockPanel`,
-  `WorldClockController`, `WorldClockMapView`, and `WorldClockView` in an
-  acyclic intra-target file DAG. `WorldClockCityCatalog` sits below
-  `AppSettingsSnapshot` (which calls `WorldClockCatalog.isValidSlugFormat` and
-  `WorldClockCatalog.contains(id:)`), while `WorldClockDefaultsKey` in
-  `Sources/SweetMX/Settings/AppSettingsSnapshot.swift` sits beneath
-  `WorldClockModel`.
+  (`WorldClockProjection`, `WorldClockMapData`, `WorldClockMapPayload`,
+  `SolarTerminator`, `WorldClockCity`, `WorldClockCatalog`,
+  `WorldClockCatalogData`, `WorldClockPinLayout`) are explicitly `nonisolated`
+  (`Sendable` where instantiated) beneath `@MainActor` `WorldClockTokens`,
+  `WorldClockModel`, `WorldClockPanel`, `WorldClockController`,
+  `WorldClockMapView` (`WorldClockCityPinView`, `WorldClockMapOverlays`,
+  `MapHoverTrackingOverlay`), and `WorldClockView` (`WorldClockChromeViews`) in
+  an acyclic intra-target file DAG. `WorldClockCityCatalog` owns
+  `WorldClockDefaultsKey` and `isValidCityID(_:)` strictly below both
+  `AppSettingsSnapshot` and `WorldClockModel`.
 - **Verification suites:**
   - `WorldClockMathTests` (`Tests/SweetMXTests/WorldClockMathTests.swift`):
     projection round-trips/meridians, land rings/Antarctica/Caspian hole, solar

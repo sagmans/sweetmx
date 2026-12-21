@@ -99,7 +99,7 @@ and protocols below coordinators and views:
 | `Sources/SweetMX/Search/` | Pure `FuzzyMatcher` (`MatchTier`) and scan roots below FSEvents monitoring, breadth-first `ApplicationIndexer` (including Cryptex system apps), locked `SearchService`, `RecentApplicationsStore`, and `AppUsageSnapshot`/`AppUsageStore` (`PrivateFileStore`, [SEARCH-RANKING.md](SEARCH-RANKING.md)) |
 | `Sources/SweetMX/Clipboard/` | Retention limits and external SHA-256 image storage below `ClipboardHistoryStore`, `@MainActor ClipboardManager`, and replay ([CLIPBOARD.md](CLIPBOARD.md)) |
 | `Sources/SweetMX/Scratchpad/` | Pure UTF-16 `Markdown*` parsers below TextKit 1 viewport styling, `.string`-only pasteboard isolation, `ScratchpadStore`, and `#if DEBUG` `Dogfood/` ([SCRATCHPAD.md](SCRATCHPAD.md)) |
-| `Sources/SweetMX/WorldClock/` | `nonisolated` `WorldClockProjection`, `WorldClockMapData` (Natural Earth `110m`), `WorldClockCityCatalog` / `WorldClockCatalogData` (`313` cities), `SolarTerminator`, and `WorldClockPinLayout` below `@MainActor` `WorldClockModel`, `WorldClockPanel`, `WorldClockController`, `WorldClockMapView`, and `WorldClockView` ([WORLD-CLOCK.md](WORLD-CLOCK.md)) |
+| `Sources/SweetMX/WorldClock/` | `nonisolated` `WorldClockProjection`, `WorldClockMapData` / `WorldClockMapPayload` (Natural Earth `110m`), `WorldClockCityCatalog` / `WorldClockCatalogData` (`319` cities), `SolarTerminator`, and `WorldClockPinLayout` below `@MainActor` `WorldClockModel`, `WorldClockPanel`, `WorldClockController`, `WorldClockMapView` (`WorldClockCityPinView`, `WorldClockMapOverlays`, `MapHoverTrackingOverlay`), and `WorldClockView` / `WorldClockChromeViews` ([WORLD-CLOCK.md](WORLD-CLOCK.md)) |
 | `Sources/SweetMX/{Models,Shell,UI}/` | Observable mode models and per-row selection flags below `LauncherController` (`LauncherPanel`) and SwiftUI views |
 | `Sources/SweetMX/Uninstall/` | Closure-decoupled (`UninstallDependencies`) target/receipt/library inspection and Trash-only executor; never imports `Models/` ([UNINSTALL.md](UNINSTALL.md)) |
 | `Sources/SweetMX/WindowManager/`, `Sources/WMCore/`, `Sources/WMPlatform/` | AppKit bridge over pure `WMCore` state, layout, replay, and TOML rules, plus off-main `WMPlatform` Accessibility, displays, Carbon hotkeys, `Touch.swift`, and rescue ([WINDOW-MANAGER.md](WINDOW-MANAGER.md)) |
@@ -133,7 +133,7 @@ All durable user files live under `~/Library/Application Support/SweetMX/`
 | `GlobalShortcut.worldClock` | `String` preset | Yes | World Clock global shortcut preset |
 | `Scratchpad.frame` | `Data` JSON | Yes | Normalized `(relX, relY, width, height)` geometry |
 | `WorldClock.cities` | `[String]` slugs | Yes | Ordered pinned city IDs (`<= 10`, validated against `WorldClockCatalog`) |
-| `WorldClock.homeCity` | `String` slug | Yes | Preferred Home city ID for `TimeZone.current` (preserved across travel) |
+| `WorldClock.homeCity` | `String` slug | Yes | Preferred Home city ID for the active system timezone (preserved across travel) |
 | `AppRanking.trackingPaused` | `Bool` | Yes | Pauses search pick-frequency recording across launches |
 | `ClipboardCapturePaused` | `Bool` | Yes | Persists clipboard capture pause across launches |
 | `Uninstall.enabled` | `Bool` | Yes | Enables `Cmd+U` / **Uninstall…** in app search |

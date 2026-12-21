@@ -85,13 +85,14 @@ final class WorldClockPanelKeyRoutingTests: XCTestCase {
 
     func testLayeredEscapeViaPanelSendEvent() throws {
         controller.show()
-        controller.model.setSearchQuery("London")
-        controller.model.isHomePickerPresented = true
+        controller.model.toggleHomePicker()
+        XCTAssertTrue(controller.model.isHomePickerPresented)
 
         try controller.panel.sendEvent(keyEvent(LauncherKeyCode.escape))
         XCTAssertFalse(controller.model.isHomePickerPresented)
         XCTAssertTrue(controller.isVisible)
 
+        controller.model.setSearchQuery("London")
         try controller.panel.sendEvent(keyEvent(LauncherKeyCode.escape))
         XCTAssertEqual(controller.model.searchQuery, "")
         XCTAssertTrue(controller.isVisible)
@@ -156,7 +157,7 @@ final class WorldClockPanelKeyRoutingTests: XCTestCase {
 
     func testCommandFFocusesSearchAndClosesHomePicker() throws {
         controller.show()
-        controller.model.isHomePickerPresented = true
+        controller.model.toggleHomePicker()
         let initialNonce = controller.model.searchFocusNonce
         let cmdF = try keyEvent(KeyFixture.focusKeyCode, characters: "f", modifiers: .command)
 
