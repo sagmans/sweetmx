@@ -50,6 +50,9 @@ final class WorldClockPanel: NSPanel {
         hasShadow = true
         hidesOnDeactivate = false
         isReleasedWhenClosed = false
+        // Non-activating panels suppress AppKit/SwiftUI active-app hover events when unfocused, so
+        // keep pointer motion enabled for activeAlways tracking areas.
+        acceptsMouseMovedEvents = true
     }
 
     /// Maps key-down events into `WorldClockKey` intents while honoring `CopyClipShortcut.relevantModifiers`.

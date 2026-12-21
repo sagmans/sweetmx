@@ -13,6 +13,7 @@ struct WorldClockMapView: View {
     let displayDate: Date
 
     @State private var hoveredPlacedPinID: String?
+    @State private var hoveredPlacedPillWidth: CGFloat = 0
     @State private var landPathCache = LandPathCache()
 
     @Environment(\.locale) private var locale
@@ -71,7 +72,7 @@ struct WorldClockMapView: View {
 
             ForEach(Array(zip(displayedCities, placedPins)), id: \.0.id) { city, placed in
                 if let clock = clocksByID[city.id] {
-                    pinPillView(city: city, clock: clock, placed: placed)
+                    pinPillView(city: city, clock: clock, placed: placed, in: size)
                 }
             }
 
@@ -88,6 +89,26 @@ struct WorldClockMapView: View {
             }
         }
         .frame(width: size.width, height: size.height)
+        .overlay {
+            MapHoverTrackingOverlay { location in
+                handlePointerHover(at: location, in: size, placedPins: placedPins)
+            }
+        }
+        .onChange(of: model.isHomePickerPresented) { _, presented in
+            if presented {
+                clearHoveredPin()
+            }
+        }
+        .onChange(of: model.isSearchDropdownVisible) { _, visible in
+            if visible {
+                clearHoveredPin()
+            }
+        }
+        .onChange(of: model.isPresented) { _, presented in
+            if !presented {
+                clearHoveredPin()
+            }
+        }
         .clipped()
     }
 
@@ -117,9 +138,6 @@ struct WorldClockMapView: View {
         }
         .frame(width: size.width, height: size.height)
         .contentShape(Rectangle())
-        .onContinuousHover { phase in
-            handleMapHover(phase, in: size, placedPins: placedPins)
-        }
         .onTapGesture { location in
             handleMapTap(at: location, in: size)
         }
@@ -264,11 +282,15 @@ struct WorldClockMapView: View {
     private func pinPillView(
         city: WorldClockCity,
         clock: WorldClockDisplayedClock,
-        placed: WorldClockPinLayout.PlacedPin
+        placed: WorldClockPinLayout.PlacedPin,
+        in size: CGSize
     ) -> some View {
         let isHome = city.id == model.homeCity.id
         let isHovered = hoveredPlacedPinID == city.id
+            && !model.isHomePickerPresented
+            && !model.isSearchDropdownVisible
         let subtitle = Self.pillSubtitle(city: city, clock: clock, isHome: isHome, expanded: isHovered)
+        let origin = pillOrigin(for: placed, isHovered: isHovered, in: size)
 
         return CityPinPill(
             city: city,
@@ -280,7 +302,7 @@ struct WorldClockMapView: View {
             onTapHome: { model.toggleMapCity(city) },
             onRemove: {
                 if hoveredPlacedPinID == city.id {
-                    hoveredPlacedPinID = nil
+                    clearHoveredPin()
                 }
                 model.removeCity(id: city.id)
             }
@@ -289,16 +311,18 @@ struct WorldClockMapView: View {
             width: isHovered ? nil : placed.labelRect.width,
             height: placed.labelRect.height
         )
-        .frame(minWidth: placed.labelRect.width, maxWidth: isHovered ? WorldClockTokens.Map.pillMaxWidth + 40 : placed.labelRect.width)
+        .frame(
+            minWidth: placed.labelRect.width,
+            maxWidth: isHovered
+                ? WorldClockTokens.Map.pillMaxWidth + WorldClockTokens.Map.pillHoverExtraWidth
+                : placed.labelRect.width
+        )
         .fixedSize(horizontal: isHovered, vertical: false)
-        .position(x: placed.labelRect.midX, y: placed.labelRect.midY)
-        .zIndex(isHovered ? WorldClockTokens.Map.pillHoveredZIndex : WorldClockTokens.Map.pillDefaultZIndex)
-        .onHover { hovering in
-            if hovering {
-                hoveredPlacedPinID = city.id
-                model.hoveredMapCity = nil
-            } else if hoveredPlacedPinID == city.id {
-                hoveredPlacedPinID = nil
+        .onGeometryChange(for: CGFloat.self) { proxy in
+            proxy.size.width
+        } action: { newWidth in
+            if hoveredPlacedPinID == city.id {
+                hoveredPlacedPillWidth = newWidth
             }
         }
         .accessibilityElement(children: .combine)
@@ -309,6 +333,10 @@ struct WorldClockMapView: View {
                 model.removeCity(id: city.id)
             }
         }
+        // Offset inside the topLeading ZStack rather than `.position(...)` so each pill's layout and
+        // accessibility bounds stay tight around the pill itself.
+        .offset(x: origin.x, y: origin.y)
+        .zIndex(isHovered ? WorldClockTokens.Map.pillHoveredZIndex : WorldClockTokens.Map.pillDefaultZIndex)
     }
 
     private func hoverPreviewBanner(for city: WorldClockCity, in size: CGSize) -> some View {
@@ -343,7 +371,9 @@ struct WorldClockMapView: View {
             reduceTransparency: reduceTransparency,
             borderColor: overlayBorderColor
         )
-        .position(x: size.width / 2, y: size.height - WorldClockTokens.Map.hoverPreviewBottomMargin - 12)
+        .padding(.bottom, WorldClockTokens.Map.hoverPreviewBottomMargin)
+        .frame(width: size.width, height: size.height, alignment: .bottom)
+        .zIndex(WorldClockTokens.Map.pillHoveredZIndex)
         .allowsHitTesting(false)
     }
 
@@ -352,13 +382,16 @@ struct WorldClockMapView: View {
         let options = candidates.isEmpty ? [model.homeCity] : candidates
         let width = WorldClockTokens.Layout.homePickerWidth
         let margin = WorldClockTokens.Layout.homePickerMargin
-        let maxHeight = min(WorldClockTokens.Layout.homePickerMaxHeight, max(120, size.height - margin * 2))
-        let halfW = width / 2
-        let centerX = min(max(homeRect.midX, margin + halfW), max(margin + halfW, size.width - margin - halfW))
+        let maxHeight = min(
+            WorldClockTokens.Layout.homePickerMaxHeight,
+            max(WorldClockTokens.Layout.homePickerMinHeight, size.height - margin * 2)
+        )
+        let originX = min(max(homeRect.midX - width / 2, margin), max(margin, size.width - margin - width))
         let showBelow = homeRect.maxY + WorldClockTokens.Map.homeArrowOffsetY + maxHeight <= size.height - margin
         let topY = showBelow
             ? homeRect.maxY + WorldClockTokens.Map.homeArrowOffsetY
             : max(margin, homeRect.minY - WorldClockTokens.Map.homeArrowOffsetY - maxHeight)
+        let originY = min(topY, max(margin, size.height - margin - maxHeight))
         let shape = RoundedRectangle(cornerRadius: WorldClockTokens.Layout.homePickerCornerRadius)
 
         return VStack(alignment: .leading, spacing: 0) {
@@ -389,7 +422,7 @@ struct WorldClockMapView: View {
                 }
                 .padding(WorldClockTokens.Layout.homePickerPadding)
             }
-            .frame(maxHeight: maxHeight - 76)
+            .frame(maxHeight: maxHeight - WorldClockTokens.Layout.homePickerChromeHeight)
 
             Divider()
 
@@ -417,38 +450,84 @@ struct WorldClockMapView: View {
             reduceTransparency: reduceTransparency,
             borderColor: overlayBorderColor
         )
-        .shadow(color: .black.opacity(0.25), radius: 14, y: 6)
-        .position(x: centerX, y: min(topY + maxHeight / 2, size.height - margin - maxHeight / 2))
-        .zIndex(WorldClockTokens.Map.pillHoveredZIndex + 10)
+        .shadow(
+            color: .black.opacity(WorldClockTokens.Layout.overlayShadowOpacity),
+            radius: WorldClockTokens.Layout.overlayShadowRadius,
+            y: WorldClockTokens.Layout.overlayShadowY
+        )
         .accessibilityIdentifier(WorldClockTokens.Identifier.homePicker)
+        .offset(x: originX, y: originY)
+        .zIndex(WorldClockTokens.Map.pillHoveredZIndex + WorldClockTokens.Layout.homePickerZIndexOffset)
     }
 
     // MARK: - Pointer & Placement Logic
 
-    private func handleMapHover(
-        _ phase: HoverPhase,
+    private func clearHoveredPin() {
+        hoveredPlacedPinID = nil
+        hoveredPlacedPillWidth = 0
+    }
+
+    private func pillOrigin(
+        for placed: WorldClockPinLayout.PlacedPin,
+        isHovered: Bool,
+        in size: CGSize
+    ) -> CGPoint {
+        guard isHovered else {
+            return placed.labelRect.origin
+        }
+        return hoveredPillFrame(for: placed, in: size).origin
+    }
+
+    private func hoveredPillFrame(for placed: WorldClockPinLayout.PlacedPin, in size: CGSize) -> CGRect {
+        let expandedWidth = max(placed.labelRect.width, hoveredPlacedPillWidth)
+        let maxOriginX = max(
+            WorldClockTokens.Map.pillWidthSafetyMargin,
+            size.width - WorldClockTokens.Map.pillWidthSafetyMargin - expandedWidth
+        )
+        let originX = max(WorldClockTokens.Map.pillWidthSafetyMargin, min(placed.labelRect.minX, maxOriginX))
+        return CGRect(
+            x: originX,
+            y: placed.labelRect.minY,
+            width: expandedWidth,
+            height: placed.labelRect.height
+        )
+    }
+
+    private func handlePointerHover(
+        at location: CGPoint?,
         in size: CGSize,
         placedPins: [WorldClockPinLayout.PlacedPin]
     ) {
-        switch phase {
-        case let .active(location):
-            guard hoveredPlacedPinID == nil,
-                  !model.isHomePickerPresented,
-                  !model.isSearchDropdownVisible,
-                  !placedPins.contains(where: { $0.labelRect.contains(location) })
-            else {
-                model.hoveredMapCity = nil
-                return
-            }
-            model.hoveredMapCity = WorldClockCatalog.nearestCity(
-                at: location,
-                in: size,
-                projection: projection,
-                maxDistance: WorldClockTokens.Map.hoverHitRadius
-            )
-        case .ended:
+        guard let location,
+              !model.isHomePickerPresented,
+              !model.isSearchDropdownVisible
+        else {
+            clearHoveredPin()
             model.hoveredMapCity = nil
+            return
         }
+        if let currentHoveredID = hoveredPlacedPinID,
+           let currentPlaced = placedPins.first(where: { $0.id == currentHoveredID }),
+           hoveredPillFrame(for: currentPlaced, in: size).contains(location)
+        {
+            model.hoveredMapCity = nil
+            return
+        }
+        if let hitPin = placedPins.last(where: { $0.labelRect.contains(location) }) {
+            if hoveredPlacedPinID != hitPin.id {
+                hoveredPlacedPillWidth = hitPin.labelRect.width
+                hoveredPlacedPinID = hitPin.id
+            }
+            model.hoveredMapCity = nil
+            return
+        }
+        clearHoveredPin()
+        model.hoveredMapCity = WorldClockCatalog.nearestCity(
+            at: location,
+            in: size,
+            projection: projection,
+            maxDistance: WorldClockTokens.Map.hoverHitRadius
+        )
     }
 
     private func handleMapTap(at location: CGPoint, in size: CGSize) {
@@ -613,7 +692,7 @@ private struct CityPinPill: View {
                     .lineLimit(1)
                 if isHovered {
                     Spacer(minLength: WorldClockTokens.Map.pillMinTitleGap)
-                        .frame(maxWidth: 10)
+                        .frame(maxWidth: WorldClockTokens.Map.hoveredTitleMaxGap)
                 } else {
                     Spacer(minLength: WorldClockTokens.Map.pillMinTitleGap)
                 }
@@ -625,7 +704,7 @@ private struct CityPinPill: View {
                 if !isHome, isHovered {
                     Button(action: onRemove) {
                         Image(systemName: WorldClockTokens.Symbol.close)
-                            .font(.system(size: 8, weight: .bold))
+                            .font(.system(size: WorldClockTokens.Map.removeIconFontSize, weight: .bold))
                             .foregroundStyle(.secondary)
                             .frame(
                                 width: WorldClockTokens.Map.pillRemoveButtonSize,
@@ -731,5 +810,98 @@ extension View {
         } else {
             base.glassEffect(.regular, in: shape)
         }
+    }
+}
+
+/// Bridges AppKit `activeAlways` pointer tracking into the map overlay because SwiftUI `.onHover`
+/// ignores pointer movement while a `.nonactivatingPanel` keeps the foreground app inactive.
+private struct MapHoverTrackingOverlay: NSViewRepresentable {
+    let onHoverLocationChanged: (CGPoint?) -> Void
+
+    func makeNSView(context _: Context) -> HoverTrackingNSView {
+        HoverTrackingNSView(onHoverLocationChanged: onHoverLocationChanged)
+    }
+
+    func updateNSView(_ nsView: HoverTrackingNSView, context _: Context) {
+        nsView.onHoverLocationChanged = onHoverLocationChanged
+    }
+}
+
+/// Pass-through flipped tracking view that forwards pointer coordinates inside the map canvas even
+/// when SweetMX is not the active application.
+private final class HoverTrackingNSView: NSView {
+    var onHoverLocationChanged: (CGPoint?) -> Void
+    private var trackingArea: NSTrackingArea?
+
+    override var isFlipped: Bool {
+        true
+    }
+
+    init(onHoverLocationChanged: @escaping (CGPoint?) -> Void) {
+        self.onHoverLocationChanged = onHoverLocationChanged
+        super.init(frame: .zero)
+    }
+
+    @available(*, unavailable)
+    required init?(coder _: NSCoder) {
+        nil
+    }
+
+    override func hitTest(_: NSPoint) -> NSView? {
+        nil
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let trackingArea {
+            removeTrackingArea(trackingArea)
+        }
+        let area = NSTrackingArea(
+            rect: .zero,
+            options: [.mouseMoved, .mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        )
+        addTrackingArea(area)
+        trackingArea = area
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        window?.acceptsMouseMovedEvents = true
+        if window != nil {
+            updateTrackingAreas()
+        } else if let trackingArea {
+            removeTrackingArea(trackingArea)
+            self.trackingArea = nil
+        }
+    }
+
+    override func layout() {
+        super.layout()
+        if trackingArea == nil, window != nil {
+            updateTrackingAreas()
+        }
+    }
+
+    override func mouseMoved(with event: NSEvent) {
+        forward(event: event)
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        forward(event: event)
+    }
+
+    override func mouseExited(with _: NSEvent) {
+        onHoverLocationChanged(nil)
+    }
+
+    private func forward(event: NSEvent) {
+        let localPoint = convert(event.locationInWindow, from: nil)
+        guard bounds.contains(localPoint) else {
+            onHoverLocationChanged(nil)
+            return
+        }
+        onHoverLocationChanged(localPoint)
     }
 }
