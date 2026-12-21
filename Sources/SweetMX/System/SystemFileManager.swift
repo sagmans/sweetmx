@@ -9,6 +9,18 @@ import Foundation
 /// `@unchecked Sendable` is safe because every property is an immutable `let`, and Apple documents
 /// the shared FileManager's operations as thread-safe.
 public final nonisolated class SystemFileManager: FileSystemProtocol, @unchecked Sendable {
+    /// Discovery admission policy kept separate from decoded metadata so uninstall resolution stays independent.
+    private enum BundlePolicy {
+        static let applicationPackageType = "APPL"
+        static let systemXPCPackageType = "XPC!"
+        /// Case-folded prefix matching APFS conventions for SIP-sealed user-facing Apple apps (`Passwords.app`).
+        static let sealedSystemApplicationsPrefix = "/system/applications/"
+    }
+
+    private static let directoryOpenFlags = O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC
+    /// `O_NOFOLLOW` refuses a link leaf; `O_NONBLOCK` avoids hanging on a FIFO; `O_CLOEXEC` avoids fd leaks.
+    private static let regularFileOpenFlags = O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC
+
     private let fileManager: FileManager
     /// Prefetched during directory traversal to avoid extra per-entry `stat` calls.
     private let searchFolderKeys: Set<URLResourceKey> = [.isDirectoryKey, .isPackageKey, .isSymbolicLinkKey]
@@ -67,10 +79,8 @@ public final nonisolated class SystemFileManager: FileSystemProtocol, @unchecked
     public func isApplicationBundle(at url: URL) -> Bool {
         guard url.isLocalAbsoluteFileURL else { return false }
         let bundleRoot = url.resolvingSymlinksInPath().standardizedFileURL
-        var isDirectory: ObjCBool = false
-        guard fileManager.fileExists(atPath: bundleRoot.path, isDirectory: &isDirectory), isDirectory.boolValue,
-              let layout = resolveBundleLayout(in: bundleRoot),
-              layout.info.isAllowedApplication(bundleRootPath: bundleRoot.path),
+        guard let layout = resolveBundleLayout(in: bundleRoot),
+              isAllowedApplication(layout.info, bundleRootPath: bundleRoot.path),
               let executableName = layout.info.resolvedExecutableName(defaultStem: layout.defaultStem)
         else {
             return false
@@ -90,11 +100,25 @@ public final nonisolated class SystemFileManager: FileSystemProtocol, @unchecked
         return contains(bundleRoot, item: executable)
     }
 
+    private func isAllowedApplication(_ info: BundleInfo, bundleRootPath: String) -> Bool {
+        if info.packageType == BundlePolicy.applicationPackageType {
+            return true
+        }
+        return info.packageType == BundlePolicy.systemXPCPackageType
+            && bundleRootPath.lowercased().hasPrefix(BundlePolicy.sealedSystemApplicationsPrefix)
+            && !info.isBackgroundOrUIElement
+    }
+
     /// Probes standard macOS, iOS-on-Mac (`WrappedBundle`), and flat `.app` layouts directly via
-    /// dirfd-pinned `O_NOFOLLOW` plist reads so no in-process `NSBundle` cache is populated or trusted.
+    /// dirfd-pinned `O_NOFOLLOW` descriptor walks from `bundleRoot` so intermediate components cannot
+    /// be swapped to symlinks mid-check and no in-process `NSBundle` cache is populated.
     private func resolveBundleLayout(in bundleRoot: URL) -> (info: BundleInfo, executableDirectory: URL, defaultStem: String)? {
-        let contentsURL = bundleRoot.appendingPathComponent(BundleLayout.contentsDirectory, isDirectory: true)
-        if let info = readBundleInfo(inDirectory: contentsURL) {
+        let bundleRootDescriptor = open(bundleRoot.path, Self.directoryOpenFlags)
+        guard bundleRootDescriptor >= 0 else { return nil }
+        defer { close(bundleRootDescriptor) }
+
+        if let info = readBundleInfo(relativeTo: bundleRootDescriptor, subdirectories: [BundleLayout.contentsDirectory]) {
+            let contentsURL = bundleRoot.appendingPathComponent(BundleLayout.contentsDirectory, isDirectory: true)
             return (
                 info,
                 contentsURL.appendingPathComponent(BundleLayout.macOSDirectory, isDirectory: true),
@@ -102,35 +126,38 @@ public final nonisolated class SystemFileManager: FileSystemProtocol, @unchecked
             )
         }
 
-        let wrappedTarget = bundleRoot
-            .appendingPathComponent(BundleLayout.wrappedBundleLink, isDirectory: false)
-            .resolvingSymlinksInPath()
-            .standardizedFileURL
-        if contains(bundleRoot, item: wrappedTarget),
-           let info = readBundleInfo(inDirectory: wrappedTarget)
-        {
-            return (info, wrappedTarget, wrappedTarget.deletingPathExtension().lastPathComponent)
+        let wrappedLinkURL = bundleRoot.appendingPathComponent(BundleLayout.wrappedBundleLink, isDirectory: false)
+        if fileManager.fileExists(atPath: wrappedLinkURL.path) {
+            let wrappedTarget = wrappedLinkURL.resolvingSymlinksInPath().standardizedFileURL
+            if contains(bundleRoot, item: wrappedTarget) {
+                let relativeDirectories = Array(wrappedTarget.pathComponents.dropFirst(bundleRoot.pathComponents.count))
+                if !relativeDirectories.isEmpty,
+                   let info = readBundleInfo(relativeTo: bundleRootDescriptor, subdirectories: relativeDirectories)
+                {
+                    return (info, wrappedTarget, wrappedTarget.deletingPathExtension().lastPathComponent)
+                }
+            }
         }
 
-        if let info = readBundleInfo(inDirectory: bundleRoot) {
+        if let info = readBundleInfo(relativeTo: bundleRootDescriptor, subdirectories: []) {
             return (info, bundleRoot, bundleRoot.deletingPathExtension().lastPathComponent)
         }
         return nil
     }
 
-    /// Reads and decodes `Info.plist` pinned to `directoryURL` via `O_DIRECTORY | O_NOFOLLOW` to
-    /// prevent symlink swaps between directory resolution and opening the plist.
-    private func readBundleInfo(inDirectory directoryURL: URL) -> BundleInfo? {
+    /// Reads and decodes `Info.plist` pinned component-by-component below `bundleRootDescriptor` so
+    /// intermediate folders (`Contents`, `Wrapper`, inner `.app`) cannot traverse outside the bundle.
+    private func readBundleInfo(relativeTo bundleRootDescriptor: Int32, subdirectories: [String]) -> BundleInfo? {
         guard let data = readRegularFile(
-                  inDirectory: directoryURL,
-                  fileName: BundleLayout.infoPlistFile,
-                  maxBytes: BundleLayout.infoPlistMaxBytes
-              ),
-              let plist = BundlePlist.decodeDictionary(from: data)
+            relativeTo: bundleRootDescriptor,
+            subdirectories: subdirectories,
+            fileName: BundleLayout.infoPlistFile,
+            maxBytes: BundleLayout.infoPlistMaxBytes
+        )
         else {
             return nil
         }
-        return BundleInfo(plist: plist)
+        return BundlePlist.decodeInfo(from: data)
     }
 
     /// Verifies `item` sits strictly inside `directory` after resolving symlinks so relative or link
@@ -193,23 +220,42 @@ public final nonisolated class SystemFileManager: FileSystemProtocol, @unchecked
     }
 
     public func readData(at url: URL, maxBytes: Int) -> Data? {
-        guard maxBytes > 0, maxBytes < Int.max else { return nil }
-        // O_NOFOLLOW refuses a link leaf; O_NONBLOCK avoids hanging on a FIFO; O_CLOEXEC avoids fd leaks.
-        let descriptor = open(url.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        guard Self.isValidByteLimit(maxBytes) else { return nil }
+        let descriptor = open(url.path, Self.regularFileOpenFlags)
         guard descriptor >= 0 else { return nil }
         return readRegularFile(descriptor: descriptor, maxBytes: maxBytes)
     }
 
-    /// Opens `fileName` relative to a verified non-symlink `directoryURL` so directory checks and
-    /// leaf opens share one atomic descriptor chain.
-    private func readRegularFile(inDirectory directoryURL: URL, fileName: String, maxBytes: Int) -> Data? {
-        guard maxBytes > 0, maxBytes < Int.max else { return nil }
-        let dirDescriptor = open(directoryURL.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
-        guard dirDescriptor >= 0 else { return nil }
-        defer { close(dirDescriptor) }
-        let descriptor = openat(dirDescriptor, fileName, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
-        guard descriptor >= 0 else { return nil }
-        return readRegularFile(descriptor: descriptor, maxBytes: maxBytes)
+    /// Walks `subdirectories` from `baseDescriptor` using `O_DIRECTORY | O_NOFOLLOW` before opening
+    /// `fileName`, keeping every directory hop pinned against symlink swaps.
+    private func readRegularFile(
+        relativeTo baseDescriptor: Int32,
+        subdirectories: [String],
+        fileName: String,
+        maxBytes: Int
+    ) -> Data? {
+        guard Self.isValidByteLimit(maxBytes) else { return nil }
+        var ownedDirectoryDescriptor: Int32?
+        defer {
+            if let ownedDirectoryDescriptor {
+                close(ownedDirectoryDescriptor)
+            }
+        }
+
+        var currentDescriptor = baseDescriptor
+        for component in subdirectories {
+            let nextDescriptor = openat(currentDescriptor, component, Self.directoryOpenFlags)
+            guard nextDescriptor >= 0 else { return nil }
+            if let previousDescriptor = ownedDirectoryDescriptor {
+                close(previousDescriptor)
+            }
+            ownedDirectoryDescriptor = nextDescriptor
+            currentDescriptor = nextDescriptor
+        }
+
+        let fileDescriptor = openat(currentDescriptor, fileName, Self.regularFileOpenFlags)
+        guard fileDescriptor >= 0 else { return nil }
+        return readRegularFile(descriptor: fileDescriptor, maxBytes: maxBytes)
     }
 
     private func readRegularFile(descriptor: Int32, maxBytes: Int) -> Data? {
@@ -221,6 +267,10 @@ public final nonisolated class SystemFileManager: FileSystemProtocol, @unchecked
         // Reading one extra byte detects concurrent growth or truncation against the fstat snapshot.
         guard let data = try? file.read(upToCount: expectedSize + 1), data.count == expectedSize else { return nil }
         return data
+    }
+
+    private static func isValidByteLimit(_ maxBytes: Int) -> Bool {
+        maxBytes > 0 && maxBytes < Int.max
     }
 
     public func allocatedSize(at url: URL, limit: Int) -> Int64? {

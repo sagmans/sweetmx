@@ -30,8 +30,6 @@ nonisolated struct UninstallTargetResolver: Sendable {
         "com.apple.iWork.Numbers",
         "com.apple.iWork.Pages",
     ]
-    private static let displayNameKeys = ["CFBundleDisplayName", "CFBundleName"]
-    private static let bundleIDKey = "CFBundleIdentifier"
     private static let rootPath = "/"
     /// The name appears in a confirmation prompt; the cap keeps a hostile name from filling it. It
     /// counts Unicode scalars, not characters, because one character can stack any number of
@@ -90,8 +88,8 @@ nonisolated struct UninstallTargetResolver: Sendable {
         if fileSystem.isSymbolicLink(at: contentsURL) || fileSystem.isSymbolicLink(at: plistURL) {
             return .failure(.symlinkedApp)
         }
-        guard let info = Self.readInfo(of: bundleURL, fileSystem: fileSystem),
-              let bundleID = info[Self.bundleIDKey] as? String,
+        guard let info = BundlePlist.readInfo(ofBundleAt: bundleURL, fileSystem: fileSystem),
+              let bundleID = info.bundleIdentifier,
               Self.isWellFormed(bundleID: bundleID)
         else { return .failure(.unreadableBundleID) }
         if let ownBundleID, bundleID == ownBundleID {
@@ -132,18 +130,12 @@ nonisolated struct UninstallTargetResolver: Sendable {
 
     /// An app whose Info.plist cannot be read has no ID and no names.
     static func listedIdentity(ofBundleAt bundleURL: URL, fileSystem: FileSystemProtocol) -> ListedIdentity {
-        guard let info = readInfo(of: bundleURL, fileSystem: fileSystem) else {
+        guard let info = BundlePlist.readInfo(ofBundleAt: bundleURL, fileSystem: fileSystem) else {
             return ListedIdentity(bundleID: nil, names: [])
         }
-        let id = (info[bundleIDKey] as? String).flatMap { isWellFormed(bundleID: $0) ? $0 : nil }
-        let names = displayNameKeys.compactMap { info[$0] as? String }.map(sanitized).filter { !$0.isEmpty }
+        let id = info.bundleIdentifier.flatMap { isWellFormed(bundleID: $0) ? $0 : nil }
+        let names = info.displayNameCandidates.map(sanitized).filter { !$0.isEmpty }
         return ListedIdentity(bundleID: id, names: names)
-    }
-
-    /// Reads a size-bounded dictionary `Info.plist`; non-dictionary or oversized plists return `nil`.
-    private static func readInfo(of bundleURL: URL, fileSystem: FileSystemProtocol) -> [String: Any]? {
-        let plistURL = BundleLayout.infoPlistComponents.reduce(bundleURL) { $0.appendingPathComponent($1) }
-        return BundlePlist.readDictionary(at: plistURL, fileSystem: fileSystem)
     }
 
     /// Fails closed on case variants: `com.apple.` is checked lowercased while the allowlist stays exact-case.
@@ -161,8 +153,8 @@ nonisolated struct UninstallTargetResolver: Sendable {
     }
 
     /// Falls back from Info.plist display names to the filename stem and full filename so prompts never render blank.
-    private func displayName(from info: [String: Any], bundleURL: URL) -> String {
-        let candidates = Self.displayNameKeys.compactMap { info[$0] as? String }
+    private func displayName(from info: BundleInfo, bundleURL: URL) -> String {
+        let candidates = info.displayNameCandidates
             + [bundleURL.deletingPathExtension().lastPathComponent]
         for candidate in candidates {
             let name = Self.sanitized(candidate)

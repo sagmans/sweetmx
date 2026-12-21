@@ -20,7 +20,7 @@ nonisolated enum BundleLayout {
     static let infoPlistMaxBytes = 1_048_576
 }
 
-/// Decoded application bundle metadata used to admit launchable apps without caching `NSBundle`.
+/// Decoded application bundle metadata used by discovery and uninstall without caching `NSBundle`.
 nonisolated struct BundleInfo: Sendable {
     private enum ExecutableSpec: Sendable {
         case explicit(String)
@@ -35,11 +35,15 @@ nonisolated struct BundleInfo: Sendable {
     }
 
     let packageType: String?
+    let bundleIdentifier: String?
+    let displayNameCandidates: [String]
     private let executableSpec: ExecutableSpec
     let isBackgroundOrUIElement: Bool
 
     init(plist: [String: Any]) {
         packageType = plist[BundlePlist.Key.packageType] as? String
+        bundleIdentifier = plist[BundlePlist.Key.bundleIdentifier] as? String
+        displayNameCandidates = BundlePlist.Key.displayNameKeys.compactMap { plist[$0] as? String }
         if let rawExecutable = plist[BundlePlist.Key.executable] {
             if let name = rawExecutable as? String {
                 executableSpec = name.isEmpty ? .defaultToBundleStem : .explicit(name)
@@ -51,17 +55,6 @@ nonisolated struct BundleInfo: Sendable {
         }
         isBackgroundOrUIElement = BundlePlist.isFlagEnabled(plist[BundlePlist.Key.backgroundOnly])
             || BundlePlist.isFlagEnabled(plist[BundlePlist.Key.uiElement])
-    }
-
-    /// Accepts `APPL` bundles universally and limits `XPC!` solely to user-facing apps on the
-    /// SIP-sealed `/System/Applications/` volume (Apple ships `Passwords.app` with `XPC!`).
-    func isAllowedApplication(bundleRootPath: String) -> Bool {
-        if packageType == BundlePlist.applicationPackageType {
-            return true
-        }
-        return packageType == BundlePlist.systemXPCPackageType
-            && bundleRootPath.hasPrefix(BundlePlist.sealedSystemApplicationsPrefix)
-            && !isBackgroundOrUIElement
     }
 
     /// Resolves the relative executable name inside the bundle, falling back to `defaultStem`
@@ -91,26 +84,31 @@ nonisolated enum BundlePlist {
     enum Key {
         static let packageType = "CFBundlePackageType"
         static let executable = "CFBundleExecutable"
+        static let bundleIdentifier = "CFBundleIdentifier"
+        static let displayName = "CFBundleDisplayName"
+        static let bundleName = "CFBundleName"
+        static let displayNameKeys = [displayName, bundleName]
         static let backgroundOnly = "LSBackgroundOnly"
         static let uiElement = "LSUIElement"
     }
 
-    static let applicationPackageType = "APPL"
-    static let systemXPCPackageType = "XPC!"
-    static let sealedSystemApplicationsPrefix = "/System/Applications/"
     private static let falsyFlagStrings: Set<String> = ["0", "false", "no"]
 
-    /// Decodes a dictionary plist from raw bytes, returning `nil` on malformed or non-dictionary payloads.
-    static func decodeDictionary(from data: Data) -> [String: Any]? {
-        (try? PropertyListSerialization.propertyList(from: data, options: [], format: nil)) as? [String: Any]
+    /// Decodes a `BundleInfo` from raw plist bytes, returning `nil` on malformed or non-dictionary payloads.
+    static func decodeInfo(from data: Data) -> BundleInfo? {
+        guard let plist = (try? PropertyListSerialization.propertyList(from: data, options: [], format: nil)) as? [String: Any] else {
+            return nil
+        }
+        return BundleInfo(plist: plist)
     }
 
-    /// Reads and decodes a size-bounded `Info.plist` dictionary through `fileSystem`.
-    static func readDictionary(at plistURL: URL, fileSystem: FileSystemProtocol) -> [String: Any]? {
+    /// Reads and decodes a size-bounded `Contents/Info.plist` from a standard bundle through `fileSystem`.
+    static func readInfo(ofBundleAt bundleURL: URL, fileSystem: FileSystemProtocol) -> BundleInfo? {
+        let plistURL = BundleLayout.infoPlistComponents.reduce(bundleURL) { $0.appendingPathComponent($1) }
         guard let data = fileSystem.readData(at: plistURL, maxBytes: BundleLayout.infoPlistMaxBytes) else {
             return nil
         }
-        return decodeDictionary(from: data)
+        return decodeInfo(from: data)
     }
 
     /// Evaluates Info.plist boolean, numeric, and string flags, failing closed to `true` on any
