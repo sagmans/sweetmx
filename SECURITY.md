@@ -38,14 +38,18 @@ priority.
   `fsync`, `renameat`), pre-write/unlink `fstatat` (`AT_SYMLINK_NOFOLLOW`),
   bounded `O_NONBLOCK` reads, and fail-closed `.refusedUnsafe` latches (see
   [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)).
-- **`SystemFileManager` private files (`Sources/SweetMX/System/SystemFileManager.swift`):**
+- **`SystemFileManager` private files & bundle validation (`Sources/SweetMX/System/SystemFileManager.swift`):**
   Protects `clipboard_history.json` (`64 MiB` read cap) and `clipboard_images/`
   (`8 MiB`/image) with `0700`/`0600` (`fchmod` tightening on read/write), atomic
   temp writes (`O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC`, `st_nlink == 1`,
   `fsync`, `renameat`), and `O_NOFOLLOW | O_NONBLOCK` reads; on load errors,
   `storageWritesAllowed` stays `false` until a confirmed **Clear History**.
   `recent_applications.json` is written via `writePrivateFile` and read via
-  `FileSystemProtocol`.
+  `FileSystemProtocol`. Application discovery (`isApplicationBundle`) bypasses
+  `NSBundle` caching and validates `Info.plist` directly via `O_NOFOLLOW`
+  bounded reads (`1 MiB`), rejecting executables outside the bundle root and
+  limiting `XPC!` package types strictly to user-facing apps under
+  `/System/Applications/`.
 - **Clipboard privacy & integrity ([docs/CLIPBOARD.md](docs/CLIPBOARD.md)):**
   Excludes `org.nspasteboard.ConcealedType`, `org.nspasteboard.TransientType`,
   and `.generatedClipboardContent`; validates `sourceBundleID` (<=255 chars,
