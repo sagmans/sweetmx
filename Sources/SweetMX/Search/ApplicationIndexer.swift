@@ -51,22 +51,17 @@ private nonisolated struct ApplicationIndexCache: Codable {
 
 /// Scans run on private dispatch queues, so the type opts out of default main-actor isolation.
 /// `@unchecked Sendable` is safe because `applications`, `revision`, and `lastScanWasComplete` are
-/// only touched through `applicationsQueue`, the folder refresh state (`pendingRefresh`,
-/// `pendingRefreshWorkItem`, `pendingRefreshDeadline`) and per-root results only on `scanQueue`,
-/// and `folderMonitor` only from the main-thread lifecycle calls that start monitoring.
+/// only touched through `applicationsQueue`, `pendingRefresh` and per-root results only on
+/// `scanQueue`, and `folderMonitor` only from the main-thread lifecycle calls that start monitoring.
 final nonisolated class ApplicationIndexer: @unchecked Sendable {
     /// Posted on the main queue only when a scan detects changed bundle paths or display names.
     static let didUpdate = Notification.Name("sweetmx.applicationIndex.didUpdate")
 
-    private enum ScanRootPath {
-        static let systemApplications = "/System/Applications"
-        static let systemUtilities = "/System/Applications/Utilities"
-        /// Canonical path for SIP/Cryptex system apps (such as `Safari.app`) whose `/Applications`
-        /// symlink carries the hidden flag and is omitted by `.skipsHiddenFiles`.
-        static let cryptexSystemApplications = "/System/Volumes/Preboot/Cryptexes/App/System/Applications"
-        static let applications = "/Applications"
-        static let applicationsUtilities = "/Applications/Utilities"
-        static let userApplicationsFolder = "Applications"
+    /// Coalesced bounded trailing-edge debounce state confined to `scanQueue`.
+    private struct PendingRefresh {
+        var scope: ApplicationRefreshScope
+        var workItem: DispatchWorkItem
+        let deadline: DispatchTime
     }
 
     private let fileSystem: FileSystemProtocol
@@ -85,12 +80,8 @@ final nonisolated class ApplicationIndexer: @unchecked Sendable {
     /// Keeps best-effort disk cache writes off `scanQueue` so I/O never delays index publication.
     private let persistenceQueue = DispatchQueue(label: "sweetmx.applicationIndexer.persistence", qos: .utility)
     private var folderMonitor: ApplicationFolderMonitor?
-    /// Scope collected across one debounce window; `nil` while no refresh is scheduled.
-    private var pendingRefresh: ApplicationRefreshScope?
-    /// Pending trailing-edge refresh work item cancelled and rescheduled as bursts arrive.
-    private var pendingRefreshWorkItem: DispatchWorkItem?
-    /// Upper bound preventing continuous installer/copy writes from starving rescans indefinitely.
-    private var pendingRefreshDeadline: DispatchTime?
+    /// Active trailing-edge refresh window; `nil` while no rescan is scheduled.
+    private var pendingRefresh: PendingRefresh?
     /// Last scan result per root scan path, so a folder event rescans only its own root and
     /// rebuilds the full list from the others' cached results.
     private var rootApplications: [String: [ApplicationInfo]] = [:]
@@ -104,8 +95,7 @@ final nonisolated class ApplicationIndexer: @unchecked Sendable {
 
     private let cacheFileName = "applications_cache.json"
     /// Bumped whenever bundle admission rules change so older cached lists are discarded on load.
-    private let cacheVersion = 2
-    private let applicationExtension = "app"
+    private let cacheVersion = 3
     /// Bounds BFS traversal to 4 folder levels (depths 0...3) and entry count so deep asset folders
     /// inside vendor app directories cannot exhaust a root's entry budget before sibling folders scan.
     private let maximumDirectoryDepth = 3
@@ -113,19 +103,6 @@ final nonisolated class ApplicationIndexer: @unchecked Sendable {
     /// Prefetched during directory listing to reduce per-entry metadata round trips.
     private let scanResourceKeys: [URLResourceKey] = [.isDirectoryKey, .isPackageKey, .isSymbolicLinkKey]
     private let logger = Logger(subsystem: LogSubsystem.name, category: "index")
-
-    /// Paths to scan for applications. The Utilities folders also sit inside other roots;
-    /// `ApplicationScanRoots` makes the parent scan skip them so each is listed once.
-    private static func searchPaths(homeDirectory: URL) -> [URL] {
-        [
-            URL(fileURLWithPath: ScanRootPath.systemApplications),
-            URL(fileURLWithPath: ScanRootPath.systemUtilities),
-            URL(fileURLWithPath: ScanRootPath.cryptexSystemApplications),
-            URL(fileURLWithPath: ScanRootPath.applications),
-            URL(fileURLWithPath: ScanRootPath.applicationsUtilities),
-            homeDirectory.appendingPathComponent(ScanRootPath.userApplicationsFolder, isDirectory: true),
-        ]
-    }
 
     var allApplications: [ApplicationInfo] {
         snapshot.applications
@@ -145,7 +122,7 @@ final nonisolated class ApplicationIndexer: @unchecked Sendable {
     /// performs a blocking full scan (used by tests and synchronous callers).
     init(fileSystem: FileSystemProtocol = SystemFileManager(), scanSynchronously: Bool = true) {
         self.fileSystem = fileSystem
-        scanRoots = ApplicationScanRoots(urls: Self.searchPaths(homeDirectory: fileSystem.homeDirectoryForCurrentUser))
+        scanRoots = ApplicationScanRoots(urls: ApplicationScanRoots.defaultURLs(homeDirectory: fileSystem.homeDirectoryForCurrentUser))
 
         let appSupportURL = fileSystem.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? fileSystem.homeDirectoryForCurrentUser
@@ -200,21 +177,18 @@ final nonisolated class ApplicationIndexer: @unchecked Sendable {
             // Writes deep inside bundles, such as updater or build output, never change the index.
             guard !scope.isEmpty else { return }
 
-            pendingRefresh = pendingRefresh?.merging(scope) ?? scope
             let now = DispatchTime.now()
-            let deadlineLimit = pendingRefreshDeadline ?? (now + maximumRefreshDelay)
-            pendingRefreshDeadline = deadlineLimit
+            let mergedScope = pendingRefresh?.scope.merging(scope) ?? scope
+            let deadlineLimit = pendingRefresh?.deadline ?? (now + maximumRefreshDelay)
             let fireTime = min(now + refreshDelay, deadlineLimit)
 
-            pendingRefreshWorkItem?.cancel()
+            pendingRefresh?.workItem.cancel()
             let workItem = DispatchWorkItem { [weak self] in
-                guard let self, let scope = pendingRefresh else { return }
+                guard let self, let pending = pendingRefresh else { return }
                 pendingRefresh = nil
-                pendingRefreshWorkItem = nil
-                pendingRefreshDeadline = nil
-                publishScan(scope: scope, completion: nil)
+                publishScan(scope: pending.scope, completion: nil)
             }
-            pendingRefreshWorkItem = workItem
+            pendingRefresh = PendingRefresh(scope: mergedScope, workItem: workItem, deadline: deadlineLimit)
             scanQueue.asyncAfter(deadline: fireTime, execute: workItem)
         }
     }
@@ -327,13 +301,16 @@ final nonisolated class ApplicationIndexer: @unchecked Sendable {
         }
         logger.debug("Rescanned \(rescanned, privacy: .public) of \(self.scanRoots.roots.count, privacy: .public) application roots")
 
-        // Symlinked or firmlinked folders can still expose one bundle under two roots.
-        var seen = Set<String>()
-        seen.reserveCapacity(found.count)
+        // Symlinked or firmlinked folders (such as an unhidden Cryptex alias) can expose one bundle under two roots.
+        var seenCanonicalPaths = Set<String>()
+        seenCanonicalPaths.reserveCapacity(found.count)
         var deduped: [ApplicationInfo] = []
         deduped.reserveCapacity(found.count)
         for app in found {
-            if seen.insert(app.bundlePath).inserted {
+            let canonicalPath = fileSystem.resolvingSymlinks(URL(fileURLWithPath: app.bundlePath, isDirectory: true))
+                .standardizedFileURL
+                .path
+            if seenCanonicalPaths.insert(canonicalPath).inserted {
                 deduped.append(app)
             }
         }
@@ -371,7 +348,7 @@ final nonisolated class ApplicationIndexer: @unchecked Sendable {
                 remainingEntries -= contents.count
 
                 for item in contents {
-                    if item.pathExtension.caseInsensitiveCompare(applicationExtension) == .orderedSame {
+                    if item.pathExtension.caseInsensitiveCompare(BundleLayout.applicationExtension) == .orderedSame {
                         // Never index embedded helpers, including inside malformed bundles.
                         if fileSystem.isApplicationBundle(at: item) {
                             results.append(ApplicationInfo(name: displayName(for: item), bundlePath: item.path))
@@ -395,7 +372,7 @@ final nonisolated class ApplicationIndexer: @unchecked Sendable {
     private func displayName(for app: URL) -> String {
         // Use the same filesystem name as Finder while keeping the launcher free of bundle extensions.
         let displayName = fileSystem.displayName(atPath: app.path).trimmingCharacters(in: .whitespacesAndNewlines) as NSString
-        let name = displayName.pathExtension.caseInsensitiveCompare(applicationExtension) == .orderedSame ? displayName.deletingPathExtension : displayName as String
+        let name = displayName.pathExtension.caseInsensitiveCompare(BundleLayout.applicationExtension) == .orderedSame ? displayName.deletingPathExtension : displayName as String
         return name.isEmpty ? app.deletingPathExtension().lastPathComponent : name
     }
 

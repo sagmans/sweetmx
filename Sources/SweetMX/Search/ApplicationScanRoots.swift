@@ -70,13 +70,26 @@ nonisolated struct ApplicationScanRoots: Sendable {
         }
     }
 
-    private static let contentsDirectoryName = "Contents"
-    private static let infoPlistName = "Info.plist"
-    private static let executableDirectoryName = "MacOS"
-    private static let wrappedBundleName = "WrappedBundle"
-    private static let wrapperDirectoryName = "Wrapper"
+    private enum DefaultPath {
+        static let systemApplications = "/System/Applications"
+        static let systemUtilities = "/System/Applications/Utilities"
+        /// Canonical path for SIP/Cryptex system apps (such as `Safari.app`) whose `/Applications`
+        /// symlink carries the hidden flag and is omitted by `.skipsHiddenFiles`.
+        static let cryptexSystemApplications = "/System/Volumes/Preboot/Cryptexes/App/System/Applications"
+        static let applications = "/Applications"
+        static let applicationsUtilities = "/Applications/Utilities"
+        static let userApplicationsFolder = "Applications"
+    }
+
     private static let pathSeparator: Character = "/"
-    private static let applicationExtension = "app"
+    /// Known non-executable bundle resource/locale extensions so dotted executables (for example
+    /// `.bash` or `.us`) in flat and wrapped bundles still refresh the index while asset churn does not.
+    private static let nonExecutableAssetExtensions: Set<String> = [
+        "bundle", "car", "cer", "css", "dylib", "framework", "gif", "html", "icns", "jpeg", "jpg",
+        "js", "json", "loctable", "lproj", "md", "mobileprovision", "mov", "mp3", "mp4", "nib",
+        "otf", "pag", "pdf", "pem", "plist", "png", "storyboardc", "strings", "svg", "ttf", "txt",
+        "wav", "webp", "xml",
+    ]
 
     /// Bitmask distinguishing per-item events (file/dir/symlink) from coalesced directory entries.
     private static let itemTypeFlags = FSEventStreamEventFlags(
@@ -113,6 +126,19 @@ nonisolated struct ApplicationScanRoots: Sendable {
     /// Paths of roots that also sit inside another root, in the form the parent's listing yields
     /// them; the parent scan skips them so each folder is listed once with its own entry budget.
     private let nestedRootPaths: Set<String>
+
+    /// Default macOS application roots scanned in priority order; nested Utilities roots remain
+    /// listed explicitly so each receives its own entry budget.
+    static func defaultURLs(homeDirectory: URL) -> [URL] {
+        [
+            URL(fileURLWithPath: DefaultPath.systemApplications),
+            URL(fileURLWithPath: DefaultPath.systemUtilities),
+            URL(fileURLWithPath: DefaultPath.cryptexSystemApplications),
+            URL(fileURLWithPath: DefaultPath.applications),
+            URL(fileURLWithPath: DefaultPath.applicationsUtilities),
+            homeDirectory.appendingPathComponent(DefaultPath.userApplicationsFolder, isDirectory: true),
+        ]
+    }
 
     init(urls: [URL]) {
         roots = urls.map { url in
@@ -172,7 +198,7 @@ nonisolated struct ApplicationScanRoots: Sendable {
     /// remove, hide, rename, or invalidate an indexed bundle.
     private static func canAffectIndex(_ flags: FSEventStreamEventFlags, relativeComponents: [String]) -> Bool {
         let bundleIndex = relativeComponents.firstIndex(where: isApplicationComponent)
-        let location = bundleIndex.map { bundleLocation(of: Array(relativeComponents[($0 + 1)...])) }
+        let location = bundleIndex.map { bundleLocation(of: relativeComponents[($0 + 1)...]) }
         guard flags & itemTypeFlags != 0 else {
             // Coalesced directory entry: plain folders can gain or lose bundles directly.
             return location?.holdsIndexAffectingItems ?? true
@@ -185,8 +211,12 @@ nonisolated struct ApplicationScanRoots: Sendable {
             return flags & directoryFlag != 0 && (changed || visibilityChanged)
         }
         switch location {
-        case .bundle, .infoPlist, .executable:
+        case .bundle, .infoPlist:
             return changed || visibilityChanged
+        case .executable:
+            // Executables are never directories; ignoring directory flags keeps extensionless resource
+            // folders inside wrapped apps from triggering unnecessary root rescans.
+            return (flags & directoryFlag == 0) && (changed || visibilityChanged)
         case .contents, .executableDirectory:
             // Updaters re-stamp these folders constantly; only adding, removing or renaming
             // them changes the bundle check.
@@ -198,54 +228,42 @@ nonisolated struct ApplicationScanRoots: Sendable {
 
     /// Match case-insensitively like the default APFS volume across standard `Contents`,
     /// iOS-on-Mac (`WrappedBundle`/`Wrapper`), and flat bundle layouts while skipping asset churn.
-    private static func bundleLocation(of subpath: [String]) -> BundleLocation {
+    private static func bundleLocation(of subpath: ArraySlice<String>) -> BundleLocation {
         guard let first = subpath.first else { return .bundle }
-        if matchesCaseInsensitive(first, contentsDirectoryName) {
-            return contentsBundleLocation(of: subpath)
+        let rest = subpath.dropFirst()
+        if matchesCaseInsensitive(first, BundleLayout.contentsDirectory) {
+            return contentsBundleLocation(of: rest)
         }
-        if matchesCaseInsensitive(first, wrappedBundleName), subpath.count == 1 {
-            return .bundle
+        if matchesCaseInsensitive(first, BundleLayout.wrappedBundleLink) {
+            return flatBundleLocation(of: rest, rootLocation: .bundle)
         }
-        if matchesCaseInsensitive(first, wrapperDirectoryName) {
-            return wrappedBundleLocation(of: subpath)
+        if matchesCaseInsensitive(first, BundleLayout.wrapperDirectory) {
+            guard let inner = rest.first else { return .contents }
+            guard isApplicationComponent(inner) else { return .other }
+            return flatBundleLocation(of: rest.dropFirst(), rootLocation: .contents)
         }
-        guard subpath.count == 1 else { return .other }
-        if matchesCaseInsensitive(first, infoPlistName) {
+        return flatBundleLocation(of: subpath, rootLocation: .bundle)
+    }
+
+    private static func contentsBundleLocation(of subpath: ArraySlice<String>) -> BundleLocation {
+        guard let second = subpath.first else { return .contents }
+        if subpath.count == 1, matchesCaseInsensitive(second, BundleLayout.infoPlistFile) {
             return .infoPlist
         }
-        return (first as NSString).pathExtension.isEmpty ? .executable : .other
+        if matchesCaseInsensitive(second, BundleLayout.macOSDirectory) {
+            return subpath.count == 1 ? .executableDirectory : .executable
+        }
+        return .other
     }
 
-    private static func contentsBundleLocation(of subpath: [String]) -> BundleLocation {
-        switch subpath.count {
-        case 1:
-            .contents
-        case 2 where matchesCaseInsensitive(subpath[1], infoPlistName):
-            .infoPlist
-        case 2 where matchesCaseInsensitive(subpath[1], executableDirectoryName):
-            .executableDirectory
-        case 3 where matchesCaseInsensitive(subpath[1], executableDirectoryName):
-            .executable
-        default:
-            .other
+    private static func flatBundleLocation(of subpath: ArraySlice<String>, rootLocation: BundleLocation) -> BundleLocation {
+        guard let leaf = subpath.first else { return rootLocation }
+        guard subpath.count == 1 else { return .other }
+        if matchesCaseInsensitive(leaf, BundleLayout.infoPlistFile) {
+            return .infoPlist
         }
-    }
-
-    private static func wrappedBundleLocation(of subpath: [String]) -> BundleLocation {
-        switch subpath.count {
-        case 1:
-            return .contents
-        case 2 where isApplicationComponent(subpath[1]):
-            return .contents
-        case 3 where isApplicationComponent(subpath[1]):
-            if matchesCaseInsensitive(subpath[2], infoPlistName) {
-                return .infoPlist
-            }
-            // Extensionless files include the wrapped executable while ignoring asset/locale churn.
-            return (subpath[2] as NSString).pathExtension.isEmpty ? .executable : .other
-        default:
-            return .other
-        }
+        let ext = (leaf as NSString).pathExtension.lowercased()
+        return (!ext.isEmpty && nonExecutableAssetExtensions.contains(ext)) ? .other : .executable
     }
 
     private static func matchesCaseInsensitive(_ component: String, _ expected: String) -> Bool {
@@ -253,7 +271,7 @@ nonisolated struct ApplicationScanRoots: Sendable {
     }
 
     private static func isApplicationComponent(_ component: String) -> Bool {
-        (component as NSString).pathExtension.caseInsensitiveCompare(applicationExtension) == .orderedSame
+        (component as NSString).pathExtension.caseInsensitiveCompare(BundleLayout.applicationExtension) == .orderedSame
     }
 
     private static func components(of path: String, below root: String) -> [String] {
