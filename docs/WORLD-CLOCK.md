@@ -178,9 +178,11 @@ interactive local-hour preview slider.
   `nonisolated` (`Sendable` where instantiated) beneath `@MainActor`
   `WorldClockTokens`, `WorldClockModel`, `WorldClockPanel`,
   `WorldClockController`, `WorldClockMapView`, and `WorldClockView` in an
-  acyclic intra-target DAG. `WorldClockDefaultsKey` lives in
-  `Sources/SweetMX/Settings/AppSettingsSnapshot.swift` so `Settings/` never
-  depends on `WorldClock/`.
+  acyclic intra-target file DAG. `WorldClockCityCatalog` sits below
+  `AppSettingsSnapshot` (which calls `WorldClockCatalog.isValidSlugFormat` and
+  `WorldClockCatalog.contains(id:)`), while `WorldClockDefaultsKey` in
+  `Sources/SweetMX/Settings/AppSettingsSnapshot.swift` sits beneath
+  `WorldClockModel`.
 - **Verification suites:**
   - `WorldClockMathTests` (`Tests/SweetMXTests/WorldClockMathTests.swift`):
     projection round-trips/meridians, land rings/Antarctica/Caspian hole, solar
