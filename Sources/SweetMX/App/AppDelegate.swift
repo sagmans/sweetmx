@@ -32,6 +32,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var appSettingsStore: AppSettingsStore?
     private var launcher: LauncherController?
     private var scratchpad: ScratchpadController?
+    private var worldClock: WorldClockController?
     private var appIndexer: ApplicationIndexer?
     private var clipboardManager: ClipboardManager?
     private var statusMenuController: AppStatusMenuController?
@@ -132,8 +133,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             case .application: self?.toggleWindow(mode: .applications)
             case .clipboard: self?.toggleWindow(mode: .clipboard)
             case .scratchpad: self?.toggleScratchpad()
-            // Placeholder until World Clock UI wiring lands in the shell integration pass.
-            case .worldClock: break
+            case .worldClock: self?.toggleWorldClock()
             }
         }
         manager.externalConflict = { [weak self] chord in
@@ -195,6 +195,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             openScratchpad: { [weak self] in
                 // Let AppKit finish tracking the menu before the scratchpad takes keyboard focus.
                 DispatchQueue.main.async { self?.ensureScratchpadController().show() }
+            },
+            openWorldClock: { [weak self] in
+                // Let AppKit finish tracking the menu before the world clock takes keyboard focus.
+                DispatchQueue.main.async { self?.ensureWorldClockController().show() }
             },
             openAppRanking: { [weak launcher] in
                 // Let AppKit finish tracking the menu before activating the inspector window.
@@ -290,6 +294,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         let created = ScratchpadController()
         scratchpad = created
+        return created
+    }
+
+    private func toggleWorldClock() {
+        ensureWorldClockController().toggle()
+    }
+
+    /// Lazily constructs `WorldClockController` on first use so startup and idle budgets stay flat.
+    private func ensureWorldClockController() -> WorldClockController {
+        if let worldClock {
+            return worldClock
+        }
+        let created = WorldClockController()
+        worldClock = created
         return created
     }
 }

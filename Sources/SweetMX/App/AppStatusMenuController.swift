@@ -15,6 +15,7 @@ final class AppStatusMenuController: NSObject, NSMenuDelegate {
         let openAppSearch: () -> Void
         let openClipboard: () -> Void
         let openScratchpad: () -> Void
+        let openWorldClock: () -> Void
         let openAppRanking: () -> Void
         let quit: () -> Void
         let updateSearchShortcutHelp: (String) -> Void
@@ -112,6 +113,7 @@ final class AppStatusMenuController: NSObject, NSMenuDelegate {
         addStatusAction(to: menu, title: MenuTitle.search, action: #selector(openAppSearchFromMenu))
         addStatusAction(to: menu, title: MenuTitle.clipboard, action: #selector(openClipboardFromMenu))
         addStatusAction(to: menu, title: MenuTitle.scratchpad, action: #selector(openScratchpadFromMenu))
+        addStatusAction(to: menu, title: MenuTitle.worldClock, action: #selector(openWorldClockFromMenu))
         addStatusAction(to: menu, title: MenuTitle.appRanking, action: #selector(openAppRankingFromMenu))
         menu.addItem(pasteRelaunch.item)
         menu.addItem(updateMenu.noticeItem)
@@ -168,8 +170,9 @@ final class AppStatusMenuController: NSObject, NSMenuDelegate {
         let search = hotkeyManager.activePreset(for: .application)?.keyChord.symbolLabel ?? MenuTitle.noActiveShortcut
         let clipboard = hotkeyManager.activePreset(for: .clipboard)?.keyChord.symbolLabel ?? MenuTitle.noActiveShortcut
         let scratchpadShortcut = hotkeyManager.activePreset(for: .scratchpad)?.keyChord.symbolLabel ?? MenuTitle.noActiveShortcut
+        let worldClockShortcut = hotkeyManager.activePreset(for: .worldClock)?.keyChord.symbolLabel ?? MenuTitle.noActiveShortcut
         actions.updateSearchShortcutHelp(
-            "\(MenuTitle.searchHelp) \(MenuTitle.search) \(search). \(MenuTitle.clipboard) \(clipboard). \(MenuTitle.scratchpad) \(scratchpadShortcut)."
+            "\(MenuTitle.searchHelp) \(MenuTitle.search) \(search). \(MenuTitle.clipboard) \(clipboard). \(MenuTitle.scratchpad) \(scratchpadShortcut). \(MenuTitle.worldClock) \(worldClockShortcut)."
         )
     }
 
@@ -239,6 +242,10 @@ final class AppStatusMenuController: NSObject, NSMenuDelegate {
 
     @objc private func openScratchpadFromMenu() {
         actions.openScratchpad()
+    }
+
+    @objc private func openWorldClockFromMenu() {
+        actions.openWorldClock()
     }
 
     @objc private func openAppRankingFromMenu() {
