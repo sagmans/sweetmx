@@ -344,18 +344,10 @@ private struct WorldClockMapInteractiveOverlay: View {
             return
         }
         if case let .pin(currentHoveredID) = hoverTarget,
-           let currentPin = renderedPins.first(where: { $0.id == currentHoveredID })
+           let currentPin = renderedPins.first(where: { $0.id == currentHoveredID }),
+           WorldClockCityPinMetrics.hoveredPillFrame(for: currentPin, in: size).contains(location)
         {
-            let expandedRect = WorldClockCityPinMetrics.hoveredPillFrame(
-                for: currentPin.placed,
-                city: currentPin.city,
-                clock: currentPin.clock,
-                isHome: currentPin.isHome,
-                in: size
-            )
-            if expandedRect.contains(location) {
-                return
-            }
+            return
         }
         if let hitPin = renderedPins.last(where: { $0.placed.labelRect.contains(location) }) {
             hoverTarget = .pin(hitPin.id)

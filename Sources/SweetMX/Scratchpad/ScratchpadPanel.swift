@@ -23,33 +23,18 @@ final class ScratchpadPanel: FloatingPanel {
     }
 
     /// Intercepts `Esc` to dismiss only when no IME composition is active on the first responder.
-    override func sendEvent(_ event: NSEvent) {
-        if shouldDropKeyEvent(event) {
-            return
-        }
-        if event.type == .keyDown,
-           event.keyCode == LauncherKeyCode.escape,
-           !hasActiveMarkedText()
-        {
-            onEscape?()
-            return
-        }
-        super.sendEvent(event)
+    override func handleKeyDown(_ event: NSEvent) -> Bool {
+        guard event.keyCode == LauncherKeyCode.escape else { return false }
+        onEscape?()
+        return true
     }
 
-    /// Routes standard editing chords (`⌘A/C/V/X/Z/⇧Z`) and Markdown formatting chords (`⌘B/I/E/⇧X/⏎`).
-    override func performKeyEquivalent(with event: NSEvent) -> Bool {
-        guard !dropsKeyEvents else { return false }
-        if EditingShortcut.dispatch(event, from: self) {
-            return true
-        }
-        if let textView = firstResponder as? ScratchpadTextView,
-           let scratchpadShortcut = ScratchpadShortcut.match(event),
-           textView.handleShortcut(scratchpadShortcut)
-        {
-            return true
-        }
-        return super.performKeyEquivalent(with: event)
+    /// Routes Markdown formatting chords (`⌘B/I/E/⇧X/⏎`) after shared editing chord dispatch.
+    override func handleKeyEquivalent(_ event: NSEvent) -> Bool {
+        guard let textView = firstResponder as? ScratchpadTextView,
+              let scratchpadShortcut = ScratchpadShortcut.match(event)
+        else { return false }
+        return textView.handleShortcut(scratchpadShortcut)
     }
 
     /// Routes responder-chain cancel commands to dismissal outside IME composition.

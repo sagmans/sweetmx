@@ -50,7 +50,7 @@ final class WorldClockController: NSObject, NSWindowDelegate {
         panel.delegate = self
         panel.keyHandler = { [weak self] key in self?.handle(key) ?? false }
         model.onDismiss = { [weak self] in self?.hide() }
-        model.onPreviewStateChanged = { [weak self] in self?.handlePreviewStateChange() }
+        model.onPreviewStateChanged = { [weak self] in self?.syncMinuteTicker() }
     }
 
     isolated deinit {
@@ -134,9 +134,7 @@ final class WorldClockController: NSObject, NSWindowDelegate {
         }
     }
 
-    private func handlePreviewStateChange() {
-        syncMinuteTicker()
-    }
+    // MARK: - Live Ticker
 
     private func syncMinuteTicker() {
         if model.isPresented, !model.isPreviewing {

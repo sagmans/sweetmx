@@ -45,9 +45,9 @@ enum WorldClockTokens {
         static let homePickerPadding: CGFloat = 6
         static let homePickerMargin: CGFloat = 12
         static let homePickerZIndexOffset: Double = 10
-        static let overlayShadowOpacity: Double = 0.24
-        static let overlayShadowRadius: CGFloat = 14
-        static let overlayShadowY: CGFloat = 6
+        private static let overlayShadowOpacity: Double = 0.24
+        private static let overlayShadowRadius: CGFloat = 14
+        private static let overlayShadowY: CGFloat = 6
         static let overlayShadow = OverlayCardShadow(
             opacity: overlayShadowOpacity,
             radius: overlayShadowRadius,

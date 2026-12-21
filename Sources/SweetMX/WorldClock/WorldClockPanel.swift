@@ -1,8 +1,8 @@
 // Non-activating floating NSPanel and reserved key routing for World Clock.
 //
-// Mirrors `LauncherPanel` window behavior so World Clock floats above full-screen apps without
-// activating SweetMX, reuses `EditingShortcut` and `LauncherKeyCode` directly without duplicating
-// chord tables, and defers Escape/navigation keys during active IME text composition.
+// Subclasses `FloatingPanel` so World Clock floats above full-screen apps without activating
+// SweetMX, reuses `EditingShortcut` and `LauncherKeyCode` directly without duplicating chord
+// tables, and defers Escape/navigation keys during active IME text composition.
 
 import AppKit
 
@@ -56,29 +56,14 @@ final class WorldClockPanel: FloatingPanel {
     }
 
     /// Routes reserved panel keys before the field editor consumes them, skipping IME composition.
-    override func sendEvent(_ event: NSEvent) {
-        if shouldDropKeyEvent(event) {
-            return
-        }
-        if !hasActiveMarkedText(),
-           let key = Self.worldClockKey(for: event),
-           keyHandler?(key) == true
-        {
-            return
-        }
-        super.sendEvent(event)
+    override func handleKeyDown(_ event: NSEvent) -> Bool {
+        guard let key = Self.worldClockKey(for: event) else { return false }
+        return keyHandler?(key) == true
     }
 
-    /// Handles `⌘F` search focus (outside IME composition) before shared editing chords.
-    override func performKeyEquivalent(with event: NSEvent) -> Bool {
-        guard !dropsKeyEvents else { return false }
-        if !hasActiveMarkedText(),
-           Self.isFocusSearchEquivalent(event),
-           keyHandler?(.focusSearch) == true
-        {
-            return true
-        }
-        return super.performKeyEquivalent(with: event)
+    /// Handles `⌘F` search focus outside IME composition after shared editing chords.
+    override func handleKeyEquivalent(_ event: NSEvent) -> Bool {
+        Self.isFocusSearchEquivalent(event) && keyHandler?(.focusSearch) == true
     }
 
     /// Routes AppKit cancel commands to layered Escape handling outside IME composition.

@@ -85,21 +85,13 @@ final class LauncherPanel: FloatingPanel {
         return textView.isFieldEditor
     }
 
-    /// Intercepts reserved keys before the field editor sees them. Skipped during IME composition,
-    /// because those keys then confirm or cancel the composed text and must reach the input method.
-    override func sendEvent(_ event: NSEvent) {
-        if shouldDropKeyEvent(event) {
-            return
-        }
+    /// Intercepts reserved keys before the field editor sees them, skipping active IME composition.
+    override func handleKeyDown(_ event: NSEvent) -> Bool {
         // A held Return can outlive a confirmation sheet and reach the next selected clip.
-        if !hasActiveMarkedText(),
-           let key = Self.launcherKey(for: event),
-           Self.routes(key, firstResponder: firstResponder),
-           (key == .activate && event.isARepeat) || keyHandler?(key) == true
-        {
-            return
-        }
-        super.sendEvent(event)
+        guard let key = Self.launcherKey(for: event),
+              Self.routes(key, firstResponder: firstResponder)
+        else { return false }
+        return (key == .activate && event.isARepeat) || keyHandler?(key) == true
     }
 
     /// Handles `Esc` arrived as a responder-chain command when not suppressed by IME composition.

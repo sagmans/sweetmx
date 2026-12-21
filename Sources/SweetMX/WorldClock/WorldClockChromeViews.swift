@@ -57,8 +57,7 @@ struct WorldClockTopBar: View {
                     size: WorldClockTokens.Layout.closeButtonSize,
                     accessibilityLabel: WorldClockTokens.Copy.closeLabel
                 ) {
-                    model.close()
-                    model.onDismiss?()
+                    model.dismiss()
                 }
                 .focusable(false)
                 .accessibilityIdentifier(WorldClockTokens.Identifier.closeButton)

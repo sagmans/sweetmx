@@ -77,26 +77,18 @@ enum WorldClockCityPinMetrics {
         return CGSize(width: clampedWidth, height: WorldClockTokens.Map.pillHeight)
     }
 
-    /// Computes an expanded hovered pill frame clamped inside `size`.
-    static func hoveredPillFrame(
-        for placed: WorldClockPinLayout.PlacedPin,
-        city: WorldClockCity,
-        clock: WorldClockDisplayedClock,
-        isHome: Bool,
-        in size: CGSize
-    ) -> CGRect {
-        let measured = measurePillSize(city: city, clock: clock, isHome: isHome, expanded: true).width
-        let expandedWidth = max(placed.labelRect.width, measured)
-        let maxOriginX = max(
-            WorldClockTokens.Map.pillWidthSafetyMargin,
-            size.width - WorldClockTokens.Map.pillWidthSafetyMargin - expandedWidth
-        )
-        let originX = max(WorldClockTokens.Map.pinInset, min(placed.labelRect.minX, maxOriginX))
+    /// Computes an expanded hovered pill frame clamped symmetrically by `pinInset` inside `size`.
+    static func hoveredPillFrame(for pin: WorldClockRenderedPin, in size: CGSize) -> CGRect {
+        let measured = measurePillSize(city: pin.city, clock: pin.clock, isHome: pin.isHome, expanded: true).width
+        let expandedWidth = max(pin.placed.labelRect.width, measured)
+        let inset = WorldClockTokens.Map.pinInset
+        let maxOriginX = max(inset, size.width - inset - expandedWidth)
+        let originX = max(inset, min(pin.placed.labelRect.minX, maxOriginX))
         return CGRect(
             x: originX,
-            y: placed.labelRect.minY,
+            y: pin.placed.labelRect.minY,
             width: expandedWidth,
-            height: placed.labelRect.height
+            height: pin.placed.labelRect.height
         )
     }
 
@@ -123,13 +115,7 @@ struct WorldClockCityPinView: View {
 
     private var frame: CGRect {
         guard isHovered else { return pin.placed.labelRect }
-        return WorldClockCityPinMetrics.hoveredPillFrame(
-            for: pin.placed,
-            city: pin.city,
-            clock: pin.clock,
-            isHome: pin.isHome,
-            in: canvasSize
-        )
+        return WorldClockCityPinMetrics.hoveredPillFrame(for: pin, in: canvasSize)
     }
 
     private var subtitle: String {

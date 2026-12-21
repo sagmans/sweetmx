@@ -143,6 +143,12 @@ final class WorldClockModel {
         limitNotice = nil
     }
 
+    /// Closes the model session and notifies the owning controller to dismiss its floating panel.
+    func dismiss() {
+        close()
+        onDismiss?()
+    }
+
     /// Advances the live wall-clock timestamp when minute-aligned timer ticks fire.
     func tickLiveClock(now: Date = Date()) {
         liveDate = now
@@ -301,12 +307,11 @@ final class WorldClockModel {
             setSearchQuery("")
             return true
         }
+        guard isPresented else { return false }
         if !searchQuery.isEmpty {
             searchQuery = ""
         }
-        guard isPresented else { return false }
-        close()
-        onDismiss?()
+        dismiss()
         return true
     }
 

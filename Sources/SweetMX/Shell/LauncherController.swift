@@ -68,8 +68,9 @@ final class LauncherController: NSObject, NSWindowDelegate {
         observeSheetFocus()
     }
 
-    /// Isolated so teardown can read the main-actor observer.
+    /// Isolated so teardown can cancel close fades and remove the main-actor observer.
     isolated deinit {
+        panel.cancelCloseFade()
         if let sheetObserver {
             NotificationCenter.default.removeObserver(sheetObserver)
         }

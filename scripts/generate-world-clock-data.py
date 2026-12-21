@@ -539,7 +539,8 @@ def _write_atomic(target: Path, content: str) -> None:
         ) as handle:
             tmp_path = handle.name
             handle.write(content)
-        os.chmod(tmp_path, 0o644)
+            handle.flush()
+            os.fchmod(handle.fileno(), 0o644)
         os.replace(tmp_path, target)
     except Exception:
         if tmp_path is not None:

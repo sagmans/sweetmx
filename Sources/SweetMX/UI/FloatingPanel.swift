@@ -101,7 +101,7 @@ class FloatingPanel: NSPanel {
     private var closeTask: Task<Void, Never>?
 
     /// Drops key events during the brief close fade so dismissing windows never intercept typing.
-    var dropsKeyEvents = false
+    private(set) var dropsKeyEvents = false
 
     /// Allows search fields and sliders inside `.nonactivatingPanel` windows to take keyboard focus.
     override var canBecomeKey: Bool {
@@ -139,15 +139,39 @@ class FloatingPanel: NSPanel {
         closeTask?.cancel()
     }
 
+    /// Subclass hook invoked for non-composition `.keyDown` events; return true when handled.
+    func handleKeyDown(_: NSEvent) -> Bool {
+        false
+    }
+
+    /// Subclass hook invoked for feature-specific key equivalents outside IME composition.
+    func handleKeyEquivalent(_: NSEvent) -> Bool {
+        false
+    }
+
     /// Subclass hook invoked when `Esc` / cancel arrives outside active IME composition.
     func handleCancelOperation() -> Bool {
         false
     }
 
-    /// Dispatches standard editing chords while respecting close-fade input suppression.
+    /// Drops stray key traffic during fade-out and delegates non-composition key-downs to `handleKeyDown(_:)`.
+    override func sendEvent(_ event: NSEvent) {
+        if shouldDropKeyEvent(event) {
+            return
+        }
+        if event.type == .keyDown, !hasActiveMarkedText(), handleKeyDown(event) {
+            return
+        }
+        super.sendEvent(event)
+    }
+
+    /// Dispatches standard editing chords and feature equivalents while respecting close-fade input suppression.
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         guard !dropsKeyEvents else { return false }
         if EditingShortcut.dispatch(event, from: self) {
+            return true
+        }
+        if !hasActiveMarkedText(), handleKeyEquivalent(event) {
             return true
         }
         return super.performKeyEquivalent(with: event)
@@ -196,7 +220,7 @@ extension FloatingPanel {
     }
 
     /// True for key-down/key-up events that must be swallowed while the close fade runs.
-    func shouldDropKeyEvent(_ event: NSEvent) -> Bool {
+    private func shouldDropKeyEvent(_ event: NSEvent) -> Bool {
         dropsKeyEvents && (event.type == .keyDown || event.type == .keyUp)
     }
 }
