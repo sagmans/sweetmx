@@ -1,0 +1,78 @@
+# Deferred same-boot session replay preserving unreachable live windows across restarts,
+# repeated persists, multi-wave arrivals (including full-screen exits), navigation without
+# edits, user layout edits, and closed pending window pruning.
+
+# --- Scenario 1: Full-screen Space restart (x2) + two-wave exit ---
+create
+create
+create
+send 2 0
+create
+send 1 0
+create
+send 1 0
+goto 1 0
+resize left 0.2
+fullscreen-enter 4
+app 1 100 com.example.editor
+app 2 200 com.example.term
+app 3 300 com.example.notes
+app 4 400 com.example.browser
+app 5 500 com.example.mail
+session-save boot-a
+
+# Restart 1 while only full-screen window 4 answers AX; 1, 2, 3, 5 stay alive in WindowServer.
+session-replay-deferred boot-a 4:400:com.example.browser,fs --pending 1:100 2:200 3:300 5:500
+session-persist boot-a
+
+# Restart 2 from persisted merged snapshot while still in full-screen Space.
+session-replay-deferred boot-a 4:400:com.example.browser,fs --pending 1:100 2:200 3:300 5:500
+
+# Wave 1: window 4 exits full screen alongside workspace 2 sibling 5.
+session-appear boot-a 4:400:com.example.browser 5:500:com.example.mail --exited 4
+
+# Wave 2: remaining desktop windows 1, 2, 3 become reachable.
+session-appear boot-a 1:100:com.example.editor 2:200:com.example.term 3:300:com.example.notes
+goto 0 0
+goto 2 0
+goto 1 0
+
+# --- Scenario 2: Navigation without edits keeps saved tree and current workspace ---
+session-save boot-a
+session-replay-deferred boot-a 4:400:com.example.browser 5:500:com.example.mail --pending 1:100 2:200 3:300
+goto 0 0
+session-appear boot-a 1:100:com.example.editor 2:200:com.example.term 3:300:com.example.notes
+goto 1 0
+
+# --- Scenario 3: User layout edits before late arrival merge without reverting edits ---
+session-save boot-a
+session-replay-deferred boot-a 1:100:com.example.editor 2:200:com.example.term --pending 3:300 4:400 5:500
+split vertical
+create
+session-persist boot-a
+session-appear boot-a 3:300:com.example.notes 4:400:com.example.browser 5:500:com.example.mail
+goto 1 0
+goto 2 0
+goto 0 0
+
+# --- Scenario 4: Closed pending window pruned cleanly ---
+session-save boot-a
+session-replay-deferred boot-a 1:100:com.example.editor 2:200:com.example.term --pending 3:300 4:400
+session-prune 3:300
+session-appear boot-a 3:300:com.example.notes
+goto 2 0
+
+# --- Scenario 5: Unedited Path A -> Path B fallback keeps unmatched windows ---
+session-save boot-a
+session-replay-deferred boot-a 1:100:com.example.editor 2:200:com.example.term --pending 3:300 4:400
+goto 1 0
+create-app 700 com.example.newapp
+session-appear boot-a 3:300:com.example.notes 9:900:com.example.extra
+goto 1 0
+goto 0 0
+
+# --- Scenario 6: Unedited focus change on current workspace survives late arrival ---
+session-save boot-a
+session-replay-deferred boot-a 1:100:com.example.editor 2:200:com.example.term --pending 3:300
+focus left
+session-appear boot-a 3:300:com.example.notes

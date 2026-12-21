@@ -48,8 +48,10 @@ struct Simulation {
     private(set) var state: WMState
     private var windowsOpened: UInt32 = 0
     private var appMetadata: [WindowID: AppInfo] = [:]
-    /// Most recent snapshot from `session-save`, replayed by a subsequent `session-replay` line.
+    /// Most recent snapshot from `session-save` or `session-persist`, replayed by subsequent lines.
     private var savedSession: WMSessionSnapshot?
+    /// Active deferred startup session awaiting unreachable same-boot windows.
+    private var deferredSession: DeferredSession?
 
     init(state: WMState) {
         self.state = state
@@ -78,63 +80,225 @@ struct Simulation {
             appMetadata[window] = AppInfo(processID: processID, bundleIdentifier: bundleIdentifier)
             report += StateText.lines(state) + ["effects 0"]
         case let .sessionSave(bootSessionID):
-            let metadata = buildCaptureMetadata()
-            let captured = WMSessionSnapshot.capture(
-                from: state,
-                windows: metadata,
-                bootSessionID: bootSessionID
-            )
-            guard let encoded = captured.encode(), let decoded = WMSessionSnapshot.decode(from: encoded) else {
-                throw SimulatorFailure(message: "session-save produced an invalid snapshot", status: EX_SOFTWARE)
-            }
-            savedSession = decoded
-            let bootLabel = bootSessionID ?? "-"
-            report += StateText.lines(state)
-                + ["session saved boot=\(bootLabel) windows=\(decoded.windows.count)", "effects 0"]
+            report += try runSessionSave(bootSessionID: bootSessionID)
         case let .sessionReplay(bootSessionID, liveWindows):
-            guard let savedSession else {
-                throw SimulatorFailure(message: "session-replay requires an earlier session-save", status: EX_DATAERR)
-            }
-            guard let result = WMState.replaying(
-                savedSession,
-                displays: state.primaryFirstDisplays,
-                gaps: state.gaps,
-                currentBootSessionID: bootSessionID,
-                liveWindows: liveWindows
-            ) else {
-                throw SimulatorFailure(message: "session-replay failed closed on valid scenario", status: EX_SOFTWARE)
-            }
-            if let violation = result.state.violations().first {
-                throw SimulatorFailure(
-                    message: "session-replay violated \(violation.rule.rawValue): \(violation.detail)",
-                    status: EX_SOFTWARE
-                )
-            }
-            // Diff against an empty state with the same displays and gaps so the block lists every initial placement effect.
-            let empty = WMState(displays: state.primaryFirstDisplays, gaps: state.gaps) ?? WMState(screen: state.screen, gaps: state.gaps)
-            let effects = Presentation(of: empty).effects(to: Presentation(of: result.state))
-            state = result.state
-            // Advance past replayed IDs so subsequent `create` steps cannot collide with a live window.
-            windowsOpened = max(windowsOpened, liveWindows.map(\.id.rawValue).max() ?? 0)
-            appMetadata = Dictionary(
-                liveWindows.map { ($0.id, AppInfo(processID: $0.processID, bundleIdentifier: $0.bundleIdentifier)) },
-                uniquingKeysWith: { first, _ in first }
-            )
-            let matchedIDs = result.matchedWindows.keys.sorted().map { String($0.rawValue) }
-            let matchedText = matchedIDs.isEmpty ? "-" : matchedIDs.joined(separator: " ")
-            let mode = result.isSameBoot ? "same-boot" : "cross-reboot"
-            report += StateText.lines(state)
-                + ["session replayed mode=\(mode) matched=\(matchedText)"]
-                + ["effects \(effects.count)"]
-                + effects.map { "  \(StateText.effect($0))" }
+            report += try runSessionReplay(bootSessionID: bootSessionID, liveWindows: liveWindows, pending: nil)
+        case let .sessionReplayDeferred(bootSessionID, liveWindows, pending):
+            report += try runSessionReplay(bootSessionID: bootSessionID, liveWindows: liveWindows, pending: pending)
+        case let .sessionAppear(bootSessionID, appearing, exitedFullScreen):
+            report += try runSessionAppear(bootSessionID: bootSessionID, appearing: appearing, exitedFullScreen: exitedFullScreen)
+        case let .sessionPrune(alive):
+            report += try runSessionPrune(alive: alive)
+        case let .sessionPersist(bootSessionID):
+            report += try runSessionPersist(bootSessionID: bootSessionID)
         }
         return report.joined(separator: "\n") + "\n"
+    }
+
+    private mutating func runSessionSave(bootSessionID: String?) throws(SimulatorFailure) -> [String] {
+        let captured = WMSessionSnapshot.capture(
+            from: state,
+            windows: buildCaptureMetadata(),
+            bootSessionID: bootSessionID
+        )
+        let decoded = try roundTrip(captured, operation: "session-save")
+        savedSession = decoded
+        let bootLabel = bootSessionID ?? "-"
+        return StateText.lines(state)
+            + ["session saved boot=\(bootLabel) windows=\(decoded.windows.count)", "effects 0"]
+    }
+
+    private mutating func runSessionPrune(alive: [WindowID: Int32]) throws(SimulatorFailure) -> [String] {
+        guard var deferred = deferredSession else {
+            throw SimulatorFailure(message: "session-prune requires an active deferred session", status: EX_DATAERR)
+        }
+        let pruneOutcome = deferred.pruneClosed { id, pid in alive[id] == pid }
+        deferredSession = pruneOutcome == .emptied ? nil : deferred
+        let remaining = formatWindowIDs(deferred.pendingWindows.keys)
+        return StateText.lines(state) + ["session pruned remaining=\(remaining)", "effects 0"]
+    }
+
+    private mutating func runSessionPersist(bootSessionID: String?) throws(SimulatorFailure) -> [String] {
+        let metadata = buildCaptureMetadata()
+        let captured: WMSessionSnapshot
+        if let deferredSession {
+            guard let persisted = deferredSession.mergedSnapshotForPersistence(
+                liveState: state,
+                liveMetadata: metadata,
+                liveDisplays: state.primaryFirstDisplays,
+                bootSessionID: bootSessionID
+            ) else {
+                throw SimulatorFailure(message: "session-persist failed closed on deferred merge", status: EX_SOFTWARE)
+            }
+            captured = persisted
+        } else {
+            captured = WMSessionSnapshot.capture(from: state, windows: metadata, bootSessionID: bootSessionID)
+        }
+        let decoded = try roundTrip(captured, operation: "session-persist")
+        savedSession = decoded
+        let bootLabel = bootSessionID ?? "-"
+        let deferredCount = deferredSession?.pendingWindows.count ?? 0
+        return StateText.lines(state)
+            + ["session persisted boot=\(bootLabel) windows=\(decoded.windows.count) deferred=\(deferredCount)", "effects 0"]
+    }
+
+    private mutating func runSessionReplay(
+        bootSessionID: String?,
+        liveWindows: [SessionLiveWindow],
+        pending: [WindowID: Int32]?
+    ) throws(SimulatorFailure) -> [String] {
+        guard let savedSession else {
+            throw SimulatorFailure(message: "session-replay requires an earlier session-save", status: EX_DATAERR)
+        }
+        guard let result = WMState.replaying(
+            savedSession,
+            displays: state.primaryFirstDisplays,
+            gaps: state.gaps,
+            currentBootSessionID: bootSessionID,
+            liveWindows: liveWindows
+        ) else {
+            throw SimulatorFailure(message: "session-replay failed closed on valid scenario", status: EX_SOFTWARE)
+        }
+        if let violation = result.state.violations().first {
+            throw SimulatorFailure(
+                message: "session-replay violated \(violation.rule.rawValue): \(violation.detail)",
+                status: EX_SOFTWARE
+            )
+        }
+        // Diff against an empty state with the same displays and gaps so the block lists every initial placement effect.
+        let empty = WMState(displays: state.primaryFirstDisplays, gaps: state.gaps) ?? WMState(screen: state.screen, gaps: state.gaps)
+        let effects = Presentation(of: empty).effects(to: Presentation(of: result.state))
+        state = result.state
+        // Advance past replayed IDs so subsequent `create` steps cannot collide with a live window.
+        windowsOpened = max(windowsOpened, liveWindows.map(\.id.rawValue).max() ?? 0)
+        appMetadata = Dictionary(
+            liveWindows.map { ($0.id, AppInfo(processID: $0.processID, bundleIdentifier: $0.bundleIdentifier)) },
+            uniquingKeysWith: { first, _ in first }
+        )
+        if let pending {
+            deferredSession = DeferredSession(snapshot: savedSession, isSameBoot: result.isSameBoot, pendingWindows: pending)
+            if let deferredSession {
+                windowsOpened = max(windowsOpened, deferredSession.pendingWindows.keys.map(\.rawValue).max() ?? 0)
+            }
+        } else {
+            deferredSession = nil
+        }
+        let matchedText = formatWindowIDs(result.matchedWindows.keys)
+        let mode = result.isSameBoot ? "same-boot" : "cross-reboot"
+        var lines = StateText.lines(state)
+        if pending != nil {
+            let deferredText = formatWindowIDs(deferredSession?.pendingWindows.keys)
+            lines.append("session replayed mode=\(mode) matched=\(matchedText) deferred=\(deferredText)")
+        } else {
+            lines.append("session replayed mode=\(mode) matched=\(matchedText)")
+        }
+        return lines + ["effects \(effects.count)"] + effects.map { "  \(StateText.effect($0))" }
+    }
+
+    private mutating func runSessionAppear(
+        bootSessionID: String?,
+        appearing: [SessionLiveWindow],
+        exitedFullScreen: Set<WindowID>
+    ) throws(SimulatorFailure) -> [String] {
+        guard var deferred = deferredSession else {
+            throw SimulatorFailure(message: "session-appear requires an active deferred session", status: EX_DATAERR)
+        }
+        let previousState = state
+        var seen: Set<WindowID> = []
+        var allLive: [SessionLiveWindow] = []
+        for id in state.orderedWindows where seen.insert(id).inserted {
+            let info = metadata(for: id)
+            let isFS = exitedFullScreen.contains(id) ? false : state.isFullScreen(id)
+            allLive.append(SessionLiveWindow(
+                id: id,
+                processID: info.processID,
+                bundleIdentifier: info.bundleIdentifier,
+                display: state.displayID(of: id) ?? state.fullScreenDisplay(of: id),
+                ruleWorkspace: nil,
+                isFullScreen: isFS
+            ))
+        }
+        for entry in appearing where seen.insert(entry.id).inserted {
+            allLive.append(entry)
+        }
+        var nextState = state
+        let outcome = deferred.restore(
+            appearing: appearing,
+            allLive: allLive,
+            into: &nextState,
+            environment: DeferredSession.ReplayEnvironment(
+                displays: state.primaryFirstDisplays,
+                gaps: state.gaps,
+                currentBootSessionID: bootSessionID
+            ),
+            exitedFullScreen: exitedFullScreen
+        )
+        if outcome.strategy == .merged {
+            for entry in appearing where outcome.matchedRecords[entry.id] != nil {
+                appMetadata[entry.id] = AppInfo(processID: entry.processID, bundleIdentifier: entry.bundleIdentifier)
+            }
+            let placementState = nextState
+            for entry in outcome.unmatchedAppearing {
+                let targetWorkspace = placementState.placementWorkspace(ruleWorkspace: entry.ruleWorkspace) { candidateID in
+                    let candidate = appMetadata[candidateID]
+                    return candidate?.identity == AppIdentity(bundleIdentifier: entry.bundleIdentifier, processID: entry.processID)
+                }
+                appMetadata[entry.id] = AppInfo(processID: entry.processID, bundleIdentifier: entry.bundleIdentifier)
+                nextState = reduce(nextState, .event(.created(entry.id, workspace: targetWorkspace, display: entry.display))).state
+                if entry.isFullScreen {
+                    nextState = reduce(nextState, .event(.enteredFullScreen(entry.id))).state
+                }
+            }
+        }
+        if let violation = nextState.violations().first {
+            throw SimulatorFailure(
+                message: "session-appear violated \(violation.rule.rawValue): \(violation.detail)",
+                status: EX_SOFTWARE
+            )
+        }
+        let effects = Presentation(of: previousState).effects(to: Presentation(of: nextState))
+        state = nextState
+        if outcome.didRestore {
+            windowsOpened = max(windowsOpened, appearing.map(\.id.rawValue).max() ?? 0)
+            for entry in appearing {
+                appMetadata[entry.id] = AppInfo(processID: entry.processID, bundleIdentifier: entry.bundleIdentifier)
+            }
+            deferredSession = outcome.isComplete ? nil : deferred
+        }
+        let restoredText = formatWindowIDs(outcome.matchedRecords.keys)
+        let remainingText = formatWindowIDs(deferredSession?.pendingWindows.keys)
+        return StateText.lines(state)
+            + ["session appeared restored=\(restoredText) remaining=\(remainingText)"]
+            + ["effects \(effects.count)"]
+            + effects.map { "  \(StateText.effect($0))" }
+    }
+
+    private func roundTrip(_ snapshot: WMSessionSnapshot, operation: String) throws(SimulatorFailure) -> WMSessionSnapshot {
+        guard let encoded = snapshot.encode(), let decoded = WMSessionSnapshot.decode(from: encoded) else {
+            throw SimulatorFailure(message: "\(operation) produced an invalid snapshot", status: EX_SOFTWARE)
+        }
+        return decoded
+    }
+
+    private func formatWindowIDs(_ ids: (some Sequence<WindowID>)?) -> String {
+        guard let ids else { return "-" }
+        let sorted = ids.sorted().map { String($0.rawValue) }
+        return sorted.isEmpty ? "-" : sorted.joined(separator: " ")
+    }
+
+    private enum Default {
+        /// Deterministic fallback PID for synthetic windows created without explicit `app` metadata.
+        static let fallbackProcessID: Int32 = 1
+    }
+
+    private func metadata(for id: WindowID) -> AppInfo {
+        appMetadata[id] ?? AppInfo(processID: Int32(exactly: id.rawValue) ?? Default.fallbackProcessID, bundleIdentifier: nil)
     }
 
     /// Builds capture metadata from explicit annotations, falling back to deterministic positive PIDs.
     private func buildCaptureMetadata() -> [SessionWindowMetadata] {
         state.orderedWindows.map { id in
-            let info = appMetadata[id] ?? AppInfo(processID: Int32(exactly: id.rawValue) ?? 1, bundleIdentifier: nil)
+            let info = metadata(for: id)
             return SessionWindowMetadata(
                 windowID: id,
                 processID: info.processID,
@@ -175,6 +339,12 @@ struct Simulation {
             case let .input(given):
                 if case let .event(.destroyed(destroyedID)) = given {
                     appMetadata.removeValue(forKey: destroyedID)
+                }
+                if case let .command(command) = given, command.mutatesLayout {
+                    deferredSession?.markUserEdited()
+                }
+                if case .event(.movedToDisplay) = given {
+                    deferredSession?.markUserEdited()
                 }
                 input = given
             }

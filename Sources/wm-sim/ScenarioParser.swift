@@ -41,6 +41,14 @@ struct ScenarioLine: Equatable {
         case sessionSave(bootSessionID: String?)
         /// Replays the most recently saved snapshot against live window descriptors.
         case sessionReplay(bootSessionID: String?, liveWindows: [SessionLiveWindow])
+        /// Replays the saved snapshot while keeping unreachable same-boot windows deferred.
+        case sessionReplayDeferred(bootSessionID: String?, liveWindows: [SessionLiveWindow], pending: [WindowID: Int32])
+        /// Delivers newly reachable live windows (and optional full-screen exits) to `DeferredSession`.
+        case sessionAppear(bootSessionID: String?, appearing: [SessionLiveWindow], exitedFullScreen: Set<WindowID>)
+        /// Drops deferred entries absent from the listed alive `(windowID, processID)` pairs.
+        case sessionPrune(alive: [WindowID: Int32])
+        /// Persists the effective snapshot (merging surviving deferred windows) as the new `savedSession`.
+        case sessionPersist(bootSessionID: String?)
     }
 
     /// Trimmed source line echoed verbatim (`> <text>`) in the deterministic output block.
@@ -72,6 +80,12 @@ enum ScenarioParser {
     private static let appKeyword = "app"
     private static let sessionSaveKeyword = "session-save"
     private static let sessionReplayKeyword = "session-replay"
+    private static let sessionReplayDeferredKeyword = "session-replay-deferred"
+    private static let sessionAppearKeyword = "session-appear"
+    private static let sessionPruneKeyword = "session-prune"
+    private static let sessionPersistKeyword = "session-persist"
+    private static let pendingFlag = "--pending"
+    private static let exitedFlag = "--exited"
     private static let noneToken = "-"
     private static let stepSeparator = ";"
 
@@ -187,9 +201,57 @@ enum ScenarioParser {
             let bootID = try parseOptionalBootID(&words)
             let live = try parseLiveWindows(&words)
             return .sessionReplay(bootSessionID: bootID, liveWindows: live)
+        case sessionReplayDeferredKeyword, sessionAppearKeyword, sessionPruneKeyword, sessionPersistKeyword:
+            return try parseDeferredAction(&words)
         default:
             return try .steps([step(&words)])
         }
+    }
+
+    private static func parseDeferredAction(_ words: inout Words) throws(TextSyntaxError) -> ScenarioLine.Action {
+        let keyword = try words.next("a deferred session keyword")
+        switch keyword {
+        case sessionReplayDeferredKeyword:
+            let bootID = try parseOptionalBootID(&words)
+            let live = try parseLiveWindows(&words, stopBefore: pendingFlag)
+            guard words.peek == pendingFlag else {
+                throw TextSyntaxError(message: "expected '\(pendingFlag)' followed by <window>:<pid> entries")
+            }
+            _ = try words.next("'\(pendingFlag)'")
+            let pending = try parseWindowPIDPairs(&words)
+            guard !pending.isEmpty else {
+                throw TextSyntaxError(message: "expected at least one <window>:<pid> entry after '\(pendingFlag)'")
+            }
+            return .sessionReplayDeferred(bootSessionID: bootID, liveWindows: live, pending: pending)
+        case sessionAppearKeyword:
+            let bootID = try parseOptionalBootID(&words)
+            let appearing = try parseLiveWindows(&words, stopBefore: exitedFlag)
+            let exited = try parseExitedWindowIDs(&words)
+            return .sessionAppear(bootSessionID: bootID, appearing: appearing, exitedFullScreen: exited)
+        case sessionPruneKeyword:
+            return try .sessionPrune(alive: parseWindowPIDPairs(&words))
+        case sessionPersistKeyword:
+            let bootID = try parseOptionalBootID(&words)
+            try words.end()
+            return .sessionPersist(bootSessionID: bootID)
+        default:
+            throw TextSyntaxError(message: "unknown deferred session keyword '\(keyword)'")
+        }
+    }
+
+    private static func parseExitedWindowIDs(_ words: inout Words) throws(TextSyntaxError) -> Set<WindowID> {
+        guard words.peek == exitedFlag else { return [] }
+        _ = try words.next("'\(exitedFlag)'")
+        var exited: Set<WindowID> = []
+        var seenCount = 0
+        while !words.rest.isEmpty {
+            guard seenCount < Limit.windows else {
+                throw TextSyntaxError(message: "expected at most \(Limit.windows) exited full-screen window IDs")
+            }
+            seenCount += 1
+            try exited.insert(words.window())
+        }
+        return exited
     }
 
     /// Parses a positive `Int32` PID so synthetic metadata matches valid macOS process identifiers.
@@ -290,21 +352,26 @@ enum ScenarioParser {
     }
 
     /// Parses `<wid>:<pid>:<bundle|->[,d=<display>][,r=<workspace>][,fs]` tokens in discovery order.
-    private static func parseLiveWindows(_ words: inout Words) throws(TextSyntaxError) -> [SessionLiveWindow] {
+    private static func parseLiveWindows(_ words: inout Words, stopBefore: String? = nil) throws(TextSyntaxError) -> [SessionLiveWindow] {
         var result: [SessionLiveWindow] = []
         while !words.rest.isEmpty {
+            if let stopBefore, words.peek == stopBefore {
+                break
+            }
             guard result.count < Limit.windows else {
                 throw TextSyntaxError(message: "a session-replay lists at most \(Limit.windows) windows")
             }
             let token = try String(words.next("a live window spec"))
             let commaParts = token.split(separator: ",", omittingEmptySubsequences: false).map(String.init)
             let coreParts = commaParts[0].split(separator: ":", omittingEmptySubsequences: false).map(String.init)
-            guard coreParts.count == 3,
-                  let rawWID = UInt32(coreParts[0]), rawWID > 0, rawWID <= Limit.maxLiveWindowID,
-                  let rawPID = Int32(coreParts[1]), rawPID > 0
-            else {
+            guard coreParts.count == 3 else {
                 throw TextSyntaxError(message: "invalid live window spec '\(token)'")
             }
+            let (windowID, rawPID) = try parseWindowIDAndPID(
+                rawWindow: coreParts[0],
+                rawPID: coreParts[1],
+                context: "live window spec '\(token)'"
+            )
             let bundle = try parseBundleIdentifier(coreParts[2])
             var modifiers = PlacementModifiers()
             var isFullScreen = false
@@ -318,7 +385,7 @@ enum ScenarioParser {
             }
 
             result.append(SessionLiveWindow(
-                id: WindowID(rawWID),
+                id: windowID,
                 processID: rawPID,
                 bundleIdentifier: bundle,
                 display: modifiers.display,
@@ -327,6 +394,45 @@ enum ScenarioParser {
             ))
         }
         return result
+    }
+
+    /// Parses `<wid>:<pid>` pairs used by `session-replay-deferred` and `session-prune`.
+    private static func parseWindowPIDPairs(_ words: inout Words) throws(TextSyntaxError) -> [WindowID: Int32] {
+        var result: [WindowID: Int32] = [:]
+        while !words.rest.isEmpty {
+            guard result.count < Limit.windows else {
+                throw TextSyntaxError(message: "expected at most \(Limit.windows) <window>:<pid> entries")
+            }
+            let token = try String(words.next("a <window>:<pid> pair"))
+            let parts = token.split(separator: ":", omittingEmptySubsequences: false).map(String.init)
+            guard parts.count == 2 else {
+                throw TextSyntaxError(message: "invalid <window>:<pid> pair '\(token)'")
+            }
+            let (id, rawPID) = try parseWindowIDAndPID(
+                rawWindow: parts[0],
+                rawPID: parts[1],
+                context: "<window>:<pid> pair '\(token)'"
+            )
+            guard result[id] == nil else {
+                throw TextSyntaxError(message: "duplicate window id '\(id.rawValue)' in <window>:<pid> list")
+            }
+            result[id] = rawPID
+        }
+        return result
+    }
+
+    /// Validates a `<wid>:<pid>` token pair against the simulator's positive ID and PID bounds.
+    private static func parseWindowIDAndPID(
+        rawWindow: String,
+        rawPID: String,
+        context: String
+    ) throws(TextSyntaxError) -> (WindowID, Int32) {
+        guard let wid = UInt32(rawWindow), wid > 0, wid <= Limit.maxLiveWindowID,
+              let pid = Int32(rawPID), pid > 0
+        else {
+            throw TextSyntaxError(message: "invalid \(context)")
+        }
+        return (WindowID(wid), pid)
     }
 
     private static func stepList(_ words: ArraySlice<Substring>) throws(TextSyntaxError) -> [ScenarioStep] {
@@ -363,7 +469,7 @@ enum ScenarioParser {
             // against a fixed starting geometry; runtime reloads use `WindowEvent.gapsChanged`.
             guard isFirst else { throw TextSyntaxError(message: "gaps must be the first line that does something") }
             return
-        case .setApp, .sessionSave, .sessionReplay:
+        case .setApp, .sessionSave, .sessionReplay, .sessionReplayDeferred, .sessionAppear, .sessionPrune, .sessionPersist:
             totals.steps += 1
             guard totals.steps <= Limit.totalSteps else {
                 throw TextSyntaxError(message: "a scenario runs at most \(Limit.totalSteps) steps")

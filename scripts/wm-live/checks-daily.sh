@@ -301,3 +301,140 @@ check_screen_lock_and_overlap_heal() {
 	wait_for "$REACTION_SECONDS" eval "query && [[ \$(tiled_count) -eq 2 ]] && frames_match $window_pid && fills_display $d1" ||
 		fail 'workspace 2 did not preserve both windows cleanly split after unlock' || return 1
 }
+
+# session_has_windows_and_workspaces <session_path> <expected_windows> <expected_workspaces> [expected_fs_slots]:
+# checks that wm-session.json still holds all expected windows, workspace cells, and optional full-screen slots.
+session_has_windows_and_workspaces() {
+	local path=$1 want_windows=$2 want_workspaces=$3 want_fs=${4:-}
+	[[ -f "$path" ]] || return 1
+	if [[ -n "$want_fs" ]]; then
+		jq -e \
+			--argjson w "$want_windows" \
+			--argjson ws "$want_workspaces" \
+			--argjson fs "$want_fs" \
+			'(.windows | length) == $w and (.workspaces | length) == $ws and (.fullScreenSlots | length) == $fs' \
+			"$path" >/dev/null
+	else
+		jq -e \
+			--argjson w "$want_windows" \
+			--argjson ws "$want_workspaces" \
+			'(.windows | length) == $w and (.workspaces | length) == $ws' \
+			"$path" >/dev/null
+	fi
+}
+
+# ASG-1588 Live: two consecutive SIGTERM restarts while a window is in a native
+# macOS Full-Screen Space must keep every desktop window deferred in wm-session.json
+# and restore all original workspaces after exiting full screen.
+check_fullscreen_restart_preserves_session() {
+	local session_path fs_pid other_pid fs_id sib_id ws_a_id expected_map round
+	session_path="$scratch/$SIMULATED_HOME/$WM_SESSION_RELPATH"
+	require_other_manager_permission 'wm-windows' || return 1
+	start_windows --count 3 --fullscreen || return 1
+	fs_pid=$window_pid
+	float_in_other_manager "$fs_pid" 'wm-windows' || return 1
+	wait_for "$START_SECONDS" frames_rest "$fs_pid" || fail 'fullscreen helper windows did not come to rest' || return 1
+	start_windows --count 2 || return 1
+	other_pid=$window_pid
+
+	start_app && tile "$fs_pid" "$other_pid" || return 1
+	[[ $(tiled_count) -eq 5 ]] || fail "expected 5 tiled windows, saw $(tiled_count)" || return 1
+	wait_for "$REACTION_SECONDS" frames_match "$fs_pid" "$other_pid" || fail 'initial 5-window layout did not match model' || return 1
+
+	# wm-windows SIGUSR2 toggles windows[count / 2], which matches the middle tiled slot of fs_pid.
+	sib_id=$(jq --argjson pid "$fs_pid" '[.windows[] | select(.pid == $pid and .frame)] | sort_by(.frame.x) | .[0].id' "$scratch/query.json")
+	fs_id=$(jq --argjson pid "$fs_pid" '[.windows[] | select(.pid == $pid and .frame)] | sort_by(.frame.x) | .[1].id' "$scratch/query.json")
+	ws_a_id=$(jq --argjson pid "$fs_pid" '[.windows[] | select(.pid == $pid and .frame)] | sort_by(.frame.x) | .[2].id' "$scratch/query.json")
+
+	focus_tiled_window "$ws_a_id" || return 1
+	ctl 'do' send A >"$scratch/query.json" || return 1
+	wait_for "$REACTION_SECONDS" eval "query && frames_match $fs_pid $other_pid" || fail 'workspace A send did not settle' || return 1
+
+	focus_tiled_window "$sib_id" || return 1
+	ctl 'do' send 2 >"$scratch/query.json" || return 1
+	wait_for "$REACTION_SECONDS" eval "query && frames_match $fs_pid $other_pid" || fail 'workspace 2 sibling send did not settle' || return 1
+
+	focus_tiled_window "$fs_id" || return 1
+	ctl 'do' send 2 >"$scratch/query.json" || return 1
+	wait_for "$REACTION_SECONDS" eval "query && frames_match $fs_pid $other_pid" || fail 'full-screen target send did not settle' || return 1
+
+	ctl 'do' goto 2 >"$scratch/query.json" || return 1
+	wait_for "$REACTION_SECONDS" frames_match "$fs_pid" "$other_pid" || fail 'workspace 2 did not settle before full screen' || return 1
+
+	expected_map=$(jq -c '[.windows[] | {key: (.id | tostring), value: [.workspace.x, .workspace.y]}] | sort_by(.key) | from_entries' "$scratch/query.json")
+	wait_for "$REACTION_SECONDS" session_has_windows_and_workspaces "$session_path" 5 3 ||
+		fail 'initial wm-session.json did not persist 5 windows across 3 workspaces' || return 1
+
+	# Enter native macOS full screen on the middle window placed on workspace 2.
+	kill -USR2 "$fs_pid"
+	wait_for "$FULLSCREEN_SECONDS" eval "query && jq -e --argjson id '$fs_id' '.fullScreenWindows == [\$id]' '$scratch/query.json' >/dev/null" ||
+		fail 'window did not enter native full screen before restart' || return 1
+	wait_for "$REACTION_SECONDS" session_has_windows_and_workspaces "$session_path" 5 3 1 ||
+		fail 'wm-session.json did not record the full-screen slot alongside all 5 windows across 3 workspaces' || return 1
+
+	for round in 1 2; do
+		kill -TERM "$app_pid"
+		wait_for "$START_SECONDS" eval "! kill -0 $app_pid 2>/dev/null" || fail "SweetMX did not exit on restart $round" || return 1
+		app_pid=''
+		session_has_windows_and_workspaces "$session_path" 5 3 1 ||
+			fail "wm-session.json lost desktop workspaces or full-screen slot on SIGTERM $round" || return 1
+		launch_app && tile "$fs_pid" "$other_pid" || return 1
+		sleep "$WAKE_SETTLE_WAIT_SECONDS"
+		session_has_windows_and_workspaces "$session_path" 5 3 1 ||
+			fail "wm-session.json was truncated after restart $round while in native full screen" || return 1
+	done
+
+	# Exit native full screen and verify every window returns to its original saved workspace.
+	kill -USR2 "$fs_pid"
+	wait_for "$FULLSCREEN_SECONDS" eval "query && jq -e '.fullScreenWindows == [] and (.windows | length) == 5' '$scratch/query.json' >/dev/null" ||
+		fail 'exiting native full screen did not restore all 5 managed windows' || return 1
+	jq -e --argjson want "$expected_map" \
+		'([.windows[] | {key: (.id | tostring), value: [.workspace.x, .workspace.y]}] | sort_by(.key) | from_entries) == $want' \
+		"$scratch/query.json" >/dev/null ||
+		fail "workspaces shifted after full-screen restart: expected=$expected_map got=$(jq -c '[.windows[] | {key: (.id | tostring), value: [.workspace.x, .workspace.y]}] | sort_by(.key) | from_entries' "$scratch/query.json")" || return 1
+	wait_for "$REACTION_SECONDS" eval "query && frames_match $fs_pid $other_pid" ||
+		fail 'window frames did not match after full-screen restart recovery' || return 1
+}
+
+# ASG-1588 Live: restarting SweetMX while a managed app is SIGSTOP'd must keep
+# its saved workspace intact in wm-session.json and return its window there once
+# the app resumes instead of dropping it into the active workspace.
+check_stalled_app_restart_preserves_session() {
+	local session_path first_pid stalled_pid stalled_win_id
+	session_path="$scratch/$SIMULATED_HOME/$WM_SESSION_RELPATH"
+	start_windows --count 2 || return 1
+	first_pid=$window_pid
+	start_windows --count 1 || return 1
+	stalled_pid=$window_pid
+
+	start_app && tile "$first_pid" "$stalled_pid" || return 1
+	[[ $(tiled_count) -eq 3 ]] || fail "expected 3 tiled windows, saw $(tiled_count)" || return 1
+
+	stalled_win_id=$(jq --argjson pid "$stalled_pid" '[.windows[] | select(.pid == $pid)][0].id' "$scratch/query.json")
+	# Ensure the stalled app's window holds focus before sending it to workspace A.
+	probe raise "$stalled_pid" "$stalled_win_id" >/dev/null || fail 'could not raise stalled app window' || return 1
+	wait_for "$REACTION_SECONDS" eval "query && jq -e --argjson id '$stalled_win_id' '([.displays[] | select(.focused)][0].focus) == \$id' '$scratch/query.json' >/dev/null" ||
+		fail 'SweetMX did not follow focus to stalled app window' || return 1
+	ctl 'do' send A >"$scratch/query.json" || return 1
+	wait_for "$REACTION_SECONDS" eval "query && jq -e --argjson pid '$stalled_pid' '([.windows[] | select(.pid == \$pid and .workspace.x == 0 and .workspace.y == 1)] | length) == 1' '$scratch/query.json' >/dev/null" ||
+		fail 'could not place stalled app window on workspace A before stop' || return 1
+	wait_for "$REACTION_SECONDS" session_has_windows_and_workspaces "$session_path" 3 2 ||
+		fail 'wm-session.json did not persist 3 windows across 2 workspaces' || return 1
+
+	kill -STOP "$stalled_pid"
+	kill -TERM "$app_pid"
+	wait_for "$START_SECONDS" eval "! kill -0 $app_pid 2>/dev/null" || fail 'SweetMX did not exit on SIGTERM beside stopped app' || return 1
+	app_pid=''
+
+	launch_app && tile "$first_pid" "$stalled_pid" || return 1
+	sleep "$WAKE_SETTLE_WAIT_SECONDS"
+	session_has_windows_and_workspaces "$session_path" 3 2 ||
+		fail 'wm-session.json dropped the stopped app workspace on restart' || return 1
+	[[ $(tiled_count) -eq 2 ]] || fail "expected 2 live windows tiled on workspace 1, saw $(tiled_count)" || return 1
+
+	kill -CONT "$stalled_pid"
+	wait_for "$STRANDED_SECONDS" eval "query && jq -e --argjson id '$stalled_win_id' '([.windows[] | select(.id == \$id and .workspace.x == 0 and .workspace.y == 1)] | length) == 1 and (.windows | length) == 3' '$scratch/query.json' >/dev/null" ||
+		fail 'resumed app window did not return to its saved workspace A' || return 1
+	wait_for "$REACTION_SECONDS" eval "query && frames_match $first_pid" ||
+		fail 'workspace 1 frames did not stay valid after stalled app resumed' || return 1
+}

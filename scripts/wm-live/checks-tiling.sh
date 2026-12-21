@@ -127,7 +127,8 @@ check_stranded() {
 		frames_are "$original" "$window_pid" || fail 'a window left hidden at the stop did not come back' || return 1
 }
 
-# The same, but tiling starts again before the app runs again. The next stop
+# The same, but tiling starts again before the app runs again. The saved zoomed
+# state must come back when the app resumes, and the next stop after unzooming
 # must give each window the frame it had before the first start, not the corner.
 check_stranded_restart() {
 	local original
@@ -138,8 +139,11 @@ check_stranded_restart() {
 	ctl off || fail 'tiling did not stop beside a stopped app' || return 1
 	ctl on >/dev/null || fail 'tiling did not start beside a stopped app' || return 1
 	kill -CONT "$window_pid"
-	wait_for "$STRANDED_SECONDS" eval "query && [[ \$(tiled_count) -eq 3 ]] && frames_match $window_pid" ||
-		fail 'the windows of the app did not tile after it ran again' || return 1
+	wait_for "$STRANDED_SECONDS" eval "query && jq -e '(.windows | length) == 3 and .workspace.zoomDepth == 1' '$scratch/query.json' >/dev/null && [[ \$(tiled_count) -eq 1 ]] && frames_match $window_pid" ||
+		fail 'the zoomed session did not restore after the stopped app ran again' || return 1
+	ctl 'do' zoom out >/dev/null || return 1
+	wait_for "$REACTION_SECONDS" eval "query && [[ \$(tiled_count) -eq 3 ]] && frames_match $window_pid" ||
+		fail 'unzooming after the stopped app resumed did not tile all 3 windows' || return 1
 	ctl off || return 1
 	frames_are "$original" "$window_pid" || fail 'the second stop did not give every window its first frame' || return 1
 }

@@ -147,7 +147,14 @@ enum SessionRoundTrip {
             liveSameBoot: liveSameBoot,
             generator: &generator
         )
-        return (unmatched.problem, 2 + unmatched.replays)
+        let deferred = verifyDeferredSession(
+            decoded: decoded,
+            state: state,
+            liveSameBoot: liveSameBoot,
+            metadata: metadata,
+            generator: &generator
+        )
+        return (unmatched.problem ?? deferred.problem, 2 + unmatched.replays + deferred.replays)
     }
 
     /// One-time preflight proving `AppIdentity` ASCII case-folding, bundleless PID isolation, and
@@ -324,5 +331,204 @@ enum SessionRoundTrip {
             return "expected \(expectedWorkspace), got \(String(describing: placedCoord))"
         }
         return nil
+    }
+
+    /// Shared inputs passed across the deferred-session fuzz helpers.
+    private struct DeferredFuzzContext {
+        let decoded: WMSessionSnapshot
+        let state: WMState
+        let liveSameBoot: [SessionLiveWindow]
+        let initialLive: [SessionLiveWindow]
+        let initialMeta: [SessionWindowMetadata]
+        let editedMode: Bool
+    }
+
+    /// Exercises `DeferredSession` across repeated persistence merges, both navigation-only and
+    /// user-edited multi-wave restores, and closed-window pruning.
+    private static func verifyDeferredSession(
+        decoded: WMSessionSnapshot,
+        state: WMState,
+        liveSameBoot: [SessionLiveWindow],
+        metadata: [SessionWindowMetadata],
+        generator: inout SeededGenerator
+    ) -> (problem: String?, replays: Int) {
+        guard liveSameBoot.count >= 2 else { return (nil, 0) }
+        let splitIndex = 1 + generator.index(below: liveSameBoot.count - 1)
+        let initialLive = Array(liveSameBoot[..<splitIndex])
+        let pendingLive = Array(liveSameBoot[splitIndex...])
+        let pendingMap = Dictionary(uniqueKeysWithValues: pendingLive.map { ($0.id, $0.processID) })
+        let metaByID = Dictionary(uniqueKeysWithValues: metadata.map { ($0.windowID, $0) })
+
+        guard let initial = WMState.replaying(
+                  decoded,
+                  displays: state.primaryFirstDisplays,
+                  gaps: state.gaps,
+                  currentBootSessionID: Fuzz.sameBootID,
+                  liveWindows: initialLive
+              ),
+              var deferred = DeferredSession(snapshot: decoded, isSameBoot: true, pendingWindows: pendingMap)
+        else {
+            return ("failed to initialize deferred session from valid snapshot", 1)
+        }
+
+        let editedMode = generator.index(below: 2) == 1
+        var currentState = initial.state
+        if editedMode {
+            deferred.markUserEdited()
+            currentState = reduce(currentState, .command(.split(.vertical))).state
+        }
+
+        let initialMeta = initialLive.compactMap { metaByID[$0.id] }
+        let context = DeferredFuzzContext(
+            decoded: decoded,
+            state: state,
+            liveSameBoot: liveSameBoot,
+            initialLive: initialLive,
+            initialMeta: initialMeta,
+            editedMode: editedMode
+        )
+        guard let persisted = deferred.mergedSnapshotForPersistence(
+                  liveState: currentState,
+                  liveMetadata: initialMeta,
+                  liveDisplays: state.primaryFirstDisplays,
+                  bootSessionID: Fuzz.sameBootID
+              ),
+              let encoded = persisted.encode(),
+              let reloaded = WMSessionSnapshot.decode(from: encoded)
+        else {
+            return ("deferred mergedSnapshotForPersistence produced nil or invalid snapshot", 1)
+        }
+        guard reloaded.windows.count >= pendingLive.count else {
+            return ("deferred mergedSnapshotForPersistence dropped pending windows", 1)
+        }
+        if let problem = verifyDeferredBootMismatch(deferred: deferred, currentState: currentState, pendingLive: pendingLive, context: context) {
+            return (problem, 1)
+        }
+
+        var appearing = pendingLive
+        if generator.index(below: 2) == 0, appearing.count > 1 {
+            let dropped = appearing.removeLast()
+            deferred.pruneClosed { id, pid in id != dropped.id || pid != dropped.processID }
+        }
+        if editedMode, let problem = verifyDeferredOverlap(deferred: deferred, currentState: currentState, appearing: appearing, context: context) {
+            return (problem, 1)
+        }
+        return verifyDeferredRestore(deferred: &deferred, currentState: &currentState, appearing: appearing, context: context)
+    }
+
+    private static func verifyDeferredBootMismatch(
+        deferred: DeferredSession,
+        currentState: WMState,
+        pendingLive: [SessionLiveWindow],
+        context: DeferredFuzzContext
+    ) -> String? {
+        var checkDeferred = deferred
+        var mismatchedRestoreState = currentState
+        let mismatchOutcome = checkDeferred.restore(
+            appearing: pendingLive,
+            allLive: context.liveSameBoot,
+            into: &mismatchedRestoreState,
+            environment: DeferredSession.ReplayEnvironment(
+                displays: context.state.primaryFirstDisplays,
+                gaps: context.state.gaps,
+                currentBootSessionID: Fuzz.otherBootID
+            )
+        )
+        if mismatchOutcome.didRestore {
+            return "deferred restore accepted mismatched boot session ID"
+        }
+        if let mismatchedPersist = deferred.mergedSnapshotForPersistence(
+               liveState: currentState,
+               liveMetadata: context.initialMeta,
+               liveDisplays: context.state.primaryFirstDisplays,
+               bootSessionID: Fuzz.otherBootID
+           ),
+           mismatchedPersist.windows.count != context.initialMeta.count
+        {
+            return "deferred persistence merge used pending entries across mismatched boot ID"
+        }
+        return nil
+    }
+
+    private static func verifyDeferredOverlap(
+        deferred: DeferredSession,
+        currentState: WMState,
+        appearing: [SessionLiveWindow],
+        context: DeferredFuzzContext
+    ) -> String? {
+        guard let existingLive = context.initialLive.first(where: { currentState.location(of: $0.id) != nil || currentState.isFullScreen($0.id) }) else {
+            return nil
+        }
+        var overlapPending = deferred.pendingWindows
+        overlapPending[existingLive.id] = existingLive.processID
+        guard var overlapDeferred = DeferredSession(snapshot: context.decoded, isSameBoot: true, pendingWindows: overlapPending) else {
+            return nil
+        }
+        overlapDeferred.markUserEdited()
+        var overlapState = currentState
+        let beforePending = overlapDeferred.pendingWindows
+        let overlapOutcome = overlapDeferred.restore(
+            appearing: [existingLive] + appearing,
+            allLive: context.liveSameBoot,
+            into: &overlapState,
+            environment: DeferredSession.ReplayEnvironment(
+                displays: context.state.primaryFirstDisplays,
+                gaps: context.state.gaps,
+                currentBootSessionID: Fuzz.sameBootID
+            )
+        )
+        if overlapOutcome.strategy != .none || overlapDeferred.pendingWindows != beforePending || overlapState != currentState {
+            return "deferred restore did not fail closed on overlapping window ID"
+        }
+        return nil
+    }
+
+    private static func verifyDeferredRestore(
+        deferred: inout DeferredSession,
+        currentState: inout WMState,
+        appearing: [SessionLiveWindow],
+        context: DeferredFuzzContext
+    ) -> (problem: String?, replays: Int) {
+        var expectedFocusWindow: WindowID?
+        if !context.editedMode,
+           currentState.currentCoord == context.decoded.currentCoord,
+           let beforeFocus = currentState.currentWorkspace.focusedWindow
+        {
+            let shifted = reduce(currentState, .command(.focus(.right))).state
+            if let afterFocus = shifted.currentWorkspace.focusedWindow, afterFocus != beforeFocus {
+                currentState = shifted
+                expectedFocusWindow = afterFocus
+            }
+        }
+        let outcome = deferred.restore(
+            appearing: appearing,
+            allLive: context.liveSameBoot.filter { entry in context.initialLive.contains { $0.id == entry.id } || appearing.contains { $0.id == entry.id } },
+            into: &currentState,
+            environment: DeferredSession.ReplayEnvironment(
+                displays: context.state.primaryFirstDisplays,
+                gaps: context.state.gaps,
+                currentBootSessionID: Fuzz.sameBootID
+            )
+        )
+        if !outcome.didRestore {
+            return ("deferred restore did not restore appearing pending windows", 2)
+        }
+        if let violation = currentState.violations().first {
+            return ("deferred restore violated \(violation.rule.rawValue): \(violation.detail)", 2)
+        }
+        if !context.editedMode {
+            for entry in appearing where currentState.location(of: entry.id) == nil && !currentState.isFullScreen(entry.id) {
+                return ("deferred restore lost window \(entry.id.rawValue)", 2)
+            }
+            if let expectedFocusWindow,
+               currentState.currentCoord == context.decoded.currentCoord,
+               currentState.location(of: expectedFocusWindow)?.display == currentState.focusedDisplay,
+               Presentation(of: currentState).frames.contains(where: { $0.window == expectedFocusWindow }),
+               currentState.currentWorkspace.focusedWindow != expectedFocusWindow
+            {
+                return ("deferred restore reverted visible focus from \(expectedFocusWindow.rawValue)", 2)
+            }
+        }
+        return (nil, 2)
     }
 }

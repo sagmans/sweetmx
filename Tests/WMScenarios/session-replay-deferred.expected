@@ -1,0 +1,559 @@
+> create
+grid 0,0 workspaces 1 zoom 0
+tree @1*
+frame 1 0 0 1920 1080
+hidden -
+effects 2
+  frame 1 0 0 1920 1080
+  focus 1
+
+> create
+grid 0,0 workspaces 1 zoom 0
+tree @h(1 2*)
+frame 1 0 0 960 1080
+frame 2 960 0 960 1080
+hidden -
+effects 3
+  frame 1 0 0 960 1080
+  frame 2 960 0 960 1080
+  focus 2
+
+> create
+grid 0,0 workspaces 1 zoom 0
+tree @h(1 2 3*)
+frame 1 0 0 640 1080
+frame 2 640 0 640 1080
+frame 3 1280 0 640 1080
+hidden -
+effects 4
+  frame 1 0 0 640 1080
+  frame 2 640 0 640 1080
+  frame 3 1280 0 640 1080
+  focus 3
+
+> send 2 0
+grid 0,0 workspaces 2 zoom 0
+tree @h(1 2*)
+frame 1 0 0 960 1080
+frame 2 960 0 960 1080
+hidden 3
+effects 4
+  hide 3
+  frame 1 0 0 960 1080
+  frame 2 960 0 960 1080
+  focus 2
+
+> create
+grid 0,0 workspaces 2 zoom 0
+tree @h(1 2 4*)
+frame 1 0 0 640 1080
+frame 2 640 0 640 1080
+frame 4 1280 0 640 1080
+hidden 3
+effects 4
+  frame 1 0 0 640 1080
+  frame 2 640 0 640 1080
+  frame 4 1280 0 640 1080
+  focus 4
+
+> send 1 0
+grid 0,0 workspaces 3 zoom 0
+tree @h(1 2*)
+frame 1 0 0 960 1080
+frame 2 960 0 960 1080
+hidden 3 4
+effects 4
+  hide 4
+  frame 1 0 0 960 1080
+  frame 2 960 0 960 1080
+  focus 2
+
+> create
+grid 0,0 workspaces 3 zoom 0
+tree @h(1 2 5*)
+frame 1 0 0 640 1080
+frame 2 640 0 640 1080
+frame 5 1280 0 640 1080
+hidden 3 4
+effects 4
+  frame 1 0 0 640 1080
+  frame 2 640 0 640 1080
+  frame 5 1280 0 640 1080
+  focus 5
+
+> send 1 0
+grid 0,0 workspaces 3 zoom 0
+tree @h(1 2*)
+frame 1 0 0 960 1080
+frame 2 960 0 960 1080
+hidden 3 4 5
+effects 4
+  hide 5
+  frame 1 0 0 960 1080
+  frame 2 960 0 960 1080
+  focus 2
+
+> goto 1 0
+grid 1,0 workspaces 3 zoom 0
+tree @h(4 5*)
+frame 4 0 0 960 1080
+frame 5 960 0 960 1080
+hidden 1 2 3
+effects 5
+  hide 1
+  hide 2
+  frame 4 0 0 960 1080
+  frame 5 960 0 960 1080
+  focus 5
+
+> resize left 0.2
+grid 1,0 workspaces 3 zoom 0
+tree @h(4 5*)
+frame 4 0 0 576 1080
+frame 5 576 0 1344 1080
+hidden 1 2 3
+effects 2
+  frame 4 0 0 576 1080
+  frame 5 576 0 1344 1080
+
+> fullscreen-enter 4
+grid 1,0 workspaces 3 zoom 0
+tree @5*
+frame 5 0 0 1920 1080
+hidden 1 2 3
+fullscreen 4
+effects 1
+  frame 5 0 0 1920 1080
+
+> app 1 100 com.example.editor
+grid 1,0 workspaces 3 zoom 0
+tree @5*
+frame 5 0 0 1920 1080
+hidden 1 2 3
+fullscreen 4
+effects 0
+
+> app 2 200 com.example.term
+grid 1,0 workspaces 3 zoom 0
+tree @5*
+frame 5 0 0 1920 1080
+hidden 1 2 3
+fullscreen 4
+effects 0
+
+> app 3 300 com.example.notes
+grid 1,0 workspaces 3 zoom 0
+tree @5*
+frame 5 0 0 1920 1080
+hidden 1 2 3
+fullscreen 4
+effects 0
+
+> app 4 400 com.example.browser
+grid 1,0 workspaces 3 zoom 0
+tree @5*
+frame 5 0 0 1920 1080
+hidden 1 2 3
+fullscreen 4
+effects 0
+
+> app 5 500 com.example.mail
+grid 1,0 workspaces 3 zoom 0
+tree @5*
+frame 5 0 0 1920 1080
+hidden 1 2 3
+fullscreen 4
+effects 0
+
+> session-save boot-a
+grid 1,0 workspaces 3 zoom 0
+tree @5*
+frame 5 0 0 1920 1080
+hidden 1 2 3
+fullscreen 4
+session saved boot=boot-a windows=5
+effects 0
+
+> session-replay-deferred boot-a 4:400:com.example.browser,fs --pending 1:100 2:200 3:300 5:500
+grid 1,0 workspaces 1 zoom 0
+tree -
+hidden -
+fullscreen 4
+session replayed mode=same-boot matched=4 deferred=1 2 3 5
+effects 0
+
+> session-persist boot-a
+grid 1,0 workspaces 1 zoom 0
+tree -
+hidden -
+fullscreen 4
+session persisted boot=boot-a windows=5 deferred=4
+effects 0
+
+> session-replay-deferred boot-a 4:400:com.example.browser,fs --pending 1:100 2:200 3:300 5:500
+grid 1,0 workspaces 1 zoom 0
+tree -
+hidden -
+fullscreen 4
+session replayed mode=same-boot matched=4 deferred=1 2 3 5
+effects 0
+
+> session-appear boot-a 4:400:com.example.browser 5:500:com.example.mail --exited 4
+grid 1,0 workspaces 1 zoom 0
+tree @h(4* 5)
+frame 4 0 0 720 1080
+frame 5 720 0 1200 1080
+hidden -
+session appeared restored=5 remaining=1 2 3
+effects 3
+  frame 4 0 0 720 1080
+  frame 5 720 0 1200 1080
+  focus 4
+
+> session-appear boot-a 1:100:com.example.editor 2:200:com.example.term 3:300:com.example.notes
+grid 1,0 workspaces 3 zoom 0
+tree @h(4* 5)
+frame 4 0 0 720 1080
+frame 5 720 0 1200 1080
+hidden 1 2 3
+session appeared restored=1 2 3 remaining=-
+effects 3
+  hide 1
+  hide 2
+  hide 3
+
+> goto 0 0
+grid 0,0 workspaces 3 zoom 0
+tree @h(1 2*)
+frame 1 0 0 960 1080
+frame 2 960 0 960 1080
+hidden 3 4 5
+effects 5
+  hide 4
+  hide 5
+  frame 1 0 0 960 1080
+  frame 2 960 0 960 1080
+  focus 2
+
+> goto 2 0
+grid 2,0 workspaces 3 zoom 0
+tree @3*
+frame 3 0 0 1920 1080
+hidden 1 2 4 5
+effects 4
+  hide 1
+  hide 2
+  frame 3 0 0 1920 1080
+  focus 3
+
+> goto 1 0
+grid 1,0 workspaces 3 zoom 0
+tree @h(4* 5)
+frame 4 0 0 720 1080
+frame 5 720 0 1200 1080
+hidden 1 2 3
+effects 4
+  hide 3
+  frame 4 0 0 720 1080
+  frame 5 720 0 1200 1080
+  focus 4
+
+> session-save boot-a
+grid 1,0 workspaces 3 zoom 0
+tree @h(4* 5)
+frame 4 0 0 720 1080
+frame 5 720 0 1200 1080
+hidden 1 2 3
+session saved boot=boot-a windows=5
+effects 0
+
+> session-replay-deferred boot-a 4:400:com.example.browser 5:500:com.example.mail --pending 1:100 2:200 3:300
+grid 1,0 workspaces 1 zoom 0
+tree @h(4* 5)
+frame 4 0 0 720 1080
+frame 5 720 0 1200 1080
+hidden -
+session replayed mode=same-boot matched=4 5 deferred=1 2 3
+effects 3
+  frame 4 0 0 720 1080
+  frame 5 720 0 1200 1080
+  focus 4
+
+> goto 0 0
+grid 0,0 workspaces 2 zoom 0
+tree -
+hidden 4 5
+effects 2
+  hide 4
+  hide 5
+
+> session-appear boot-a 1:100:com.example.editor 2:200:com.example.term 3:300:com.example.notes
+grid 0,0 workspaces 3 zoom 0
+tree @h(1 2*)
+frame 1 0 0 960 1080
+frame 2 960 0 960 1080
+hidden 3 4 5
+session appeared restored=1 2 3 remaining=-
+effects 4
+  hide 3
+  frame 1 0 0 960 1080
+  frame 2 960 0 960 1080
+  focus 2
+
+> goto 1 0
+grid 1,0 workspaces 3 zoom 0
+tree @h(4* 5)
+frame 4 0 0 720 1080
+frame 5 720 0 1200 1080
+hidden 1 2 3
+effects 5
+  hide 1
+  hide 2
+  frame 4 0 0 720 1080
+  frame 5 720 0 1200 1080
+  focus 4
+
+> session-save boot-a
+grid 1,0 workspaces 3 zoom 0
+tree @h(4* 5)
+frame 4 0 0 720 1080
+frame 5 720 0 1200 1080
+hidden 1 2 3
+session saved boot=boot-a windows=5
+effects 0
+
+> session-replay-deferred boot-a 1:100:com.example.editor 2:200:com.example.term --pending 3:300 4:400 5:500
+grid 1,0 workspaces 2 zoom 0
+tree -
+hidden 1 2
+session replayed mode=same-boot matched=1 2 deferred=3 4 5
+effects 2
+  hide 1
+  hide 2
+
+> split vertical
+grid 1,0 workspaces 2 zoom 0
+tree -
+hidden 1 2
+effects 0
+
+> create
+grid 1,0 workspaces 2 zoom 0
+tree @6*
+frame 6 0 0 1920 1080
+hidden 1 2
+effects 2
+  frame 6 0 0 1920 1080
+  focus 6
+
+> session-persist boot-a
+grid 1,0 workspaces 2 zoom 0
+tree @6*
+frame 6 0 0 1920 1080
+hidden 1 2
+session persisted boot=boot-a windows=6 deferred=3
+effects 0
+
+> session-appear boot-a 3:300:com.example.notes 4:400:com.example.browser 5:500:com.example.mail
+grid 1,0 workspaces 3 zoom 0
+tree @h(6* h(4 5))
+frame 6 0 0 960 1080
+frame 4 960 0 360 1080
+frame 5 1320 0 600 1080
+hidden 1 2 3
+session appeared restored=3 4 5 remaining=-
+effects 4
+  hide 3
+  frame 6 0 0 960 1080
+  frame 4 960 0 360 1080
+  frame 5 1320 0 600 1080
+
+> goto 1 0
+grid 1,0 workspaces 3 zoom 0
+tree @h(6* h(4 5))
+frame 6 0 0 960 1080
+frame 4 960 0 360 1080
+frame 5 1320 0 600 1080
+hidden 1 2 3
+effects 0
+
+> goto 2 0
+grid 2,0 workspaces 3 zoom 0
+tree @3*
+frame 3 0 0 1920 1080
+hidden 1 2 4 5 6
+effects 5
+  hide 4
+  hide 5
+  hide 6
+  frame 3 0 0 1920 1080
+  focus 3
+
+> goto 0 0
+grid 0,0 workspaces 3 zoom 0
+tree @h(1 2*)
+frame 1 0 0 960 1080
+frame 2 960 0 960 1080
+hidden 3 4 5 6
+effects 4
+  hide 3
+  frame 1 0 0 960 1080
+  frame 2 960 0 960 1080
+  focus 2
+
+> session-save boot-a
+grid 0,0 workspaces 3 zoom 0
+tree @h(1 2*)
+frame 1 0 0 960 1080
+frame 2 960 0 960 1080
+hidden 3 4 5 6
+session saved boot=boot-a windows=6
+effects 0
+
+> session-replay-deferred boot-a 1:100:com.example.editor 2:200:com.example.term --pending 3:300 4:400
+grid 0,0 workspaces 1 zoom 0
+tree @h(1 2*)
+frame 1 0 0 960 1080
+frame 2 960 0 960 1080
+hidden -
+session replayed mode=same-boot matched=1 2 deferred=3 4
+effects 3
+  frame 1 0 0 960 1080
+  frame 2 960 0 960 1080
+  focus 2
+
+> session-prune 3:300
+grid 0,0 workspaces 1 zoom 0
+tree @h(1 2*)
+frame 1 0 0 960 1080
+frame 2 960 0 960 1080
+hidden -
+session pruned remaining=3
+effects 0
+
+> session-appear boot-a 3:300:com.example.notes
+grid 0,0 workspaces 2 zoom 0
+tree @h(1 2*)
+frame 1 0 0 960 1080
+frame 2 960 0 960 1080
+hidden 3
+session appeared restored=3 remaining=-
+effects 1
+  hide 3
+
+> goto 2 0
+grid 2,0 workspaces 2 zoom 0
+tree @3*
+frame 3 0 0 1920 1080
+hidden 1 2
+effects 4
+  hide 1
+  hide 2
+  frame 3 0 0 1920 1080
+  focus 3
+
+> session-save boot-a
+grid 2,0 workspaces 2 zoom 0
+tree @3*
+frame 3 0 0 1920 1080
+hidden 1 2
+session saved boot=boot-a windows=3
+effects 0
+
+> session-replay-deferred boot-a 1:100:com.example.editor 2:200:com.example.term --pending 3:300 4:400
+grid 2,0 workspaces 2 zoom 0
+tree -
+hidden 1 2
+session replayed mode=same-boot matched=1 2 deferred=3
+effects 2
+  hide 1
+  hide 2
+
+> goto 1 0
+grid 1,0 workspaces 2 zoom 0
+tree -
+hidden 1 2
+effects 0
+
+> create-app 700 com.example.newapp
+grid 1,0 workspaces 2 zoom 0
+tree @7*
+frame 7 0 0 1920 1080
+hidden 1 2
+effects 2
+  frame 7 0 0 1920 1080
+  focus 7
+
+> session-appear boot-a 3:300:com.example.notes 9:900:com.example.extra
+grid 1,0 workspaces 3 zoom 0
+tree @h(7 9*)
+frame 7 0 0 960 1080
+frame 9 960 0 960 1080
+hidden 1 2 3
+session appeared restored=3 remaining=-
+effects 4
+  hide 3
+  frame 7 0 0 960 1080
+  frame 9 960 0 960 1080
+  focus 9
+
+> goto 1 0
+grid 1,0 workspaces 3 zoom 0
+tree @h(7 9*)
+frame 7 0 0 960 1080
+frame 9 960 0 960 1080
+hidden 1 2 3
+effects 0
+
+> goto 0 0
+grid 0,0 workspaces 3 zoom 0
+tree @h(1 2*)
+frame 1 0 0 960 1080
+frame 2 960 0 960 1080
+hidden 3 7 9
+effects 5
+  hide 7
+  hide 9
+  frame 1 0 0 960 1080
+  frame 2 960 0 960 1080
+  focus 2
+
+> session-save boot-a
+grid 0,0 workspaces 3 zoom 0
+tree @h(1 2*)
+frame 1 0 0 960 1080
+frame 2 960 0 960 1080
+hidden 3 7 9
+session saved boot=boot-a windows=5
+effects 0
+
+> session-replay-deferred boot-a 1:100:com.example.editor 2:200:com.example.term --pending 3:300
+grid 0,0 workspaces 1 zoom 0
+tree @h(1 2*)
+frame 1 0 0 960 1080
+frame 2 960 0 960 1080
+hidden -
+session replayed mode=same-boot matched=1 2 deferred=3
+effects 3
+  frame 1 0 0 960 1080
+  frame 2 960 0 960 1080
+  focus 2
+
+> focus left
+grid 0,0 workspaces 1 zoom 0
+tree @h(1* 2)
+frame 1 0 0 960 1080
+frame 2 960 0 960 1080
+hidden -
+effects 1
+  focus 1
+
+> session-appear boot-a 3:300:com.example.notes
+grid 0,0 workspaces 2 zoom 0
+tree @h(1* 2)
+frame 1 0 0 960 1080
+frame 2 960 0 960 1080
+hidden 3
+session appeared restored=3 remaining=-
+effects 1
+  hide 3

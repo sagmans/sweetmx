@@ -13,7 +13,7 @@
 # Exit: 0 when all selected checks pass; 1 on locked screen, missing tool, unknown check, or failure.
 set -euo pipefail
 
-readonly CHECKS=(tile_three tile_and_restore float app_killed sigterm crash permission stopped_app stranded stranded_restart release_program timing hotkeys_defaults hotkeys_reload hotkeys_unbound_text hotkeys_switch_off hotkeys_launcher hotkeys_timing grid_switch zoom_create grid_empty_cell app_search_workspace clipboard_paste_zoomed quit_zoomed_restore close_hidden_sibling select_and_send_no_focused_ui sigkill_multi_workspace_rescue native_fullscreen_roundtrip app_rule_placement display_reconcile_smoke multi_display_synced screen_lock_and_overlap_heal)
+readonly CHECKS=(tile_three tile_and_restore float app_killed sigterm crash permission stopped_app stranded stranded_restart release_program timing hotkeys_defaults hotkeys_reload hotkeys_unbound_text hotkeys_switch_off hotkeys_launcher hotkeys_timing grid_switch zoom_create grid_empty_cell app_search_workspace clipboard_paste_zoomed quit_zoomed_restore close_hidden_sibling select_and_send_no_focused_ui sigkill_multi_workspace_rescue native_fullscreen_roundtrip app_rule_placement display_reconcile_smoke multi_display_synced screen_lock_and_overlap_heal fullscreen_restart_preserves_session stalled_app_restart_preserves_session)
 readonly REQUIRED_TOOLS=(jq perl swiftc screencapture)
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
