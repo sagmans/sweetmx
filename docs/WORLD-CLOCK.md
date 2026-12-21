@@ -160,17 +160,18 @@ interactive local-hour preview slider.
 
 - **Offline data generator (`scripts/generate-world-clock-data.py`):** Python
   `>= 3.11` stdlib-only generator rebuilding `WorldClockMapData.swift` and
-  `WorldClockCityCatalog.swift`:
+  `WorldClockCatalogData.swift`:
   - `Sources/SweetMX/WorldClock/WorldClockMapData.swift`: Public Domain Natural
     Earth `110m` `v5.1.2` (`ne_110m_land.geojson`, SHA-256 verified over HTTPS
     with `--fetch` using a `30 s` timeout and `8 MiB` cap, or read from a local
     non-symlink file via `--land-geojson`), quantized to `0.01°` and packed as
     Base64 zigzag delta varints in `StaticString` (`128` rings, `5,001`
     vertices).
-  - `Sources/SweetMX/WorldClock/WorldClockCityCatalog.swift`: macOS IANA
+  - `Sources/SweetMX/WorldClock/WorldClockCatalogData.swift`: macOS IANA
     `/usr/share/zoneinfo/zone.tab` plus `LEGACY_TIMEZONE_LINKS` and the curated
     `313`-city `CURATED_CITY_TABLE`, packed into a pipe-delimited `StaticString`
-    (`313` cities and `266` `#IANA` zone fallbacks) decoded lazily once.
+    (`313` cities and `266` `#IANA` zone fallbacks) consumed lazily once by
+    `WorldClockCityCatalog.swift`.
 - **Layering and actor isolation:** Under `SweetMX`'s
   `.defaultIsolation(MainActor.self)`, pure math and data types
   (`WorldClockProjection`, `WorldClockMapData`, `SolarTerminator`,
