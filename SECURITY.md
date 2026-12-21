@@ -46,9 +46,10 @@ priority.
   `storageWritesAllowed` stays `false` until a confirmed **Clear History**.
   `recent_applications.json` is written via `writePrivateFile` and read via
   `FileSystemProtocol`. Application discovery (`isApplicationBundle`) bypasses
-  `NSBundle` caching and validates `Info.plist` directly via `O_NOFOLLOW`
-  bounded reads (`1 MiB`), rejecting executables outside the bundle root and
-  limiting `XPC!` package types strictly to user-facing apps under
+  `NSBundle` caching and validates `Info.plist` via `O_DIRECTORY | O_NOFOLLOW`
+  dirfd-pinned bounded reads (`1 MiB`), rejecting executables outside the bundle
+  root, failing closed on unexpected `LSBackgroundOnly`/`LSUIElement` values,
+  and limiting `XPC!` package types strictly to user-facing apps under
   `/System/Applications/`.
 - **Clipboard privacy & integrity ([docs/CLIPBOARD.md](docs/CLIPBOARD.md)):**
   Excludes `org.nspasteboard.ConcealedType`, `org.nspasteboard.TransientType`,

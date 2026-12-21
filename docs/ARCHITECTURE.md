@@ -93,7 +93,7 @@ and protocols below coordinators and views:
 
 | Domain Directory | Responsibility & Layering Invariant |
 | --- | --- |
-| `Sources/SweetMX/Protocols/` & `System/` | Protocol seams above AppKit/Foundation globals; `FileSystemProtocol` owns local/standardized URL and ancestor symlink checks |
+| `Sources/SweetMX/Protocols/` & `System/` | Protocol seams above AppKit/Foundation globals; `FileSystemProtocol` owns local/standardized URL and ancestor symlink checks, while `BundleMetadata.swift` shares layout constants and bounded `Info.plist` decoding |
 | `Sources/SweetMX/Settings/` | Pure `AppSettingsSnapshot` and `AppSettingsReconciler` below `AppSettingsStore` (`PrivateFileStore`) |
 | `Sources/SweetMX/Updates/` | Strict `ReleaseVersion` and zero-body `HEAD` `UpdateFetcher.swift` below `InstallSource` (reusing `HomebrewReceipt.findCaskToken`), `UpdateController`, and `UpdateMenu` |
 | `Sources/SweetMX/Search/` | Pure `FuzzyMatcher` (`MatchTier`) and scan roots below FSEvents monitoring, breadth-first `ApplicationIndexer` (including Cryptex system apps), locked `SearchService`, `RecentApplicationsStore`, and `AppUsageSnapshot`/`AppUsageStore` (`PrivateFileStore`, [SEARCH-RANKING.md](SEARCH-RANKING.md)) |
@@ -116,7 +116,7 @@ All durable user files live under `~/Library/Application Support/SweetMX/`
 | `clipboard_images/<UUID>` | Raw image bytes (`<= 8 MiB` each), SHA-256 verified | `0700` dir, `0600` files | `ClipboardImageStore` |
 | `scratchpad.md` | UTF-8 Markdown (`<= 512 KiB`) | `0700`/`0600` (`PrivateFileStore`) | `ScratchpadStore` |
 | `recent_applications.json` | JSON (`<= 50` entries, `5 s` debounce) | `0700`/`0600` (`writePrivateFile`; plain read via `FileSystemProtocol`) | `RecentApplicationsStore` |
-| `applications_cache.json` | JSON v2 (BFS depth `0...3`, `4096` entries/root cap) | Atomic file write (non-PII app index) | `ApplicationIndexer` |
+| `applications_cache.json` | JSON v3 (BFS depth `0...3`, `4096` entries/root cap) | Atomic file write (non-PII app index) | `ApplicationIndexer` |
 | `window-manager.toml` | User TOML config (`<= 256 KiB`) | Follows valid symlinks; `lstat` rejects broken symlinks (`ConfigFile`) | `WMConfigController` |
 | `wm-session.json` | JSON layout & slots (`<= 256 KiB`) | `0700`/`0600` (`PrivateFileStore`) | `SessionStore` |
 | `wm-rescue.json` | JSON pre-tiling frames (`<= 256 KiB`) | `0700`/`0600` (`PrivateFileStore`) | `CrashRescueStore` |
