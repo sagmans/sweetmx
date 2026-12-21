@@ -191,44 +191,177 @@ Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
-- Install steps in the README for the release download
-- MIT license
-- Contributing guide and security policy with a private reporting path
-- GitHub issue templates (bug report, feature request, docs improvement, chore)
+- **Liquid Glass launcher panel:**
+  - Non-activating SwiftUI panel that opens on the screen under the pointer
+    without stealing focus from the frontmost app, uniting search, results,
+    inline clip preview, and macOS-style key-cap hints
+  - Violet accent palette, SF Pro type scale, clip-type coloring, and animated
+    mode morph, result, preview cross-fade, and feedback transitions (plain
+    fades under Reduce Motion)
+  - `Recent` / `Applications` and `Today` / `Yesterday` / `Earlier` sections
+    with relative copy times
+- **Clipboard history controls & attribution:**
+  - Copy without automatic paste via `Opt+Return` or the **Copy to Clipboard**
+    context-menu action
+  - **Pause Capture** / **Resume Capture** toggle that persists across restarts
+    while keeping saved clips searchable and replayable
+  - Single-clip removal with `Cmd+D` (**Delete Clip… (⌘D)**) and a red-button
+    confirmation (`Return` to delete, `Esc` to cancel), plus **Clear History…**
+    with confirmation; updates immediately on screen, restores saved entries on
+    write failure, and leaves the current system clipboard intact
+  - Source app attribution preferring `org.nspasteboard.source` (supporting
+    underscores, never crediting SweetMX or preview copies), showing the app
+    icon and Finder name in the preview header (read aloud as "Copied from …")
+    and forwarding the source on replay
+  - Paste permission prompt at launch when missing, with an orange menu bar dot
+    and **Relaunch to Enable Paste** (waiting for the prior instance to exit);
+    the in-app notice directs users to **Privacy & Security** (documented as
+    **Device Control & Data Access** on macOS 27 and **Accessibility** on
+    macOS 26)
+- **Menu bar, shortcuts & startup:**
+  - Menu bar item with the monochrome template logo to open app search or
+    clipboard history, switch shortcuts, retry registration, or quit even when
+    global shortcuts conflict
+  - Independently configurable **Global Shortcuts** presets for app search
+    (default `Cmd+Space`) and clipboard history (default `Opt+Space`), adding
+    `Cmd+Opt+V` among 12 named presets and keeping the active shortcut if macOS
+    rejects a change
+  - Opt-in **Launch at Login → Start SweetMX Automatically** menu with **Open
+    Login Items Settings** and failure guidance
+- **App discovery:**
+  - Scanning of `/System/Applications/Utilities` and `/Applications/Utilities`
+    (such as Activity Monitor and Disk Utility) and valid nested apps (excluding
+    embedded helpers and broken bundles)
+  - Finder display names shown and matched alongside installed filenames
+- **Project & documentation:**
+  - Release-download install steps in the README, including the first-open
+    confirmation, old app cleanup under `/Applications`, and retry steps for a
+    failed data migration
+  - MIT license, contributing guide (issues open to all; pull requests limited
+    to collaborators), security policy with a private reporting path, and
+    GitHub issue templates (bug report, feature request, docs improvement,
+    chore)
+- **Developer tooling:**
+  - Release-mode performance benchmark gate (`make benchmark` against
+    `benchmarks/baseline.json`) and read-only `make profile-app` inspector
+  - Stable local signing via `make local-signing` so macOS retains paste
+    permission across rebuilds, with sealed and verified local bundles
 
 ### Changed
 
-- Renamed AppleBox to SweetMX, with the new bundle ID `com.sagmans.sweetmx`.
-  The first launch copies clip history, recent apps, and shortcut choices
-  from AppleBox, or from Bitekey, the name of unreleased builds in between.
-  Each kind of data comes from the newest old app that left it. Old data is
-  not changed. macOS asks again for the paste permission.
-- Replaced the apple-shaped logo with a candy (bonbon) icon on the launcher's
-  violet. The app ships a native glass icon, so `make bundle` and
-  `make install` need full Xcode, not only the Command Line Tools
-- CI installs exact, checksum-verified SwiftFormat 0.63.1 and SwiftLint 0.65.1
-  instead of the latest Homebrew release, so style checks no longer drift
-- `make format` and `make format-check` (and so the pre-commit hook) require
-  SwiftFormat 0.64.1 exactly, because the local hooks replaced CI and used
-  whatever SwiftFormat release was installed
-- `make lint` (and so the pre-commit hook) requires SwiftLint 0.65.1 exactly,
-  for the same reason
+- **Branding & icon:**
+  - Renamed AppleBox to SweetMX with bundle ID `com.sagmans.sweetmx`; first
+    launch copies clip history, recent apps, and shortcut choices from AppleBox
+    or unreleased Bitekey builds (newest source per data kind), leaves old data
+    unchanged, logs copy failures on launch without blocking startup, and
+    requires granting paste permission again
+  - Replaced the apple-shaped logo with a candy (bonbon) icon on the launcher's
+    violet and shipped a native glass icon with dark and tinted variants;
+    `make bundle` and `make install` now require full Xcode
+- **Storage, limits & privacy:**
+  - Moved saved clipboard images into separate owner-only files under
+    `clipboard_images` (auto-migrated from inline-Base64 archives and deleted
+    on removal, expiry, or orphan cleanup), coalesced saves up to twice per
+    second with flush on quit, and dropped image bytes from idle memory;
+    downgrading to an earlier version is unsupported because it strips images
+    on save
+  - Bounded clipboard history to 50 clips for 30 days, skipped text over
+    256 KiB and images over 8 MiB under a 32 MiB storage budget (reading up to
+    64 MiB from existing archives), enforced owner-only modes on history and
+    launch recents, and kept unreadable archives intact
+- **Performance & feedback:**
+  - Improved search and list rendering with cached clip kinds, folded search
+    text, cancellable incremental search, one-pass clip row previews, two-row
+    selection redraws, single-row image-load redraws, and cached alphabetical
+    app rows
+  - Improved clipboard and background efficiency with off-main-thread thumbnail
+    and pane-sized preview decoding, per-folder app rescans, debounced recents
+    saves, coalesced hourly expiry sweeps, and adaptive clipboard polling
+    (500 ms hidden, 200 ms visible)
+  - Restyled paste feedback as a short glass-capsule toast with icons and
+    VoiceOver announcements (1 s confirmations, 2 s actionable notices)
+- **Platform, release & maintainer workflow:**
+  - Raised the enforced `Package.swift` deployment target to macOS 26 and
+    enabled Swift 6 language mode with default main-actor isolation
+  - Unified app and disk image notarization under one timeout with
+    stapled-ticket validation and App Store Connect API key guidance (keeping
+    signing keys out of the repository)
+  - Updated local `make install` and `make run` to stop any already-running
+    copy before installing or launching
+  - Replaced macOS CI workflows with repo-owned local git hooks (including
+    duplication and expanded Swift security checks) and pinned exact tool
+    versions: SwiftFormat `0.64.1` and SwiftLint `0.65.1` (after earlier CI
+    pins of `0.63.1` and `0.65.1`)
 
 ### Removed
 
+- Legacy AppKit launcher window (replaced by the Liquid Glass panel)
 - README static coverage badge and the old story checklist, which no longer
   matched the project
 
 ### Fixed
 
-- The release disk image is signed, so Gatekeeper accepts the image and not
-  only the app in it. A failed notarization of the image stops the release
-- README GitHub Actions tests badge link
-- Info.plist bundle version fields now correctly set to 1.1.2
-- Clipboard accessibility label test no longer races the 0.5 s clipboard monitor
-  timer
-- All clipboard tests poll the pasteboard directly instead of waiting a fixed
-  0.6 s for the monitor timer, so they no longer flake on loaded runners
+- **Launcher panel & focus:**
+  - The panel now hides when clicking outside or switching apps, closes and
+    cancels open removal prompts when leaving SweetMX, stays unclipped while
+    morphing from clipboard to app mode, and closes cleanly if no screen exists
+  - Input is ignored while the panel fades out so a repeated `Return` cannot
+    paste twice
+- **Selection & activation:**
+  - Highlighted selection persists across background refreshes, `Return` waits
+    for pending searches, cancelled or repeated activations are dropped so clips
+    do not paste twice, and double-clicking acts immediately on the clicked
+    row
+- **Clipboard capture & replay:**
+  - Copied clipboard text stays out of logs, and earlier history survives new
+    copies arriving during startup loading
+  - Saved image clips replay in their original PNG/TIFF format instead of
+    pasting their label text
+  - Generated, concealed, and transient copies are skipped, replayed clips stay
+    out of history, and rapid successive copies capture reliably (including
+    while menus are open)
+  - Automatic paste targets the originating app and falls back to manual paste
+    if focus changes, while skipping paste with a notice if clipboard ownership
+    changes; blocked macOS clipboard access is explained while saved clips
+    remain available
+  - Image previews stay visible under memory pressure, wide and tall thumbnails
+    crop cleanly inside their row slot, and capture timers invalidate on the
+    main thread
+- **App search & keyboard:**
+  - Empty app and clipboard searches stay editable, the preview clears when no
+    clips match, search stays usable after failed launches (excluding them from
+    recents), and the search bar stays anchored when results are empty
+  - Apps with identical display names stay distinct, the app index refreshes as
+    apps change, and Unicode equivalence and grapheme-cluster match highlights
+    render accurately
+  - Modified keys pass through to the search field, native editing shortcuts
+    (`Cmd+A`, `Cmd+C`, `Cmd+V`, `Cmd+X`, `Cmd+Z`, `Shift+Cmd+Z`) work in search,
+    and clip deletion stays off search editing chords
+- **Visual polish, VoiceOver & motion:**
+  - Match highlights and clip kind badges stay readable on selected rows, the
+    `esc` key cap uses text with a spoken "Escape" label, preview character
+    counts group digits by locale, and Increase Contrast strengthens edges and
+    selection fills
+  - VoiceOver announces clip copy times and keeps the `Search Field`,
+    `Search Results`, and `Clipboard Preview Panel` labels and hints
+  - Feedback motion fires reliably for repeated launch errors, failed deletes,
+    and initial toast sizing
+- **Build, install, release & docs:**
+  - `make install` checks guards (including refusing to run while AppleBox or
+    Bitekey is open) before stopping the running app, and reopens the prior
+    copy if installation fails
+  - The app bundle and DMG volume display the app icon (`CFBundleIconFile` and
+    `.VolumeIcon.icns`)
+  - The release disk image is signed so Gatekeeper accepts it, failed image
+    notarization stops the build, notarization credentials are checked before
+    building, and disk images are staged outside the release folder until
+    stapled
+  - `Info.plist` bundle version fields are set to `1.1.2`, and the README tests
+    badge link is fixed
+- **Tests:**
+  - Clipboard tests (including the accessibility label test) poll the
+    pasteboard directly instead of waiting a fixed `0.6 s` for the `0.5 s`
+    monitor timer, preventing flakes on loaded runners
 
 ## [1.1.1] - 2026-01-17
 
