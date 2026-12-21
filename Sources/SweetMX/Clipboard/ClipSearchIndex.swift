@@ -230,11 +230,15 @@ private nonisolated struct InternedFold: Sendable {
         query.reserveCapacity(queryCharacters.count)
         for character in queryCharacters {
             // A character the clip never contains cannot be part of a match.
-            guard let code = codeOf[character] else { return FuzzyMatchResult(score: 0, matchedIndices: []) }
+            guard let code = codeOf[character] else { return .noMatch }
             query.append(code)
         }
         let match = FuzzyMatcher.matchUnits(query: query, candidate: codes, normalize: { $0 }, isBoundary: boundaryCodes.contains)
         guard let sourceOffsets else { return match }
-        return FuzzyMatchResult(score: match.score, matchedIndices: FuzzyMatcher.originalIndices(match.matchedIndices, offsets: sourceOffsets))
+        return FuzzyMatchResult(
+            score: match.score,
+            matchedIndices: FuzzyMatcher.originalIndices(match.matchedIndices, offsets: sourceOffsets),
+            tier: match.tier
+        )
     }
 }

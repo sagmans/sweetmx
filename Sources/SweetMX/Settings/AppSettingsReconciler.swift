@@ -27,6 +27,7 @@ struct AppSettingsReconciler {
         static let windowManagerTiling = WindowManagerController.preferenceKey
         static let gestureGuidanceShown = GestureCoordinator.guidanceShownKey
         static let updateCheckEnabled = UpdateController.enabledPreferenceKey
+        static let rankingTrackingPaused = AppUsageStore.trackingPausedKey
     }
 
     /// Threads replay eligibility and whether any argument override forced deferral across slot helpers.
@@ -85,6 +86,11 @@ struct AppSettingsReconciler {
         next.updateCheckEnabled = syncBool(
             key: DefaultsKey.updateCheckEnabled,
             fromDisk: base.updateCheckEnabled,
+            context: &context
+        )
+        next.rankingTrackingPaused = syncBool(
+            key: DefaultsKey.rankingTrackingPaused,
+            fromDisk: base.rankingTrackingPaused,
             context: &context
         )
         return Result(snapshot: next, deferredReplay: context.deferredReplay)

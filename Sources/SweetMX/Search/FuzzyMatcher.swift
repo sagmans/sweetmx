@@ -5,11 +5,36 @@
 
 import Foundation
 
-/// Result containing both score and matched character indices.
+/// Coarse match tier ensuring frecency only reorders comparable match qualities.
+nonisolated enum MatchTier: UInt8, Comparable, Sendable {
+    case none = 0
+    case fuzzy = 1
+    case interiorSubstring = 2
+    case prefixOrWordStart = 3
+    case exact = 4
+
+    static func < (lhs: Self, rhs: Self) -> Bool {
+        lhs.rawValue < rhs.rawValue
+    }
+}
+
+/// Result containing score, match tier, and matched character indices.
 nonisolated struct FuzzyMatchResult: Sendable {
+    /// Computed to avoid repeated static-initializer calls and ARC traffic across non-matching candidates.
+    static var noMatch: FuzzyMatchResult {
+        FuzzyMatchResult(score: 0, matchedIndices: [], tier: MatchTier.none)
+    }
+
     let score: Int
     /// Zero-based grapheme (`Character`) indices in the original candidate string for UI highlighting.
     let matchedIndices: [Int]
+    let tier: MatchTier
+
+    init(score: Int, matchedIndices: [Int], tier: MatchTier? = nil) {
+        self.score = score
+        self.matchedIndices = matchedIndices
+        self.tier = tier ?? (score > 0 ? .fuzzy : .none)
+    }
 }
 
 /// Value types below cross the search and indexing queues, so they are nonisolated and Sendable.
@@ -102,30 +127,73 @@ nonisolated enum FuzzyMatcher {
         matchWithIndices(query: FuzzyText(query), candidate: FuzzyText(candidate))
     }
 
+    /// Evaluates score and match tier only, skipping `[Int]` index allocations for filename fallbacks.
+    static func matchScoreAndTier(query: FuzzyText, candidate: FuzzyText) -> (score: Int, tier: MatchTier) {
+        let result = match(query: query, candidate: candidate, collectIndices: false)
+        return (result.score, result.tier)
+    }
+
     /// Matches pre-folded values, rejecting non-ASCII queries against ASCII candidates up front
     /// because no non-ASCII character can match an ASCII byte.
     static func matchWithIndices(query: FuzzyText, candidate: FuzzyText) -> FuzzyMatchResult {
+        match(query: query, candidate: candidate, collectIndices: true)
+    }
+
+    private static func match(
+        query: FuzzyText,
+        candidate: FuzzyText,
+        collectIndices: Bool
+    ) -> FuzzyMatchResult {
         if case let .ascii(candidateBytes) = candidate {
             switch query {
             case let .ascii(queryBytes):
-                return matchWithIndicesUTF8(queryBytes: queryBytes, candidateBytes: candidateBytes)
+                return matchUnits(
+                    query: queryBytes,
+                    candidate: candidateBytes,
+                    normalize: asciiLowercase,
+                    isBoundary: asciiWordBoundary,
+                    collectIndices: collectIndices
+                )
             case let .unicode(characters, _):
-                let queryBytes = ContiguousArray(characters.compactMap(\.asciiValue))
-                guard queryBytes.count == characters.count else {
-                    return FuzzyMatchResult(score: 0, matchedIndices: [])
-                }
-                return matchWithIndicesUTF8(queryBytes: queryBytes, candidateBytes: candidateBytes)
+                return matchUnicodeQueryAgainstASCII(
+                    characters: characters,
+                    candidateBytes: candidateBytes,
+                    collectIndices: collectIndices
+                )
             }
         }
 
-        let match = matchUnits(
+        let matched = matchUnits(
             query: query.characters,
             candidate: candidate.characters,
             normalize: { $0 },
-            isBoundary: unicodeWordBoundaries.contains
+            isBoundary: unicodeWordBoundaries.contains,
+            collectIndices: collectIndices
         )
-        guard case let .unicode(_, offsets) = candidate else { return match }
-        return FuzzyMatchResult(score: match.score, matchedIndices: originalIndices(match.matchedIndices, offsets: offsets))
+        guard collectIndices, case let .unicode(_, offsets) = candidate else { return matched }
+        return FuzzyMatchResult(
+            score: matched.score,
+            matchedIndices: originalIndices(matched.matchedIndices, offsets: offsets),
+            tier: matched.tier
+        )
+    }
+
+    private static func matchUnicodeQueryAgainstASCII(
+        characters: ContiguousArray<Character>,
+        candidateBytes: ContiguousArray<UInt8>,
+        collectIndices: Bool
+    ) -> FuzzyMatchResult {
+        let queryBytes = ContiguousArray(characters.compactMap(\.asciiValue))
+        guard queryBytes.count == characters.count else {
+            return .noMatch
+        }
+        return matchUnits(
+            query: queryBytes,
+            candidate: candidateBytes,
+            normalize: asciiLowercase,
+            isBoundary: asciiWordBoundary,
+            collectIndices: collectIndices
+        )
     }
 
     /// Maps folded positions back to the text the user sees. Several folded characters can come from
@@ -171,10 +239,11 @@ nonisolated enum FuzzyMatcher {
         query: ContiguousArray<Unit>,
         candidate: ContiguousArray<Unit>,
         normalize: (Unit) -> Unit,
-        isBoundary: (Unit) -> Bool
+        isBoundary: (Unit) -> Bool,
+        collectIndices: Bool = true
     ) -> FuzzyMatchResult {
         guard !query.isEmpty, query.count <= candidate.count else {
-            return FuzzyMatchResult(score: 0, matchedIndices: [])
+            return .noMatch
         }
 
         // PHASE 1: Try to find an exact contiguous substring match (case-insensitive).
@@ -184,7 +253,8 @@ nonisolated enum FuzzyMatcher {
             query: query,
             candidate: candidate,
             normalize: normalize,
-            isBoundary: isBoundary
+            isBoundary: isBoundary,
+            collectIndices: collectIndices
         ) {
             return substringResult
         }
@@ -194,7 +264,8 @@ nonisolated enum FuzzyMatcher {
             query: query,
             candidate: candidate,
             normalize: normalize,
-            isBoundary: isBoundary
+            isBoundary: isBoundary,
+            collectIndices: collectIndices
         )
     }
 
@@ -204,7 +275,8 @@ nonisolated enum FuzzyMatcher {
         query: ContiguousArray<Unit>,
         candidate: ContiguousArray<Unit>,
         normalize: (Unit) -> Unit,
-        isBoundary: (Unit) -> Bool
+        isBoundary: (Unit) -> Bool,
+        collectIndices: Bool
     ) -> FuzzyMatchResult? {
         let queryCount = query.count
         let searchLimit = candidate.count - queryCount
@@ -217,9 +289,11 @@ nonisolated enum FuzzyMatcher {
             }
 
             var matchedIndices: [Int] = []
-            matchedIndices.reserveCapacity(queryCount)
-            for i in 0 ..< queryCount {
-                matchedIndices.append(startIdx + i)
+            if collectIndices {
+                matchedIndices.reserveCapacity(queryCount)
+                for i in 0 ..< queryCount {
+                    matchedIndices.append(startIdx + i)
+                }
             }
 
             // Large base score ensures contiguous substring matches always outrank scattered matches.
@@ -234,7 +308,15 @@ nonisolated enum FuzzyMatcher {
                 bonusScore += Weight.wordBoundary
             }
 
-            return FuzzyMatchResult(score: Weight.substringBase + bonusScore, matchedIndices: matchedIndices)
+            let tier: MatchTier = if startIdx == 0 && queryCount == candidate.count {
+                .exact
+            } else if startIdx == 0 || isBoundary(candidate[startIdx - 1]) {
+                .prefixOrWordStart
+            } else {
+                .interiorSubstring
+            }
+
+            return FuzzyMatchResult(score: Weight.substringBase + bonusScore, matchedIndices: matchedIndices, tier: tier)
         }
 
         return nil
@@ -246,7 +328,8 @@ nonisolated enum FuzzyMatcher {
         query: ContiguousArray<Unit>,
         candidate: ContiguousArray<Unit>,
         normalize: (Unit) -> Unit,
-        isBoundary: (Unit) -> Bool
+        isBoundary: (Unit) -> Bool,
+        collectIndices: Bool
     ) -> FuzzyMatchResult {
         let queryCount = query.count
         let candidateCount = candidate.count
@@ -255,12 +338,9 @@ nonisolated enum FuzzyMatcher {
         var score = 0
         var consecutiveMatches = 0
         var previousCharWasMatch = false
-        var matchedIndices: [Int] = []
-        matchedIndices.reserveCapacity(queryCount)
 
         while queryIdx < queryCount, candidateIdx < candidateCount {
             if normalize(query[queryIdx]) == normalize(candidate[candidateIdx]) {
-                matchedIndices.append(candidateIdx)
                 score += Weight.characterMatch
 
                 if previousCharWasMatch {
@@ -287,9 +367,31 @@ nonisolated enum FuzzyMatcher {
         }
 
         if queryIdx < queryCount {
-            return FuzzyMatchResult(score: 0, matchedIndices: [])
+            return .noMatch
         }
 
-        return FuzzyMatchResult(score: score, matchedIndices: matchedIndices)
+        let matchedIndices = collectIndices
+            ? collectSubsequenceIndices(query: query, candidate: candidate, normalize: normalize)
+            : []
+        return FuzzyMatchResult(score: score, matchedIndices: matchedIndices, tier: .fuzzy)
+    }
+
+    /// Reconstructs greedy left-to-right indices only after a full match so non-matches allocate nothing.
+    private static func collectSubsequenceIndices<Unit: Equatable>(
+        query: ContiguousArray<Unit>,
+        candidate: ContiguousArray<Unit>,
+        normalize: (Unit) -> Unit
+    ) -> [Int] {
+        var matchedIndices: [Int] = []
+        matchedIndices.reserveCapacity(query.count)
+        var queryIdx = 0
+        for candidateIdx in 0 ..< candidate.count where normalize(query[queryIdx]) == normalize(candidate[candidateIdx]) {
+            matchedIndices.append(candidateIdx)
+            queryIdx += 1
+            if queryIdx == query.count {
+                break
+            }
+        }
+        return matchedIndices
     }
 }

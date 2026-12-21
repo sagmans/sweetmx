@@ -113,7 +113,7 @@ struct ResultsList: View {
                             .accessibilityIdentifier(DesignTokens.Identifier.applicationRow(index))
                             .accessibilityLabel(Self.rowLabel(title: row.name, subtitle: row.location, index: index, count: model.resultCount))
                             .accessibilityHint(Self.rowHint(for: .applications))
-                            .contextMenu { appMenu(path: row.id) }
+                            .contextMenu { AppRowContextMenu(model: model, path: row.id) }
                         }
                     case .clipboard:
                         ForEach(clipRows.rows(model.clips.rows, generation: model.clips.rowsGeneration)) { indexed in
@@ -240,19 +240,6 @@ struct ResultsList: View {
         mode == .clipboard ? DesignTokens.Copy.clipRowHint : DesignTokens.Copy.applicationRowHint
     }
 
-    /// Selects the clicked app first, found by its path at click time, then takes the same path as ⌘U,
-    /// so the highlight and the sheet always name the app the person pointed at.
-    @ViewBuilder
-    private func appMenu(path: String) -> some View {
-        if model.uninstall.isEnabled {
-            Button(DesignTokens.Copy.uninstallMenu) {
-                // The row may have moved or gone since the menu was drawn; nothing opens for a vanished app.
-                guard model.selectApp(path: path) != nil else { return }
-                UninstallPrompt.present(bundlePath: path, for: model, over: LauncherPanel.launcherWindow)
-            }
-        }
-    }
-
     /// Menu items bind to the clip id so a live history update cannot retarget them to another row.
     @ViewBuilder
     private func menu(for id: UUID) -> some View {
@@ -262,6 +249,34 @@ struct ResultsList: View {
         }
         Button(DesignTokens.Copy.clearHistoryMenu) {
             ClipboardRemovalPrompt.present(.all, for: model, over: LauncherPanel.launcherWindow)
+        }
+    }
+}
+
+/// Extracted context menu keeping icon environment reads out of `ResultsList`'s storage and witness tables.
+private struct AppRowContextMenu: View {
+    @Bindable var model: LauncherModel
+    let path: String
+
+    @Environment(\.appIcons) private var icons
+
+    var body: some View {
+        Button(DesignTokens.Copy.rankingDetailsMenu) {
+            // The row may have moved or gone since the menu was drawn; nothing opens for a vanished app.
+            guard model.selectApp(path: path) != nil else { return }
+            AppRankingDetailSheet.present(bundlePath: path, for: model, icons: icons, over: LauncherPanel.launcherWindow)
+        }
+        if model.apps.usageStore.persistenceState != .refusedUnsafe, model.apps.usageStore.entry(for: path) != nil {
+            Button(DesignTokens.Copy.resetRankingMenu) {
+                model.resetRanking(bundlePath: path)
+            }
+        }
+        if model.uninstall.isEnabled {
+            Divider()
+            Button(DesignTokens.Copy.uninstallMenu) {
+                guard model.selectApp(path: path) != nil else { return }
+                UninstallPrompt.present(bundlePath: path, for: model, over: LauncherPanel.launcherWindow)
+            }
         }
     }
 }

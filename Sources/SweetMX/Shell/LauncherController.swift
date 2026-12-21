@@ -16,11 +16,12 @@ final class LauncherController: NSObject, NSWindowDelegate {
         category: "launcher-shell"
     )
 
-    /// Owned here, not by a view, so icons survive the panel being hidden and can be warmed before the
-    /// first opening.
+    /// Shared by rows and the ranking inspector so icons load from one cache and queue.
     private let iconCache: AppIconCache
     /// Shared by rows and the preview so each clip image is decoded once.
     private let imageCache = ClipboardImageCache()
+    /// Lazily opened standalone ranking inspector reusing `model` and `iconCache`.
+    private var rankingWindowController: AppRankingWindowController?
     /// The pending order-out after the close motion; kept so a quick reopen can cancel it.
     private var closeTask: Task<Void, Never>?
     /// The pending shrink after a mode morph; kept so another switch, a hide or a reopen can cancel it.
@@ -62,6 +63,9 @@ final class LauncherController: NSObject, NSWindowDelegate {
         // Weak, because the model outlives a closed controller and must not keep it alive.
         model.onDismiss = { [weak self] reason in
             self?.hide(restoreInProcessFocus: reason == .cancelled)
+        }
+        model.onOpenRankingInspector = { [weak self] in
+            self?.openRankingInspector()
         }
         observeSheetFocus()
     }
@@ -171,9 +175,25 @@ final class LauncherController: NSObject, NSWindowDelegate {
         inProcessPasteTargetProvider = provider
     }
 
-    /// Lets the app delegate save delayed recents on quit without reaching into the model graph.
+    /// Lets the app delegate save delayed recents and ranking picks on quit without reaching into the model graph.
     func flushPendingPersistence() {
-        model.apps.flushPendingRecents()
+        model.apps.flushPendingPersistence()
+    }
+
+    /// Lazily opens the standalone app-ranking inspector reusing launcher state and cached app icons.
+    func openRankingInspector() {
+        if let rankingWindowController {
+            rankingWindowController.show()
+            return
+        }
+        let created = AppRankingWindowController(model: model, iconCache: iconCache)
+        rankingWindowController = created
+        created.show()
+    }
+
+    /// Updates inspector availability badges and prunes missing picks once the initial scan finishes.
+    func handleInitialIndexScanComplete() {
+        model.apps.handleIndexUpdate()
     }
 
     /// Publishes the shortcut description for assistive technology on the search field.

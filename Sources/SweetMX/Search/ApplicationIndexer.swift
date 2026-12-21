@@ -65,6 +65,8 @@ final nonisolated class ApplicationIndexer: @unchecked Sendable {
     private var applications: [ApplicationInfo] = []
     /// Monotonic wrapping counter pairing each snapshot with its identity across equal-count replacements.
     private var revision: UInt64 = 0
+    /// True only after every configured root scanned without enumeration errors or entry-limit truncation.
+    private var lastScanWasComplete = false
 
     /// Serializes directory walks and per-root cache mutations off the main actor.
     private let scanQueue = DispatchQueue(label: "sweetmx.applicationIndexer.scan", qos: .utility)
@@ -76,6 +78,8 @@ final nonisolated class ApplicationIndexer: @unchecked Sendable {
     /// Last scan result per root scan path, so a folder event rescans only its own root and
     /// rebuilds the full list from the others' cached results.
     private var rootApplications: [String: [ApplicationInfo]] = [:]
+    /// Completeness flag paired per root with `rootApplications` on `scanQueue`.
+    private var rootComplete: [String: Bool] = [:]
     /// Coalesces bursts of FSEvents batches emitted while an app copy or move settles on disk.
     private let refreshDelay: DispatchTimeInterval = .milliseconds(250)
     private let scanRoots: ApplicationScanRoots
@@ -122,6 +126,11 @@ final nonisolated class ApplicationIndexer: @unchecked Sendable {
     /// Pair candidates with their revision so an equal-count replacement invalidates searches.
     var snapshot: (applications: [ApplicationInfo], revision: UInt64) {
         applicationsQueue.sync { (applications, revision) }
+    }
+
+    /// Returns indexed apps only when the latest scan completed all roots without errors or truncation.
+    var completeApplicationsSnapshot: [ApplicationInfo]? {
+        applicationsQueue.sync { lastScanWasComplete ? applications : nil }
     }
 
     /// Loads any compatible disk cache first so startup has candidates immediately, then optionally
@@ -198,14 +207,15 @@ final nonisolated class ApplicationIndexer: @unchecked Sendable {
     private func publishScan(scope: ApplicationRefreshScope = .all, completion: (@MainActor @Sendable ([ApplicationInfo]) -> Void)?) {
         let scanned = scanForApplicationsInternal(scope: scope)
         applicationsQueue.async(flags: .barrier) {
-            let changed = !self.applications.elementsEqual(scanned) {
+            let changed = !self.applications.elementsEqual(scanned.applications) {
                 $0.bundlePath == $1.bundlePath && $0.name == $1.name
             }
+            self.lastScanWasComplete = scanned.isComplete
             if changed {
-                self.applications = scanned
+                self.applications = scanned.applications
                 // Wrapping increment suffices because callers only test revision equality, never ordering.
                 self.revision &+= 1
-                self.persistApplicationsAsync(scanned)
+                self.persistApplicationsAsync(scanned.applications)
             }
             DispatchQueue.main.async {
                 if changed {
@@ -213,7 +223,7 @@ final nonisolated class ApplicationIndexer: @unchecked Sendable {
                 }
                 if let completion {
                     // `DispatchQueue.main` is main-actor isolated even though Swift cannot infer it here.
-                    MainActor.assumeIsolated { completion(scanned) }
+                    MainActor.assumeIsolated { completion(scanned.applications) }
                 }
             }
         }
@@ -224,10 +234,11 @@ final nonisolated class ApplicationIndexer: @unchecked Sendable {
         scanQueue.sync {
             let scanned = scanForApplicationsInternal()
             applicationsQueue.sync(flags: .barrier) {
-                self.applications = scanned
+                self.applications = scanned.applications
+                self.lastScanWasComplete = scanned.isComplete
                 revision &+= 1
             }
-            persistApplicationsAsync(scanned)
+            persistApplicationsAsync(scanned.applications)
         }
     }
 
@@ -279,7 +290,7 @@ final nonisolated class ApplicationIndexer: @unchecked Sendable {
     }
 
     /// Rescan the roots in scope and rebuild the full list in root order from cached results.
-    private func scanForApplicationsInternal(scope: ApplicationRefreshScope = .all) -> [ApplicationInfo] {
+    private func scanForApplicationsInternal(scope: ApplicationRefreshScope = .all) -> (applications: [ApplicationInfo], isComplete: Bool) {
         let signpost = PerformanceSignposts.begin(PerformanceSignposts.Name.appScan)
         defer { signpost.end() }
         var found: [ApplicationInfo] = []
@@ -294,8 +305,9 @@ final nonisolated class ApplicationIndexer: @unchecked Sendable {
             }
             var remainingEntries = maximumEntriesPerRoot
             var rootFound: [ApplicationInfo] = []
-            scanDirectory(at: root.url, depth: 0, remainingEntries: &remainingEntries, into: &rootFound)
+            let rootIsComplete = scanDirectory(at: root.url, depth: 0, remainingEntries: &remainingEntries, into: &rootFound)
             rootApplications[root.scanPath] = rootFound
+            rootComplete[root.scanPath] = rootIsComplete
             found.append(contentsOf: rootFound)
             rescanned += 1
         }
@@ -312,11 +324,13 @@ final nonisolated class ApplicationIndexer: @unchecked Sendable {
             }
         }
 
-        return deduped
+        let isComplete = !scanRoots.roots.isEmpty && scanRoots.roots.allSatisfy { rootComplete[$0.scanPath] == true }
+        return (deduped, isComplete)
     }
 
-    private func scanDirectory(at url: URL, depth: Int, remainingEntries: inout Int, into results: inout [ApplicationInfo]) {
-        guard remainingEntries > 0, fileSystem.fileExists(atPath: url.path) else { return }
+    private func scanDirectory(at url: URL, depth: Int, remainingEntries: inout Int, into results: inout [ApplicationInfo]) -> Bool {
+        guard fileSystem.fileExists(atPath: url.path) else { return true }
+        guard remainingEntries > 0 else { return false }
 
         do {
             let contents = try fileSystem.contentsOfDirectory(
@@ -325,6 +339,8 @@ final nonisolated class ApplicationIndexer: @unchecked Sendable {
                 options: [.skipsHiddenFiles],
                 limit: remainingEntries
             )
+            // Treat reaching `remainingEntries` as truncated because extra entries past the cap could exist.
+            var isComplete = contents.count < remainingEntries
             // Account for the shallow listing before descending so each root gets an independent budget.
             remainingEntries -= contents.count
 
@@ -335,12 +351,14 @@ final nonisolated class ApplicationIndexer: @unchecked Sendable {
                         results.append(ApplicationInfo(name: displayName(for: item), bundlePath: item.path))
                     }
                 } else if depth < maximumDirectoryDepth, !scanRoots.isNestedRoot(item), fileSystem.isApplicationSearchFolder(at: item) {
-                    scanDirectory(at: item, depth: depth + 1, remainingEntries: &remainingEntries, into: &results)
+                    isComplete = scanDirectory(at: item, depth: depth + 1, remainingEntries: &remainingEntries, into: &results) && isComplete
                 }
             }
+            return isComplete
         } catch {
             let failure = error as NSError
             logger.error("Cannot enumerate application folder at depth \(depth, privacy: .public): \(failure.domain, privacy: .public) \(failure.code, privacy: .public)")
+            return false
         }
     }
 

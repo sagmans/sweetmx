@@ -15,6 +15,7 @@ final class AppStatusMenuController: NSObject, NSMenuDelegate {
         let openAppSearch: () -> Void
         let openClipboard: () -> Void
         let openScratchpad: () -> Void
+        let openAppRanking: () -> Void
         let quit: () -> Void
         let updateSearchShortcutHelp: (String) -> Void
     }
@@ -39,6 +40,7 @@ final class AppStatusMenuController: NSObject, NSMenuDelegate {
         static let search = "Search Applications"
         static let clipboard = "Clipboard History"
         static let scratchpad = "Quick Scratchpad"
+        static let appRanking = "App Ranking…"
         static let shortcuts = "Global Shortcuts"
         static let retry = "Retry Global Shortcuts"
         static let quit = "Quit SweetMX"
@@ -109,6 +111,7 @@ final class AppStatusMenuController: NSObject, NSMenuDelegate {
         addStatusAction(to: menu, title: MenuTitle.search, action: #selector(openAppSearchFromMenu))
         addStatusAction(to: menu, title: MenuTitle.clipboard, action: #selector(openClipboardFromMenu))
         addStatusAction(to: menu, title: MenuTitle.scratchpad, action: #selector(openScratchpadFromMenu))
+        addStatusAction(to: menu, title: MenuTitle.appRanking, action: #selector(openAppRankingFromMenu))
         menu.addItem(pasteRelaunch.item)
         menu.addItem(updateMenu.noticeItem)
         // Refreshes paste permission, update settings, and live trackpad gesture conflicts on open.
@@ -234,6 +237,10 @@ final class AppStatusMenuController: NSObject, NSMenuDelegate {
 
     @objc private func openScratchpadFromMenu() {
         actions.openScratchpad()
+    }
+
+    @objc private func openAppRankingFromMenu() {
+        actions.openAppRanking()
     }
 
     @objc private func retryShortcutsFromMenu() {

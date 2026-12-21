@@ -117,6 +117,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         indexer.startMonitoring()
         indexer.scanForApplicationsAsync { [weak launcher] apps in
             launcher?.prewarmAppIcons(applications: apps)
+            launcher?.handleInitialIndexScanComplete()
         }
         return launcher
     }
@@ -192,6 +193,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             openScratchpad: { [weak self] in
                 // Let AppKit finish tracking the menu before the scratchpad takes keyboard focus.
                 DispatchQueue.main.async { self?.ensureScratchpadController().show() }
+            },
+            openAppRanking: { [weak launcher] in
+                // Let AppKit finish tracking the menu before activating the inspector window.
+                DispatchQueue.main.async { launcher?.openRankingInspector() }
             },
             quit: { NSApp.terminate(nil) },
             updateSearchShortcutHelp: { [weak launcher] help in launcher?.setSearchShortcutHelp(help) }

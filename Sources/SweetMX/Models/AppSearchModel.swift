@@ -104,9 +104,14 @@ final class AppSearchModel {
     /// Set by the shell once indexing exists, because the UI must be usable before the index is.
     @ObservationIgnored var searchService: SearchService? {
         // Revisions count per indexer, so a new service's revision can match rows built from the old one.
-        didSet { alphabeticalRows = nil }
+        didSet {
+            alphabeticalRows = nil
+            searchService?.updateRankingWeights(usageStore.rankingWeights)
+        }
     }
 
+    /// Monotonic counter bumped on completed app index scans so open inspector views refresh badges.
+    private(set) var indexRevision: UInt64 = 0
     /// Reused by `showRecents` until the index revision changes.
     @ObservationIgnored private var alphabeticalRows: AlphabeticalAppRows?
 
@@ -123,6 +128,9 @@ final class AppSearchModel {
     /// workspace and focus its window instead of launching a new copy.
     @ObservationIgnored var onFocusRunningApp: ((_ bundlePath: String) async -> Bool)?
 
+    /// Local-only pick counter and decayed ranking store exposed for inspector controls and exit flushes.
+    let usageStore: AppUsageStore
+
     @ObservationIgnored private let workspace: WorkspaceProtocol
     @ObservationIgnored private let fileSystem: FileSystemProtocol
     @ObservationIgnored private let recents: RecentApplicationsStore
@@ -135,10 +143,19 @@ final class AppSearchModel {
         category: "launcher"
     )
 
-    init(workspace: WorkspaceProtocol, fileSystem: FileSystemProtocol, recents: RecentApplicationsStore) {
+    init(
+        workspace: WorkspaceProtocol,
+        fileSystem: FileSystemProtocol,
+        recents: RecentApplicationsStore,
+        usageStore: AppUsageStore = AppUsageStore(storageURL: nil, preferences: nil)
+    ) {
         self.workspace = workspace
         self.fileSystem = fileSystem
         self.recents = recents
+        self.usageStore = usageStore
+        usageStore.onWeightsChanged = { [weak self] weights in
+            self?.searchService?.updateRankingWeights(weights)
+        }
         observeWorkspaceActivity()
     }
 
@@ -264,7 +281,7 @@ final class AppSearchModel {
         let request = UUID()
         pendingLaunch = request
         if let onFocusRunningApp, await onFocusRunningApp(bundlePath) {
-            recents.recordLaunch(bundlePath: bundlePath)
+            recordLaunchPick(bundlePath: bundlePath)
             guard pendingLaunch == request else { return nil }
             pendingLaunch = nil
             onLaunched?()
@@ -311,7 +328,7 @@ final class AppSearchModel {
                 // The workspace calls back on an arbitrary queue; state changes belong on the main actor.
                 Task { @MainActor in
                     if case .opened = outcome {
-                        self?.recents.recordLaunch(bundlePath: bundlePath)
+                        self?.recordLaunchPick(bundlePath: bundlePath)
                     }
                     resolve(outcome)
                 }
@@ -334,11 +351,41 @@ final class AppSearchModel {
         launchStatus = nil
     }
 
-    // MARK: - Recents
+    // MARK: - Recents & Ranking Persistence
 
-    /// Saves recents still waiting in the store's save window, so a quit keeps the latest order.
-    func flushPendingRecents() {
+    /// Current indexed application list exposed read-only for ranking visibility surfaces.
+    var installedApplications: [ApplicationInfo] {
+        _ = indexRevision
+        return searchService?.applicationSnapshot().applications ?? []
+    }
+
+    /// Bundle paths verified by a complete scan across all roots, or `nil` while partial/unverified.
+    var verifiedInstalledPaths: Set<String>? {
+        _ = indexRevision
+        return searchService?.completeApplicationPaths()
+    }
+
+    /// Refreshes inspector observation state and prunes stale ranking entries after complete scans.
+    func handleIndexUpdate() {
+        indexRevision &+= 1
+        pruneStaleRankingIfScanComplete()
+    }
+
+    /// Removes stored history for apps absent from a verified complete scan (used both automatically and by Clean Uninstalled).
+    func pruneStaleRankingIfScanComplete() {
+        guard let validPaths = searchService?.completeApplicationPaths(), !validPaths.isEmpty else { return }
+        usageStore.pruneMissing(validBundlePaths: validPaths)
+    }
+
+    /// Saves recents and ranking picks still waiting in their save windows so a quit keeps latest state.
+    func flushPendingPersistence() {
         recents.flushPendingPersistence()
+        usageStore.flushPendingPersistence()
+    }
+
+    private func recordLaunchPick(bundlePath: String) {
+        recents.recordLaunch(bundlePath: bundlePath)
+        usageStore.recordPick(bundlePath: bundlePath)
     }
 
     /// Keeps launch recency current for apps started outside SweetMX too, so the empty-query order

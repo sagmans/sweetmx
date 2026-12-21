@@ -7,6 +7,15 @@ import AppKit
 import Observation
 import OSLog
 
+/// On-demand explanation pairing active-query match position with local pick history for detail sheets.
+struct AppRankingExplanation: Equatable, Sendable {
+    let bundlePath: String
+    let match: SearchMatchPosition
+    let effectiveWeight: Double
+    let totalPicks: Int
+    let lastPickedAt: Date?
+}
+
 /// Mode, query, selection and status for the launcher, in terms of intents rather than views.
 ///
 /// Keys, focus and windows stay with the shell; it translates them into these intents and draws what
@@ -39,6 +48,8 @@ final class LauncherModel {
     /// Set by the shell; called after a launch, a paste, or `escape()` so the shell can close the window
     /// and restore focus to an in-process panel only when the user cancelled out.
     @ObservationIgnored var onDismiss: (LauncherDismissReason) -> Void = { _ in }
+    /// Set by the app delegate so context-menu detail sheets can open the standalone ranking inspector.
+    @ObservationIgnored var onOpenRankingInspector: (() -> Void)?
 
     /// The search a query change started. Awaiting it is how a caller knows the rows are final.
     var inFlightSearch: Task<Void, Never>? {
@@ -65,7 +76,12 @@ final class LauncherModel {
         self.uninstall = UninstallSession(dependencies: uninstall, settings: uninstallSettings)
         wireSubmodels()
         searchCoordinator.observeBackgroundUpdates(
-            onRefresh: { [weak self] refreshedMode in self?.refreshPreservingSelection(in: refreshedMode) },
+            onRefresh: { [weak self] refreshedMode in
+                if refreshedMode == .applications {
+                    self?.apps.handleIndexUpdate()
+                }
+                self?.refreshPreservingSelection(in: refreshedMode)
+            },
             onReadAccessChange: { [weak self] senderID in
                 guard let self, let manager = self.clips.manager, senderID == ObjectIdentifier(manager) else { return }
                 self.clips.refreshCaptureState()
@@ -82,10 +98,15 @@ final class LauncherModel {
         fileSystem: FileSystemProtocol = SystemFileManager(),
         uninstallSettings: UninstallSettings = UninstallSettings()
     ) {
+        let usesLiveSystem = fileSystem is SystemFileManager
         let apps = AppSearchModel(
             workspace: workspace,
             fileSystem: fileSystem,
-            recents: RecentApplicationsStore(fileSystem: fileSystem)
+            recents: RecentApplicationsStore(fileSystem: fileSystem),
+            usageStore: AppUsageStore(
+                storageURL: usesLiveSystem ? AppUsageStore.defaultStorageURL() : nil,
+                preferences: usesLiveSystem ? .standard : nil
+            )
         )
         self.init(
             apps: apps,
@@ -359,6 +380,45 @@ final class LauncherModel {
 
     // MARK: - Dependencies & Fixtures
 
+    /// Resets ranking history for a single app and refreshes active app search results if typed.
+    func resetRanking(bundlePath: String) {
+        apps.usageStore.reset(bundlePath: bundlePath)
+        refreshActiveAppQueryIfNeeded()
+    }
+
+    /// Clears all ranking history and refreshes active app search results if typed.
+    func clearAllRanking() {
+        apps.usageStore.clearAll()
+        refreshActiveAppQueryIfNeeded()
+    }
+
+    /// Builds an on-demand match and pick explanation for the context-menu detail sheet.
+    func rankingExplanation(for bundlePath: String) -> AppRankingExplanation {
+        apps.usageStore.refreshWeights()
+        let entry = apps.usageStore.entry(for: bundlePath)
+        let now = apps.usageStore.currentDate()
+        let match = apps.searchService?.matchPosition(query: query, bundlePath: bundlePath)
+            ?? SearchMatchPosition(
+                query: query.trimmingCharacters(in: .whitespacesAndNewlines),
+                tier: .none,
+                score: 0,
+                rank: nil,
+                totalMatches: 0
+            )
+        return AppRankingExplanation(
+            bundlePath: bundlePath,
+            match: match,
+            effectiveWeight: entry?.effectiveWeight(at: now) ?? 0,
+            totalPicks: entry?.totalPicks ?? 0,
+            lastPickedAt: entry?.lastPickedAt
+        )
+    }
+
+    private func refreshActiveAppQueryIfNeeded() {
+        guard mode == .applications, !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        refreshPreservingSelection(in: .applications)
+    }
+
     /// Supplies the index once it exists, because the launcher opens before indexing finishes; the cache
     /// is reset so results from any earlier service cannot leak in.
     func setSearchService(_ service: SearchService) {
@@ -399,6 +459,7 @@ final class LauncherModel {
             case .applications:
                 clips.clear()
                 apps.clear()
+                apps.usageStore.refreshWeights()
                 apps.showRecents()
             }
         }
