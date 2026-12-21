@@ -30,11 +30,8 @@ nonisolated struct UninstallTargetResolver: Sendable {
         "com.apple.iWork.Numbers",
         "com.apple.iWork.Pages",
     ]
-    private static let infoPlistComponents = ["Contents", "Info.plist"]
     private static let displayNameKeys = ["CFBundleDisplayName", "CFBundleName"]
     private static let bundleIDKey = "CFBundleIdentifier"
-    private static let bundleExtension = "app"
-    private static let contentsFolder = "Contents"
     private static let rootPath = "/"
     /// The name appears in a confirmation prompt; the cap keeps a hostile name from filling it. It
     /// counts Unicode scalars, not characters, because one character can stack any number of
@@ -50,8 +47,6 @@ nonisolated struct UninstallTargetResolver: Sendable {
     /// Shown in place of a path component made solely of stripped hidden characters so the path never
     /// collapses into `//` and hides a real directory segment.
     private static let hiddenComponentPlaceholder = "\u{FFFD}"
-    /// Real Info.plist files are a few KB; the bound stops a crafted bundle from exhausting memory.
-    private static let infoPlistMaxBytes = 1_048_576
     /// Require at least two safe dot-separated segments so bundle IDs cannot collapse to plain names.
     private static let bundleIDSeparator: Character = "."
     private static let minimumBundleIDParts = 2
@@ -86,12 +81,12 @@ nonisolated struct UninstallTargetResolver: Sendable {
         if !fileSystem.resolvesInPlace(bundleURL) {
             return .failure(.symlinkedApp)
         }
-        guard bundleURL.pathExtension.lowercased() == Self.bundleExtension, isDirectory(bundleURL) else {
+        guard bundleURL.pathExtension.lowercased() == BundleLayout.applicationExtension, isDirectory(bundleURL) else {
             return .failure(.notAnApplication)
         }
         // A link inside the bundle could borrow another app's Info.plist and so its identity.
-        let contentsURL = bundleURL.appendingPathComponent(Self.contentsFolder)
-        let plistURL = Self.infoPlistComponents.reduce(bundleURL) { $0.appendingPathComponent($1) }
+        let contentsURL = bundleURL.appendingPathComponent(BundleLayout.contentsDirectory)
+        let plistURL = BundleLayout.infoPlistComponents.reduce(bundleURL) { $0.appendingPathComponent($1) }
         if fileSystem.isSymbolicLink(at: contentsURL) || fileSystem.isSymbolicLink(at: plistURL) {
             return .failure(.symlinkedApp)
         }
@@ -147,9 +142,8 @@ nonisolated struct UninstallTargetResolver: Sendable {
 
     /// Reads a size-bounded dictionary `Info.plist`; non-dictionary or oversized plists return `nil`.
     private static func readInfo(of bundleURL: URL, fileSystem: FileSystemProtocol) -> [String: Any]? {
-        let plistURL = Self.infoPlistComponents.reduce(bundleURL) { $0.appendingPathComponent($1) }
-        guard let data = fileSystem.readData(at: plistURL, maxBytes: infoPlistMaxBytes) else { return nil }
-        return (try? PropertyListSerialization.propertyList(from: data, options: [], format: nil)) as? [String: Any]
+        let plistURL = BundleLayout.infoPlistComponents.reduce(bundleURL) { $0.appendingPathComponent($1) }
+        return BundlePlist.readDictionary(at: plistURL, fileSystem: fileSystem)
     }
 
     /// Fails closed on case variants: `com.apple.` is checked lowercased while the allowlist stays exact-case.

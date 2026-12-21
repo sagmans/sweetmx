@@ -10,22 +10,6 @@ import Foundation
 /// the shared FileManager's operations as thread-safe.
 public final nonisolated class SystemFileManager: FileSystemProtocol, @unchecked Sendable {
     private let fileManager: FileManager
-    private let applicationPackageTypeKey = "CFBundlePackageType"
-    private let applicationPackageType = "APPL"
-    private let applicationExecutableKey = "CFBundleExecutable"
-    private let systemXPCPackageType = "XPC!"
-    private let backgroundOnlyKey = "LSBackgroundOnly"
-    private let uiElementKey = "LSUIElement"
-    private let sealedSystemApplicationsPrefix = "/System/Applications/"
-    private let contentsDirectoryName = "Contents"
-    private let macOSDirectoryName = "MacOS"
-    private let infoPlistFileName = "Info.plist"
-    private let wrappedBundleLinkName = "WrappedBundle"
-    /// Real Info.plist files are a few KB; the bound stops a crafted bundle from exhausting memory.
-    private let infoPlistMaxBytes = 1_048_576
-    private let truthyPlistStrings: Set<String> = ["1", "true", "yes"]
-    private let pathSeparatorPrefix = "/"
-    private let nulCharacter: Character = "\0"
     /// Prefetched during directory traversal to avoid extra per-entry `stat` calls.
     private let searchFolderKeys: Set<URLResourceKey> = [.isDirectoryKey, .isPackageKey, .isSymbolicLinkKey]
     /// Prefetched during size walks to keep allocated-byte queries bounded to one pass.
@@ -85,18 +69,15 @@ public final nonisolated class SystemFileManager: FileSystemProtocol, @unchecked
         let bundleRoot = url.resolvingSymlinksInPath().standardizedFileURL
         var isDirectory: ObjCBool = false
         guard fileManager.fileExists(atPath: bundleRoot.path, isDirectory: &isDirectory), isDirectory.boolValue,
-              let metadata = resolveBundleMetadata(in: bundleRoot),
-              isAllowedPackageType(in: metadata.info, bundleRoot: bundleRoot),
-              let executableName = metadata.info[applicationExecutableKey] as? String,
-              !executableName.isEmpty,
-              !executableName.hasPrefix(pathSeparatorPrefix),
-              !executableName.contains(nulCharacter)
+              let layout = resolveBundleLayout(in: bundleRoot),
+              layout.info.isAllowedApplication(bundleRootPath: bundleRoot.path),
+              let executableName = layout.info.resolvedExecutableName(defaultStem: layout.defaultStem)
         else {
             return false
         }
 
         // Bundle metadata must not redirect the executable outside the bundle (e.g., symlinked CLI tools).
-        let executable = metadata.executableDirectory
+        let executable = layout.executableDirectory
             .appendingPathComponent(executableName, isDirectory: false)
             .resolvingSymlinksInPath()
             .standardizedFileURL
@@ -110,62 +91,46 @@ public final nonisolated class SystemFileManager: FileSystemProtocol, @unchecked
     }
 
     /// Probes standard macOS, iOS-on-Mac (`WrappedBundle`), and flat `.app` layouts directly via
-    /// bounded `O_NOFOLLOW` plist reads so no in-process `NSBundle` cache is populated or trusted.
-    private func resolveBundleMetadata(in bundleRoot: URL) -> (info: [String: Any], executableDirectory: URL)? {
-        let contentsURL = bundleRoot.appendingPathComponent(contentsDirectoryName, isDirectory: true)
-        if !isSymbolicLink(at: contentsURL),
-           let info = readInfoPlist(at: contentsURL.appendingPathComponent(infoPlistFileName, isDirectory: false))
-        {
-            return (info, contentsURL.appendingPathComponent(macOSDirectoryName, isDirectory: true))
+    /// dirfd-pinned `O_NOFOLLOW` plist reads so no in-process `NSBundle` cache is populated or trusted.
+    private func resolveBundleLayout(in bundleRoot: URL) -> (info: BundleInfo, executableDirectory: URL, defaultStem: String)? {
+        let contentsURL = bundleRoot.appendingPathComponent(BundleLayout.contentsDirectory, isDirectory: true)
+        if let info = readBundleInfo(inDirectory: contentsURL) {
+            return (
+                info,
+                contentsURL.appendingPathComponent(BundleLayout.macOSDirectory, isDirectory: true),
+                bundleRoot.deletingPathExtension().lastPathComponent
+            )
         }
 
         let wrappedTarget = bundleRoot
-            .appendingPathComponent(wrappedBundleLinkName, isDirectory: false)
+            .appendingPathComponent(BundleLayout.wrappedBundleLink, isDirectory: false)
             .resolvingSymlinksInPath()
             .standardizedFileURL
         if contains(bundleRoot, item: wrappedTarget),
-           let info = readInfoPlist(at: wrappedTarget.appendingPathComponent(infoPlistFileName, isDirectory: false))
+           let info = readBundleInfo(inDirectory: wrappedTarget)
         {
-            return (info, wrappedTarget)
+            return (info, wrappedTarget, wrappedTarget.deletingPathExtension().lastPathComponent)
         }
 
-        if let info = readInfoPlist(at: bundleRoot.appendingPathComponent(infoPlistFileName, isDirectory: false)) {
-            return (info, bundleRoot)
+        if let info = readBundleInfo(inDirectory: bundleRoot) {
+            return (info, bundleRoot, bundleRoot.deletingPathExtension().lastPathComponent)
         }
         return nil
     }
 
-    /// Reads and decodes a size-bounded dictionary `Info.plist` without following symlinks.
-    private func readInfoPlist(at plistURL: URL) -> [String: Any]? {
-        guard let data = readData(at: plistURL, maxBytes: infoPlistMaxBytes) else { return nil }
-        return (try? PropertyListSerialization.propertyList(from: data, options: [], format: nil)) as? [String: Any]
-    }
-
-    /// Accepts `APPL` bundles universally and limits `XPC!` solely to user-facing apps on the
-    /// SIP-sealed `/System/Applications/` volume (Apple ships `Passwords.app` with `XPC!`).
-    private func isAllowedPackageType(in info: [String: Any], bundleRoot: URL) -> Bool {
-        let packageType = info[applicationPackageTypeKey] as? String
-        if packageType == applicationPackageType {
-            return true
+    /// Reads and decodes `Info.plist` pinned to `directoryURL` via `O_DIRECTORY | O_NOFOLLOW` to
+    /// prevent symlink swaps between directory resolution and opening the plist.
+    private func readBundleInfo(inDirectory directoryURL: URL) -> BundleInfo? {
+        guard let data = readRegularFile(
+                  inDirectory: directoryURL,
+                  fileName: BundleLayout.infoPlistFile,
+                  maxBytes: BundleLayout.infoPlistMaxBytes
+              ),
+              let plist = BundlePlist.decodeDictionary(from: data)
+        else {
+            return nil
         }
-        return packageType == systemXPCPackageType
-            && bundleRoot.path.hasPrefix(sealedSystemApplicationsPrefix)
-            && !plistBool(info[backgroundOnlyKey])
-            && !plistBool(info[uiElementKey])
-    }
-
-    /// Evaluates Info.plist boolean, numeric, and string flag encodings identically to Launch Services.
-    private func plistBool(_ value: Any?) -> Bool {
-        if let boolValue = value as? Bool {
-            return boolValue
-        }
-        if let numberValue = value as? NSNumber {
-            return numberValue.boolValue
-        }
-        if let stringValue = value as? String {
-            return truthyPlistStrings.contains(stringValue.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())
-        }
-        return false
+        return BundleInfo(plist: plist)
     }
 
     /// Verifies `item` sits strictly inside `directory` after resolving symlinks so relative or link
@@ -232,6 +197,22 @@ public final nonisolated class SystemFileManager: FileSystemProtocol, @unchecked
         // O_NOFOLLOW refuses a link leaf; O_NONBLOCK avoids hanging on a FIFO; O_CLOEXEC avoids fd leaks.
         let descriptor = open(url.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
         guard descriptor >= 0 else { return nil }
+        return readRegularFile(descriptor: descriptor, maxBytes: maxBytes)
+    }
+
+    /// Opens `fileName` relative to a verified non-symlink `directoryURL` so directory checks and
+    /// leaf opens share one atomic descriptor chain.
+    private func readRegularFile(inDirectory directoryURL: URL, fileName: String, maxBytes: Int) -> Data? {
+        guard maxBytes > 0, maxBytes < Int.max else { return nil }
+        let dirDescriptor = open(directoryURL.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        guard dirDescriptor >= 0 else { return nil }
+        defer { close(dirDescriptor) }
+        let descriptor = openat(dirDescriptor, fileName, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        guard descriptor >= 0 else { return nil }
+        return readRegularFile(descriptor: descriptor, maxBytes: maxBytes)
+    }
+
+    private func readRegularFile(descriptor: Int32, maxBytes: Int) -> Data? {
         let file = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
         var info = stat()
         guard fstat(descriptor, &info) == 0, info.st_mode & mode_t(S_IFMT) == mode_t(S_IFREG),
