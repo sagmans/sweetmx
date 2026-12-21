@@ -40,6 +40,7 @@ final class AppStatusMenuController: NSObject, NSMenuDelegate {
         static let search = "Search Applications"
         static let clipboard = "Clipboard History"
         static let scratchpad = "Quick Scratchpad"
+        static let worldClock = "World Clock"
         static let appRanking = "App Ranking…"
         static let shortcuts = "Global Shortcuts"
         static let retry = "Retry Global Shortcuts"
@@ -156,6 +157,7 @@ final class AppStatusMenuController: NSObject, NSMenuDelegate {
             case .application: MenuTitle.search
             case .clipboard: MenuTitle.clipboard
             case .scratchpad: MenuTitle.scratchpad
+            case .worldClock: MenuTitle.worldClock
             }
             let modeItem = NSMenuItem(title: title, action: nil, keyEquivalent: "")
             modeItem.submenu = shortcutOptions(for: mode, title: title)

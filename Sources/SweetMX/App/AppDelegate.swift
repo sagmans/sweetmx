@@ -132,6 +132,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             case .application: self?.toggleWindow(mode: .applications)
             case .clipboard: self?.toggleWindow(mode: .clipboard)
             case .scratchpad: self?.toggleScratchpad()
+            // Placeholder until World Clock UI wiring lands in the shell integration pass.
+            case .worldClock: break
             }
         }
         manager.externalConflict = { [weak self] chord in

@@ -21,6 +21,7 @@ struct AppSettingsReconciler {
         static let applicationShortcut = HotkeyManager.preferenceKey(for: .application)
         static let clipboardShortcut = HotkeyManager.preferenceKey(for: .clipboard)
         static let scratchpadShortcut = HotkeyManager.preferenceKey(for: .scratchpad)
+        static let worldClockShortcut = HotkeyManager.preferenceKey(for: .worldClock)
         static let scratchpadFrame = ScratchpadFrame.preferenceKey
         static let clipboardCapturePaused = ClipboardManager.capturePausedKey
         static let uninstallEnabled = UninstallSettings.preferenceKey
@@ -28,7 +29,17 @@ struct AppSettingsReconciler {
         static let gestureGuidanceShown = GestureCoordinator.guidanceShownKey
         static let updateCheckEnabled = UpdateController.enabledPreferenceKey
         static let rankingTrackingPaused = AppUsageStore.trackingPausedKey
+        static let worldClockCities = WorldClockDefaultsKey.cities
+        static let worldClockHomeCity = WorldClockDefaultsKey.homeCity
     }
+
+    /// Ordered hotkey slot descriptors sharing one slot-reconciliation loop across all launcher modes.
+    private static let shortcutSlots: [(key: String, path: WritableKeyPath<AppSettingsSnapshot, String?>)] = [
+        (DefaultsKey.applicationShortcut, \.applicationShortcut),
+        (DefaultsKey.clipboardShortcut, \.clipboardShortcut),
+        (DefaultsKey.scratchpadShortcut, \.scratchpadShortcut),
+        (DefaultsKey.worldClockShortcut, \.worldClockShortcut),
+    ]
 
     /// Threads replay eligibility and whether any argument override forced deferral across slot helpers.
     private struct SyncContext {
@@ -46,10 +57,7 @@ struct AppSettingsReconciler {
         next.launchAtLogin = base.launchAtLogin
         next.launchAtLoginBundleDigest = base.launchAtLoginBundleDigest
 
-        let shortcuts = syncShortcuts(base: base, context: &context)
-        next.applicationShortcut = shortcuts.application
-        next.clipboardShortcut = shortcuts.clipboard
-        next.scratchpadShortcut = shortcuts.scratchpad
+        syncShortcuts(base: base, into: &next, context: &context)
 
         next.scratchpadFrame = syncValue(
             key: DefaultsKey.scratchpadFrame,
@@ -93,38 +101,48 @@ struct AppSettingsReconciler {
             fromDisk: base.rankingTrackingPaused,
             context: &context
         )
+        next.worldClockCities = syncValue(
+            key: DefaultsKey.worldClockCities,
+            fromDisk: base.worldClockCities.flatMap { AppSettingsSnapshot.isValidWorldClockCities($0) ? $0 : nil },
+            context: &context,
+            read: persistentWorldClockCities(forKey:),
+            write: { preferences.set($0, forKey: $1) }
+        )
+        next.worldClockHomeCity = syncValue(
+            key: DefaultsKey.worldClockHomeCity,
+            fromDisk: base.worldClockHomeCity.flatMap { AppSettingsSnapshot.isValidWorldClockCityID($0) ? $0 : nil },
+            context: &context,
+            read: persistentWorldClockHomeCity(forKey:),
+            write: { preferences.set($0, forKey: $1) }
+        )
         return Result(snapshot: next, deferredReplay: context.deferredReplay)
     }
 
-    /// Reconciles all three global shortcut slots while preserving argument-overridden disk
+    /// Reconciles all four global shortcut slots while preserving argument-overridden disk
     /// bindings and guaranteeing pairwise distinctness so saves never fail snapshot validation.
     private func syncShortcuts(
         base: AppSettingsSnapshot,
+        into next: inout AppSettingsSnapshot,
         context: inout SyncContext
-    ) -> (application: String?, clipboard: String?, scratchpad: String?) {
-        let slots: [(key: String, disk: String?)] = [
-            (DefaultsKey.applicationShortcut, base.applicationShortcut),
-            (DefaultsKey.clipboardShortcut, base.clipboardShortcut),
-            (DefaultsKey.scratchpadShortcut, base.scratchpadShortcut),
-        ]
-        var resolved = [String?](repeating: nil, count: slots.count)
+    ) {
         var claimed = Set<String>()
         var argClaimed = Set<String>()
 
         // Pass 1 reserves disk bindings for argument-overridden slots first so Pass 2 cannot let a
         // non-overridden slot steal the same shortcut and fail snapshot validation.
-        for (index, slot) in slots.enumerated() where isOverriddenByArguments(slot.key) {
-            if context.replayFromDisk, slot.disk != nil {
+        for slot in Self.shortcutSlots where isOverriddenByArguments(slot.key) {
+            let disk = validatedHotkey(base[keyPath: slot.path])
+            if context.replayFromDisk, disk != nil {
                 context.deferredReplay = true
             }
-            if let disk = slot.disk, claimed.insert(disk).inserted {
-                resolved[index] = disk
+            if let disk, claimed.insert(disk).inserted {
+                next[keyPath: slot.path] = disk
                 argClaimed.insert(disk)
             }
         }
 
-        for (index, slot) in slots.enumerated() where !isOverriddenByArguments(slot.key) {
-            let disk = slot.disk.flatMap { claimed.contains($0) ? nil : $0 }
+        for slot in Self.shortcutSlots where !isOverriddenByArguments(slot.key) {
+            let disk = validatedHotkey(base[keyPath: slot.path]).flatMap { claimed.contains($0) ? nil : $0 }
             let value = syncValue(
                 key: slot.key,
                 fromDisk: disk,
@@ -133,13 +151,12 @@ struct AppSettingsReconciler {
                 write: { preferences.set($0, forKey: $1) }
             )
             if let value, claimed.insert(value).inserted {
-                resolved[index] = value
+                next[keyPath: slot.path] = value
             } else if let value, argClaimed.contains(value), let disk, claimed.insert(disk).inserted {
                 // Keep the displaced disk binding when defaults collided with an argument-reserved slot.
-                resolved[index] = disk
+                next[keyPath: slot.path] = disk
             }
         }
-        return (resolved[0], resolved[1], resolved[2])
     }
 
     private func syncBool(
@@ -184,11 +201,27 @@ struct AppSettingsReconciler {
         preferences.volatileDomain(forName: UserDefaults.argumentDomain)[key] != nil
     }
 
-    private func persistentHotkey(forKey key: String) -> String? {
-        guard let raw = preferences.string(forKey: key),
-              HotkeyPreset(rawValue: raw) != nil
-        else { return nil }
+    private func validatedHotkey(_ raw: String?) -> String? {
+        guard let raw, HotkeyPreset(rawValue: raw) != nil else { return nil }
         return raw
+    }
+
+    private func persistentHotkey(forKey key: String) -> String? {
+        validatedHotkey(preferences.string(forKey: key))
+    }
+
+    private func persistentWorldClockCities(forKey key: String) -> [String]? {
+        guard let cities = preferences.stringArray(forKey: key),
+              AppSettingsSnapshot.isValidWorldClockCities(cities)
+        else { return nil }
+        return cities
+    }
+
+    private func persistentWorldClockHomeCity(forKey key: String) -> String? {
+        guard let city = preferences.string(forKey: key),
+              AppSettingsSnapshot.isValidWorldClockCityID(city)
+        else { return nil }
+        return city
     }
 
     private func persistentScratchpadFrame(forKey key: String) -> ScratchpadFrame? {

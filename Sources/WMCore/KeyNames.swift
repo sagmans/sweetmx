@@ -98,9 +98,11 @@ public enum KeyNames {
     public static let v = KeyName("v", code: 0x09)
     public static let n = KeyName("n", code: 0x2D)
     public static let period = KeyName(".", code: 0x2F)
+    public static let comma = KeyName(",", code: 0x2B)
     public static let f1 = KeyName("f1", code: 0x7A, functionKey: true)
     public static let f2 = KeyName("f2", code: 0x78, functionKey: true)
     public static let f3 = KeyName("f3", code: 0x63, functionKey: true)
+    public static let f4 = KeyName("f4", code: 0x76, functionKey: true)
 
     /// Every allowed canonical key in the fixed ANSI virtual key table (`HIToolbox/Events.h`).
     public static let all: [KeyName] = [
@@ -122,7 +124,7 @@ public enum KeyNames {
         // Punctuation and symbols
         KeyName("=", code: 0x18), KeyName("-", code: 0x1B), KeyName("]", code: 0x1E),
         KeyName("[", code: 0x21), KeyName("'", code: 0x27), KeyName(";", code: 0x29),
-        KeyName("\\", code: 0x2A), KeyName(",", code: 0x2B), KeyName("/", code: 0x2C),
+        KeyName("\\", code: 0x2A), comma, KeyName("/", code: 0x2C),
         period, KeyName("`", code: 0x32),
         // Navigation and editing keys
         KeyName("return", code: 0x24), KeyName("tab", code: 0x30), space,
@@ -131,7 +133,7 @@ public enum KeyNames {
         KeyName("down", code: 0x7D), KeyName("up", code: 0x7E),
         // Function keys (kVK_F1 .. kVK_F20)
         f1, f2,
-        f3, KeyName("f4", code: 0x76, functionKey: true),
+        f3, f4,
         KeyName("f5", code: 0x60, functionKey: true), KeyName("f6", code: 0x61, functionKey: true),
         KeyName("f7", code: 0x62, functionKey: true), KeyName("f8", code: 0x64, functionKey: true),
         KeyName("f9", code: 0x65, functionKey: true), KeyName("f10", code: 0x6D, functionKey: true),
@@ -254,7 +256,8 @@ public struct KeyChord: Hashable, Sendable {
     }
 }
 
-/// A global shortcut owned by another part of SweetMX (App Search, Clipboard History, or Quick Scratchpad).
+/// A global shortcut owned by another part of SweetMX (App Search, Clipboard History,
+/// Quick Scratchpad, or World Clock).
 ///
 /// Shared between `HotkeyManager` and the window manager config validator so both enforce one
 /// conflict rule.
@@ -267,6 +270,7 @@ public struct ReservedShortcut: Equatable, Sendable {
         ReservedShortcut(chord: KeyChord(key: KeyNames.space, modifiers: .command), owner: "App Search"),
         ReservedShortcut(chord: KeyChord(key: KeyNames.space, modifiers: .option), owner: "Clipboard History"),
         ReservedShortcut(chord: KeyChord(key: KeyNames.period, modifiers: [.command, .option]), owner: "Quick Scratchpad"),
+        ReservedShortcut(chord: KeyChord(key: KeyNames.comma, modifiers: [.command, .option]), owner: "World Clock"),
     ]
 
     public init(chord: KeyChord, owner: String) {

@@ -1,0 +1,3 @@
+# Binding Opt+Cmd+, while World Clock owns it must name the conflict.
+[bindings]
+"Cmd+Opt+," = "zoom in"

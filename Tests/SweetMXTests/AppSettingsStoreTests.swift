@@ -3,6 +3,7 @@
 import Darwin
 import Foundation
 @testable import SweetMX
+import WMCore
 import WMPlatform
 import XCTest
 
@@ -31,7 +32,29 @@ final class AppSettingsStoreTests: XCTestCase {
         static let appShortcutKey = HotkeyManager.preferenceKey(for: .application)
         static let clipShortcutKey = HotkeyManager.preferenceKey(for: .clipboard)
         static let padShortcutKey = HotkeyManager.preferenceKey(for: .scratchpad)
+        static let clockShortcutKey = HotkeyManager.preferenceKey(for: .worldClock)
         static let unknownShortcut = "notARealPreset"
+        static let validWorldClockCities = ["istanbul", "bursa", "san-francisco", "new-york", "london"]
+        static let updatedWorldClockCities = ["istanbul", "san-francisco"]
+        static let maxWorldClockCities = [
+            "istanbul", "bursa", "san-francisco", "new-york", "london",
+            "tokyo", "berlin", "paris", "seoul", "sydney",
+        ]
+        static let overLimitWorldClockCities = maxWorldClockCities + ["oslo"]
+        static let duplicateWorldClockCities = ["istanbul", "bursa", "istanbul"]
+        static let validHomeCity = "istanbul"
+        static let updatedHomeCity = "san-francisco"
+        static let maxLengthCity = String(repeating: "a", count: AppSettingsSnapshot.Limit.maxWorldClockCitySlugLength)
+        static let oversizedCity = String(repeating: "a", count: AppSettingsSnapshot.Limit.maxWorldClockCitySlugLength + 1)
+        static let invalidWorldClockCityIDs = [
+            "", "-istanbul", "istanbul-", "-", "san--francisco", "Istanbul",
+            "san_francisco", "san francisco", "zurich!", "zürich", oversizedCity,
+        ]
+        static let legacyV1JSON = Data(
+            """
+            {"applicationShortcut":"commandSpace","clipboardCapturePaused":true,"version":1}
+            """.utf8
+        )
         static let bundleName = "SweetMXTest.app"
         static let symlinkBundleName = "SweetMXLink.app"
         static let plainFileName = "NotAnApp.txt"
@@ -74,6 +97,13 @@ final class AppSettingsStoreTests: XCTestCase {
     func testSnapshotRoundTripAndEmptyDefaults() throws {
         XCTAssertTrue(AppSettingsSnapshot.empty.isValid)
         XCTAssertFalse(AppSettingsSnapshot.empty.hasAnySetting)
+        XCTAssertNil(AppSettingsSnapshot.empty.worldClockShortcut)
+        XCTAssertNil(AppSettingsSnapshot.empty.worldClockCities)
+        XCTAssertNil(AppSettingsSnapshot.empty.worldClockHomeCity)
+
+        XCTAssertTrue(snapshot { $0.worldClockShortcut = HotkeyPreset.commandOptionComma.rawValue }.hasAnySetting)
+        XCTAssertTrue(snapshot { $0.worldClockCities = [] }.hasAnySetting)
+        XCTAssertTrue(snapshot { $0.worldClockHomeCity = Fixture.validHomeCity }.hasAnySetting)
 
         let populated = makePopulatedSnapshot()
         XCTAssertTrue(populated.isValid)
@@ -93,9 +123,10 @@ final class AppSettingsStoreTests: XCTestCase {
     func testSnapshotRejectsInvalidVersionShortcutsFrameDigestAndOversize() throws {
         var wrongVersion = AppSettingsSnapshot(
             version: AppSettingsSnapshot.currentVersion + 1, applicationShortcut: nil, clipboardShortcut: nil,
-            scratchpadShortcut: nil, scratchpadFrame: nil, clipboardCapturePaused: true, uninstallEnabled: nil,
-            windowManagerTiling: nil, gestureGuidanceShown: nil, updateCheckEnabled: nil,
-            rankingTrackingPaused: nil, launchAtLogin: nil, launchAtLoginBundleDigest: nil
+            scratchpadShortcut: nil, worldClockShortcut: nil, scratchpadFrame: nil, clipboardCapturePaused: true,
+            uninstallEnabled: nil, windowManagerTiling: nil, gestureGuidanceShown: nil, updateCheckEnabled: nil,
+            rankingTrackingPaused: nil, worldClockCities: nil, worldClockHomeCity: nil, launchAtLogin: nil,
+            launchAtLoginBundleDigest: nil
         )
         XCTAssertFalse(wrongVersion.isValid)
         XCTAssertNil(wrongVersion.encode())
@@ -114,6 +145,78 @@ final class AppSettingsStoreTests: XCTestCase {
         XCTAssertNil(AppSettingsSnapshot.decode(from: Data(repeating: 0x20, count: AppSettingsSnapshot.Limit.maxBytes + 1)))
         wrongVersion.clipboardCapturePaused = nil
         XCTAssertNil(try AppSettingsSnapshot.decode(from: JSONEncoder().encode(wrongVersion)))
+    }
+
+    func testWorldClockBackwardsCompatibleV1DecodeAndCityValidation() throws {
+        let legacy = try XCTUnwrap(AppSettingsSnapshot.decode(from: Fixture.legacyV1JSON))
+        XCTAssertEqual(legacy.version, AppSettingsSnapshot.currentVersion)
+        XCTAssertEqual(legacy.applicationShortcut, HotkeyPreset.commandSpace.rawValue)
+        XCTAssertEqual(legacy.clipboardCapturePaused, true)
+        XCTAssertNil(legacy.worldClockShortcut)
+        XCTAssertNil(legacy.worldClockCities)
+        XCTAssertNil(legacy.worldClockHomeCity)
+
+        for validCity in Fixture.validWorldClockCities + ["a", "city-2", Fixture.maxLengthCity] {
+            XCTAssertTrue(AppSettingsSnapshot.isValidWorldClockCityID(validCity), validCity)
+        }
+        for invalidCity in Fixture.invalidWorldClockCityIDs {
+            XCTAssertFalse(AppSettingsSnapshot.isValidWorldClockCityID(invalidCity), invalidCity)
+            let badHome = snapshot { $0.worldClockHomeCity = invalidCity }
+            XCTAssertFalse(badHome.isValid)
+            XCTAssertNil(badHome.encode())
+            let badList = snapshot { $0.worldClockCities = [Fixture.validHomeCity, invalidCity] }
+            XCTAssertFalse(badList.isValid)
+            XCTAssertNil(badList.encode())
+        }
+
+        let maxList = snapshot { $0.worldClockCities = Fixture.maxWorldClockCities }
+        XCTAssertTrue(maxList.isValid)
+        XCTAssertEqual(try AppSettingsSnapshot.decode(from: XCTUnwrap(maxList.encode())), maxList)
+
+        let emptyList = snapshot { $0.worldClockCities = [] }
+        XCTAssertTrue(emptyList.isValid)
+        XCTAssertEqual(try AppSettingsSnapshot.decode(from: XCTUnwrap(emptyList.encode())), emptyList)
+
+        for invalidCities in [Fixture.overLimitWorldClockCities, Fixture.duplicateWorldClockCities] {
+            let invalid = snapshot { $0.worldClockCities = invalidCities }
+            XCTAssertFalse(invalid.isValid)
+            XCTAssertNil(invalid.encode())
+            XCTAssertNil(try AppSettingsSnapshot.decode(from: JSONEncoder().encode(invalid)))
+        }
+
+        let duplicateWithClock = snapshot {
+            $0.applicationShortcut = HotkeyPreset.commandSpace.rawValue
+            $0.clipboardShortcut = HotkeyPreset.optionSpace.rawValue
+            $0.scratchpadShortcut = HotkeyPreset.commandOptionPeriod.rawValue
+            $0.worldClockShortcut = HotkeyPreset.commandOptionPeriod.rawValue
+        }
+        XCTAssertFalse(duplicateWithClock.isValid)
+        XCTAssertNil(duplicateWithClock.encode())
+    }
+
+    func testWorldClockHotkeyPresetsAndReservedShortcuts() {
+        XCTAssertEqual(HotkeyMode.worldClock.defaultPreset, .commandOptionComma)
+        XCTAssertEqual(HotkeyMode.worldClock.fallbackPreset, .commandF4)
+        XCTAssertEqual(HotkeyMode.worldClock.displayName, "World Clock")
+
+        XCTAssertEqual(HotkeyPreset.commandOptionComma.keyChord, KeyChord(key: KeyNames.comma, modifiers: [.command, .option]))
+        XCTAssertEqual(HotkeyPreset.controlOptionComma.keyChord, KeyChord(key: KeyNames.comma, modifiers: [.control, .option]))
+        XCTAssertEqual(HotkeyPreset.commandF4.keyChord, KeyChord(key: KeyNames.f4, modifiers: .command))
+        XCTAssertEqual(HotkeyPreset.controlOptionF4.keyChord, KeyChord(key: KeyNames.f4, modifiers: [.control, .option]))
+        XCTAssertEqual(HotkeyPreset.commandOptionComma.keyChord.displayName, "Opt+Cmd+,")
+        XCTAssertEqual(HotkeyPreset.commandF4.keyChord.displayName, "Cmd+F4")
+
+        XCTAssertEqual(KeyNames.all.filter { $0 == KeyNames.comma }, [KeyNames.comma])
+        XCTAssertEqual(KeyNames.all.filter { $0 == KeyNames.f4 }, [KeyNames.f4])
+
+        let expectedReserved = ReservedShortcut(
+            chord: KeyChord(key: KeyNames.comma, modifiers: [.command, .option]),
+            owner: HotkeyMode.worldClock.displayName
+        )
+        XCTAssertTrue(ReservedShortcut.defaults.contains(expectedReserved))
+
+        let manager = HotkeyManager(preferences: preferences, callback: { _ in })
+        XCTAssertTrue(manager.reservedShortcuts().contains(expectedReserved))
     }
 
     func testBundlePathDigestCanonicalizesSymlinksAndRejectsNonBundles() throws {
@@ -146,6 +249,7 @@ final class AppSettingsStoreTests: XCTestCase {
         XCTAssertEqual(preferences.string(forKey: Fixture.appShortcutKey), saved.applicationShortcut)
         XCTAssertEqual(preferences.string(forKey: Fixture.clipShortcutKey), saved.clipboardShortcut)
         XCTAssertEqual(preferences.string(forKey: Fixture.padShortcutKey), saved.scratchpadShortcut)
+        XCTAssertEqual(preferences.string(forKey: Fixture.clockShortcutKey), saved.worldClockShortcut)
         XCTAssertEqual(preferences.data(forKey: ScratchpadFrame.preferenceKey).flatMap(ScratchpadFrame.decode), Fixture.validFrame)
         XCTAssertEqual(preferences.object(forKey: ClipboardManager.capturePausedKey) as? Bool, true)
         XCTAssertEqual(preferences.object(forKey: UninstallSettings.preferenceKey) as? Bool, true)
@@ -153,6 +257,8 @@ final class AppSettingsStoreTests: XCTestCase {
         XCTAssertEqual(preferences.object(forKey: GestureCoordinator.guidanceShownKey) as? Bool, true)
         XCTAssertEqual(preferences.object(forKey: UpdateController.enabledPreferenceKey) as? Bool, false)
         XCTAssertEqual(preferences.object(forKey: AppUsageStore.trackingPausedKey) as? Bool, true)
+        XCTAssertEqual(preferences.stringArray(forKey: WorldClockDefaultsKey.cities), Fixture.validWorldClockCities)
+        XCTAssertEqual(preferences.string(forKey: WorldClockDefaultsKey.homeCity), Fixture.validHomeCity)
         XCTAssertEqual(store.launchAtLoginIntent.enabled, true)
         XCTAssertEqual(store.launchAtLoginIntent.bundleDigest, Fixture.validDigest)
     }
@@ -224,6 +330,98 @@ final class AppSettingsStoreTests: XCTestCase {
         XCTAssertEqual(persisted.applicationShortcut, HotkeyPreset.commandF1.rawValue)
         XCTAssertNil(persisted.clipboardShortcut)
         XCTAssertEqual(persisted.scratchpadShortcut, HotkeyPreset.commandOptionPeriod.rawValue)
+    }
+
+    func testFourShortcutDistinctnessAndWorldClockDefaultsValidation() throws {
+        try writePrivateSnapshot(snapshot {
+            $0.applicationShortcut = HotkeyPreset.commandSpace.rawValue
+            $0.clipboardShortcut = HotkeyPreset.optionSpace.rawValue
+            $0.scratchpadShortcut = HotkeyPreset.commandOptionPeriod.rawValue
+            $0.worldClockShortcut = HotkeyPreset.commandOptionComma.rawValue
+        })
+
+        // Slot 2 claims commandF4 first, so a duplicate commandF4 in slot 3 drops cleanly.
+        preferences.set(HotkeyPreset.commandF4.rawValue, forKey: Fixture.padShortcutKey)
+        preferences.set(HotkeyPreset.commandF4.rawValue, forKey: Fixture.clockShortcutKey)
+        makeStore().bootstrap()
+
+        let deduplicated = try XCTUnwrap(readDiskSnapshot())
+        XCTAssertTrue(deduplicated.isValid)
+        XCTAssertEqual(deduplicated.scratchpadShortcut, HotkeyPreset.commandF4.rawValue)
+        XCTAssertNil(deduplicated.worldClockShortcut)
+
+        // Invalid disk and defaults World Clock arrays/slugs must fail closed to nil in reconciler.
+        preferences.removePersistentDomain(forName: suiteName)
+        preferences.set(Fixture.overLimitWorldClockCities, forKey: WorldClockDefaultsKey.cities)
+        preferences.set("Invalid City", forKey: WorldClockDefaultsKey.homeCity)
+        let invalidBase = snapshot {
+            $0.worldClockCities = Fixture.duplicateWorldClockCities
+            $0.worldClockHomeCity = "-bad"
+        }
+        let reconciled = AppSettingsReconciler(preferences: preferences).reconcile(base: invalidBase, replayFromDisk: true)
+        XCTAssertNil(reconciled.snapshot.worldClockCities)
+        XCTAssertNil(reconciled.snapshot.worldClockHomeCity)
+        XCTAssertTrue(reconciled.snapshot.isValid)
+
+        // Non-string arrays in defaults also fail closed to nil via stringArray(forKey:).
+        preferences.set([1, 2, 3], forKey: WorldClockDefaultsKey.cities)
+        let nonStringReconciled = AppSettingsReconciler(preferences: preferences).reconcile(base: .empty, replayFromDisk: false)
+        XCTAssertNil(nonStringReconciled.snapshot.worldClockCities)
+
+        // Argument-domain override on worldClockShortcut defers replay and protects disk shortcut against collision.
+        preferences.setVolatileDomain(
+            [Fixture.clockShortcutKey: HotkeyPreset.controlOptionF4.rawValue],
+            forName: UserDefaults.argumentDomain
+        )
+        preferences.set(HotkeyPreset.commandOptionComma.rawValue, forKey: Fixture.padShortcutKey)
+        let baseWithClock = snapshot {
+            $0.scratchpadShortcut = HotkeyPreset.commandOptionPeriod.rawValue
+            $0.worldClockShortcut = HotkeyPreset.commandOptionComma.rawValue
+        }
+        let argReconciled = AppSettingsReconciler(preferences: preferences).reconcile(base: baseWithClock, replayFromDisk: true)
+        XCTAssertTrue(argReconciled.deferredReplay)
+        XCTAssertEqual(argReconciled.snapshot.worldClockShortcut, HotkeyPreset.commandOptionComma.rawValue)
+        XCTAssertEqual(argReconciled.snapshot.scratchpadShortcut, HotkeyPreset.commandOptionPeriod.rawValue)
+        preferences.setVolatileDomain(savedArgumentDomain, forName: UserDefaults.argumentDomain)
+    }
+
+    func testWorldClockCitiesAndHomeCityRoundTripAndDeletion() throws {
+        do {
+            let store = makeStore()
+            store.bootstrap()
+
+            preferences.set(Fixture.validWorldClockCities, forKey: WorldClockDefaultsKey.cities)
+            preferences.set(Fixture.validHomeCity, forKey: WorldClockDefaultsKey.homeCity)
+            preferences.set(HotkeyPreset.controlOptionF4.rawValue, forKey: Fixture.clockShortcutKey)
+            store.syncFromDefaultsAndSave()
+
+            let saved = try XCTUnwrap(readDiskSnapshot())
+            XCTAssertEqual(saved.worldClockCities, Fixture.validWorldClockCities)
+            XCTAssertEqual(saved.worldClockHomeCity, Fixture.validHomeCity)
+            XCTAssertEqual(saved.worldClockShortcut, HotkeyPreset.controlOptionF4.rawValue)
+
+            // Updating homeCity persists the new valid slug cleanly.
+            preferences.set(Fixture.updatedHomeCity, forKey: WorldClockDefaultsKey.homeCity)
+            store.syncFromDefaultsAndSave()
+            let changedHome = try XCTUnwrap(readDiskSnapshot())
+            XCTAssertEqual(changedHome.worldClockHomeCity, Fixture.updatedHomeCity)
+        }
+
+        // Full domain reset between launches (prior store torn down) replays World Clock values from disk.
+        preferences.removePersistentDomain(forName: suiteName)
+        makeStore().bootstrap()
+        XCTAssertEqual(preferences.stringArray(forKey: WorldClockDefaultsKey.cities), Fixture.validWorldClockCities)
+        XCTAssertEqual(preferences.string(forKey: WorldClockDefaultsKey.homeCity), Fixture.updatedHomeCity)
+        XCTAssertEqual(preferences.string(forKey: Fixture.clockShortcutKey), HotkeyPreset.controlOptionF4.rawValue)
+
+        // Single-key deletion with syncedMarkerKey present deletes homeCity without replaying disk.
+        preferences.removeObject(forKey: WorldClockDefaultsKey.homeCity)
+        preferences.set(Fixture.updatedWorldClockCities, forKey: WorldClockDefaultsKey.cities)
+        makeStore().bootstrap()
+        XCTAssertNil(preferences.object(forKey: WorldClockDefaultsKey.homeCity))
+        let updated = try XCTUnwrap(readDiskSnapshot())
+        XCTAssertNil(updated.worldClockHomeCity)
+        XCTAssertEqual(updated.worldClockCities, Fixture.updatedWorldClockCities)
     }
 
     func testDefaultsNotificationAndRecordLaunchAtLoginPersistUpdates() throws {
@@ -382,6 +580,7 @@ final class AppSettingsStoreTests: XCTestCase {
         snapshot.applicationShortcut = HotkeyPreset.commandSpace.rawValue
         snapshot.clipboardShortcut = HotkeyPreset.optionSpace.rawValue
         snapshot.scratchpadShortcut = HotkeyPreset.commandOptionPeriod.rawValue
+        snapshot.worldClockShortcut = HotkeyPreset.commandOptionComma.rawValue
         snapshot.scratchpadFrame = Fixture.validFrame
         snapshot.clipboardCapturePaused = true
         snapshot.uninstallEnabled = true
@@ -389,6 +588,8 @@ final class AppSettingsStoreTests: XCTestCase {
         snapshot.gestureGuidanceShown = true
         snapshot.updateCheckEnabled = false
         snapshot.rankingTrackingPaused = true
+        snapshot.worldClockCities = Fixture.validWorldClockCities
+        snapshot.worldClockHomeCity = Fixture.validHomeCity
         snapshot.launchAtLogin = true
         snapshot.launchAtLoginBundleDigest = Fixture.validDigest
         return snapshot
