@@ -3,7 +3,8 @@
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
 SweetMX is a minimal macOS launcher for app search, clipboard history, a
-floating Quick Scratchpad, and tiling window management.
+floating Quick Scratchpad, a day/night World Clock, and tiling window
+management.
 
 ## Install
 
@@ -28,9 +29,9 @@ To remove that data too, run `brew uninstall --zap --cask sweetmx`.
 2. Open the disk image and drag SweetMX to the Applications folder.
 3. Open SweetMX from Applications. Its icon shows in the menu bar.
 4. Press `Cmd+Space` to search apps, `Opt+Space` to open the clipboard
-   history, or `Cmd+Opt+.` to toggle the floating Quick Scratchpad. If
-   Spotlight uses `Cmd+Space`, choose a different preset under **Global
-   Shortcuts** in the SweetMX menu.
+   history, `Cmd+Opt+.` to toggle the floating Quick Scratchpad, or `Cmd+Opt+,`
+   to open World Clock. If Spotlight uses `Cmd+Space`, choose a different preset
+   under **Global Shortcuts** in the SweetMX menu.
 5. Grant the paste permission when macOS asks for it. SweetMX needs it to
    paste a clip into the app in front.
 
@@ -145,8 +146,8 @@ and `make profile-app`.
 ## Features
 
 - **Global shortcuts:** Open App Search (`Cmd+Space`), Clipboard History
-  (`Opt+Space`), and Quick Scratchpad (`Cmd+Opt+.`), or switch presets under
-  **Global Shortcuts** in the menu bar.
+  (`Opt+Space`), Quick Scratchpad (`Cmd+Opt+.`), and World Clock (`Cmd+Opt+,`),
+  or switch presets under **Global Shortcuts** in the menu bar.
 - **App Search:** Fuzzy-searches installed apps and launches or focuses running
   apps (switching workspaces when the Window Manager is active).
 - **Clipboard History:** Captures copied text and PNG/TIFF images (`Opt+Space`)
@@ -155,6 +156,10 @@ and `make profile-app`.
 - **Quick Scratchpad:** Floating Liquid Glass Markdown to-do pad (`Cmd+Opt+.`)
   with live formatting, interactive checkboxes, and private `0600` storage. See
   [docs/SCRATCHPAD.md](docs/SCRATCHPAD.md).
+- **World Clock:** Floating Liquid Glass day/night world map (`Cmd+Opt+,`) with
+  live solar terminator, up to `10` pinned cities, timezone search, Home city
+  override, and a `15`-minute preview slider. See
+  [docs/WORLD-CLOCK.md](docs/WORLD-CLOCK.md).
 - **App Uninstall:** Press `Cmd+U` (or right-click → **Uninstall…**) in app
   search to move an app and chosen `~/Library` files to Trash. See
   [docs/UNINSTALL.md](docs/UNINSTALL.md).
@@ -171,7 +176,7 @@ and `make profile-app`.
 ## Project Structure
 
 - `Sources/SweetMX/` - `@MainActor` app shell, launcher UI, search, settings,
-  clipboard, scratchpad, uninstall, updates, and WM bridge.
+  clipboard, scratchpad, world clock, uninstall, updates, and WM bridge.
 - `Sources/WMCore/` - Foundation-only window manager state, reducer, layout
   math, session replay, and TOML config parser.
 - `Sources/WMPlatform/` - Nonisolated Accessibility engine, display topology,

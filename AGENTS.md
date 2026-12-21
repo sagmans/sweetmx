@@ -1,10 +1,11 @@
 # AGENTS.md
 
 SweetMX: a macOS 26+ (`Swift 6.2`, Swift 6 mode) launcher (App Search,
-Clipboard History, Quick Scratchpad, App Uninstall) and optional multi-display
-tiling window manager (off by default; configured in
+Clipboard History, Quick Scratchpad, World Clock, App Uninstall) and optional
+multi-display tiling window manager (off by default; configured in
 `~/Library/Application Support/SweetMX/window-manager.toml`). Requires full
-Xcode 26+ for `make bundle`, `make icons`, `make install`, and `make profile-trace`.
+Xcode 26+ for `make bundle`, `make icons`, `make install`, and
+`make profile-trace`.
 
 ## Targets
 
@@ -38,6 +39,7 @@ links are absent from Release builds.
 | App Search & Ranking | `Sources/SweetMX/Search/`, `Sources/SweetMX/UI/AppRanking*`, `Sources/SweetMX/Shell/AppRankingWindowController.swift` | [docs/SEARCH-RANKING.md](docs/SEARCH-RANKING.md) |
 | Clipboard History | `Sources/SweetMX/Clipboard/`, `Sources/SweetMX/UI/` | [docs/CLIPBOARD.md](docs/CLIPBOARD.md) |
 | Quick Scratchpad | `Sources/SweetMX/Scratchpad/` (`Dogfood/` `#if DEBUG`) | [docs/SCRATCHPAD.md](docs/SCRATCHPAD.md), [docs/SCRATCHPAD-DOGFOOD.md](docs/SCRATCHPAD-DOGFOOD.md) |
+| World Clock | `Sources/SweetMX/WorldClock/`, `scripts/generate-world-clock-data.py` | [docs/WORLD-CLOCK.md](docs/WORLD-CLOCK.md) |
 | App Uninstall | `Sources/SweetMX/Uninstall/`, `Sources/SweetMX/Protocols/`, `Sources/SweetMX/System/` | [docs/UNINSTALL.md](docs/UNINSTALL.md) |
 | Window Manager | `Sources/SweetMX/WindowManager/`, `Sources/WMCore/`, `Sources/WMPlatform/`, `Resources/window-manager.example.toml` | [docs/WINDOW-MANAGER.md](docs/WINDOW-MANAGER.md) |
 | Testing, Dogfood & Performance | `Tests/`, `scripts/wm-live/`, `scripts/` | [docs/TESTING.md](docs/TESTING.md), [docs/TESTING-AUTHORING.md](docs/TESTING-AUTHORING.md), [docs/WM-TESTING.md](docs/WM-TESTING.md), [docs/PERFORMANCE.md](docs/PERFORMANCE.md) |
