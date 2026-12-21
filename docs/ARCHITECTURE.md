@@ -43,7 +43,8 @@ routes to the isolated dogfood runner instead of `AppDelegate`.
    and clipboard loading in parallel.
 4. **Hotkeys, login item, and menu:** Bind global shortcuts with WM conflict
    checks, reconcile `LoginItemMenu` (`SMAppService.mainApp`), and install the
-   status bar menu. `ScratchpadController` initializes lazily on first open.
+   status bar menu. `ScratchpadController` and
+   `AppRankingWindowController` initialize lazily on first open.
 5. **Window manager:** Attach `#if DEBUG` control-socket hooks and start
    `WindowManagerController` if tiling is enabled.
 6. **Update checks:** Start `UpdateController` last (after `AppSettingsStore`
@@ -59,7 +60,8 @@ even when tiling is off:
    displays.
 2. Stop `UpdateController` and unregister global shortcuts via `HotkeyManager`.
 3. Flush Quick Scratchpad edits and geometry before syncing `AppSettingsStore`
-   from `UserDefaults`, then flush clipboard history and recent app launches.
+   from `UserDefaults`, then flush clipboard history, app-ranking picks, and
+   recent app launches.
 
 ## Durable App Settings
 
@@ -94,7 +96,7 @@ and protocols below coordinators and views:
 | `Sources/SweetMX/Protocols/` & `System/` | Protocol seams above AppKit/Foundation globals; `FileSystemProtocol` owns local/standardized URL and ancestor symlink checks |
 | `Sources/SweetMX/Settings/` | Pure `AppSettingsSnapshot` and `AppSettingsReconciler` below `AppSettingsStore` (`PrivateFileStore`) |
 | `Sources/SweetMX/Updates/` | Strict `ReleaseVersion` and zero-body `HEAD` `UpdateFetcher.swift` below `InstallSource` (reusing `HomebrewReceipt.findCaskToken`), `UpdateController`, and `UpdateMenu` |
-| `Sources/SweetMX/Search/` | Pure `FuzzyMatcher` and scan roots below FSEvents monitoring, `ApplicationIndexer`, locked `SearchService`, and `RecentApplicationsStore` |
+| `Sources/SweetMX/Search/` | Pure `FuzzyMatcher` (`MatchTier`) and scan roots below FSEvents monitoring, `ApplicationIndexer`, locked `SearchService`, `RecentApplicationsStore`, and `AppUsageSnapshot`/`AppUsageStore` (`PrivateFileStore`, [SEARCH-RANKING.md](SEARCH-RANKING.md)) |
 | `Sources/SweetMX/Clipboard/` | Retention limits and external SHA-256 image storage below `ClipboardHistoryStore`, `@MainActor ClipboardManager`, and replay ([CLIPBOARD.md](CLIPBOARD.md)) |
 | `Sources/SweetMX/Scratchpad/` | Pure UTF-16 `Markdown*` parsers below TextKit 1 viewport styling, `.string`-only pasteboard isolation, `ScratchpadStore`, and `#if DEBUG` `Dogfood/` ([SCRATCHPAD.md](SCRATCHPAD.md)) |
 | `Sources/SweetMX/{Models,Shell,UI}/` | Observable mode models and per-row selection flags below `LauncherController` (`LauncherPanel`) and SwiftUI views |
@@ -109,6 +111,7 @@ All durable user files live under `~/Library/Application Support/SweetMX/`
 | Path | Format & Limits | Permissions / Store | Owner |
 | --- | --- | --- | --- |
 | `app-settings.json` | JSON v1 (`<= 64 KiB`) | `0700`/`0600` (`PrivateFileStore`) | `AppSettingsStore` |
+| `app_usage.json` | JSON v1 (`<= 128 KiB`, `<= 500` entries, `5 s` pick coalesce) | `0700`/`0600` (`PrivateFileStore`) | `AppUsageStore` |
 | `clipboard_history.json` | JSON (`<= 64 MiB` read) | `0700`/`0600` (`writePrivateFile`) | `ClipboardHistoryStore` |
 | `clipboard_images/<UUID>` | Raw image bytes (`<= 8 MiB` each), SHA-256 verified | `0700` dir, `0600` files | `ClipboardImageStore` |
 | `scratchpad.md` | UTF-8 Markdown (`<= 512 KiB`) | `0700`/`0600` (`PrivateFileStore`) | `ScratchpadStore` |
@@ -127,6 +130,7 @@ All durable user files live under `~/Library/Application Support/SweetMX/`
 | `GlobalShortcut.clipboard` | `String` preset | Yes | Clipboard History global shortcut preset |
 | `GlobalShortcut.scratchpad` | `String` preset | Yes | Quick Scratchpad global shortcut preset |
 | `Scratchpad.frame` | `Data` JSON | Yes | Normalized `(relX, relY, width, height)` geometry |
+| `AppRanking.trackingPaused` | `Bool` | Yes | Pauses search pick-frequency recording across launches |
 | `ClipboardCapturePaused` | `Bool` | Yes | Persists clipboard capture pause across launches |
 | `Uninstall.enabled` | `Bool` | Yes | Enables `Cmd+U` / **Uninstall…** in app search |
 | `WindowManager.tiling` | `Bool` | Yes | Enables tiling window manager on launch |

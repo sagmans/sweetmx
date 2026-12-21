@@ -7,6 +7,8 @@ Companion guides:
 
 - [ARCHITECTURE.md](ARCHITECTURE.md) — SwiftPM targets, actor isolation, and
   source layout
+- [SEARCH-RANKING.md](SEARCH-RANKING.md) — 4-tier matching, 30-day decay
+  frecency, pick isolation, and private ranking storage
 - [WM-TESTING.md](WM-TESTING.md) — window manager scenarios, 100k fuzzing,
   control socket, and live desktop checks
 - [TESTING-AUTHORING.md](TESTING-AUTHORING.md) — dependency seams,
@@ -43,9 +45,9 @@ make scratchpad-dogfood           # Isolated Quick Scratchpad real-app suite
 
 | Area | Coverage |
 | --- | --- |
-| Search & Indexing | `FuzzyMatcher`, `ApplicationIndexer` roots/recents/deduplication, `SearchService` ranking, and end-to-end search flow |
+| Search & Indexing | `FuzzyMatcher`, `ApplicationIndexer` roots/recents/deduplication, baseline `SearchService` scoring (`SearchServiceTests.swift`), plus weighted `SearchService` probe in `SweetMXBenchmarks` |
 | Clipboard | Capture pace, limits, privacy filters, `ClipboardHistoryStore` atomic persistence/images, search ranking, and restart flow |
-| Settings & File Safety | `AppSettingsStore` / `AppSettingsSnapshot` v1 schema, defaults sync, corrupt/unsafe FSM (`AppSettingsStoreTests.swift`) |
+| Settings & File Safety | `AppSettingsStore` / `AppSettingsSnapshot` v1 schema (including `AppRanking.trackingPaused` replay), defaults sync, corrupt/unsafe FSM (`AppSettingsStoreTests.swift`) |
 | Quick Scratchpad | UTF-16 `MarkdownSyntax` fences, `http`/`https` link allowlist, checkbox edits, and subtree clear |
 | Window Manager & Gestures | `FocusTracker` grace/bounce/close recovery, fail-closed `Touch` loader, gesture latch rules, and system conflict checks |
 | Launcher UI, Snapshots & A11y | `LauncherModel` modes/selection (`LauncherTestHarness`), panel key routing (`Cmd+U`), light/dark `SnapshotTests`, and VoiceOver labels/controls (`AccessibilityTests`) |

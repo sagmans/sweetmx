@@ -34,7 +34,8 @@ links are absent from Release builds.
 
 | Domain | Codebase | Authoritative Doc |
 | --- | --- | --- |
-| App, Launcher, Search, Settings & Updates | `Sources/SweetMX/` (core shell, models, search, settings, `Updates/`, UI, seams) | [README.md](README.md), [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) |
+| App, Launcher, Settings & Updates | `Sources/SweetMX/` (core shell, models, settings, `Updates/`, UI, seams) | [README.md](README.md), [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) |
+| App Search & Ranking | `Sources/SweetMX/Search/`, `Sources/SweetMX/UI/AppRanking*`, `Sources/SweetMX/Shell/AppRankingWindowController.swift` | [docs/SEARCH-RANKING.md](docs/SEARCH-RANKING.md) |
 | Clipboard History | `Sources/SweetMX/Clipboard/`, `Sources/SweetMX/UI/` | [docs/CLIPBOARD.md](docs/CLIPBOARD.md) |
 | Quick Scratchpad | `Sources/SweetMX/Scratchpad/` (`Dogfood/` `#if DEBUG`) | [docs/SCRATCHPAD.md](docs/SCRATCHPAD.md), [docs/SCRATCHPAD-DOGFOOD.md](docs/SCRATCHPAD-DOGFOOD.md) |
 | App Uninstall | `Sources/SweetMX/Uninstall/`, `Sources/SweetMX/Protocols/`, `Sources/SweetMX/System/` | [docs/UNINSTALL.md](docs/UNINSTALL.md) |
@@ -93,7 +94,7 @@ links are absent from Release builds.
 | Scratchpad dogfood | `make scratchpad-dogfood` | Isolated `#if DEBUG` run; needs Retina display + Screen Recording |
 | Release binary check | `make release-check` | Fails if `#if DEBUG` control or dogfood symbols ship |
 | Performance gate | `make benchmark`, `make benchmark-windows` | `benchmark-windows` adds real-window timing |
-| Style & script checks | `make format`, `make format-check`, `make lint`, `make lint-scripts`, `make check-comments`, `make cask-check` | Cover `Package.swift`, `Sources/`, `Tests/`, `scripts/wm-live/probe.swift`, scripts, hooks, comments, and cask template |
+| Style & script checks | `make format`, `make format-check`, `make lint`, `make lint-scripts`, `make check-comments`, `make check-legacy-names`, `make cask-check` | Cover `Package.swift`, `Sources/`, `Tests/`, `scripts/wm-live/probe.swift`, scripts, hooks, comments, legacy names, and cask template |
 | Dependency, SAST & duplication | `make audit-swift-dependencies`, `make swift-sast`, `make duplication` | Advisory lookup, `.semgrep-swift.yml`, production duplication |
 
 ## Git Hooks & Tool Pins
@@ -113,8 +114,9 @@ scanners listed in `.githooks/lib/checks`):
 - **`pre-push`:** Per-commit verification (signature, DCO, message, secret scan),
   followed on each pushed tip by generic workflow/dependency/SAST/complexity
   checks and `.githooks/pre-push.d/10-swift-test` (`format-check`, `lint`,
-  `lint-scripts`, `check-comments`, `cask-check`, `audit-swift-dependencies`, `swift-sast`,
-  `duplication`, `swift build`, `make test release-check benchmark`).
+  `lint-scripts`, `check-comments`, `check-legacy-names`, `cask-check`,
+  `audit-swift-dependencies`, `swift-sast`, `duplication`, `swift build`,
+  `make test release-check benchmark`).
 - **Tool pin sync:** Keep `mise.toml` tool pins synced with `--minversion` in
   `.swiftformat` and `swiftlint_version` in `.swiftlint.yml`; pin checks
   require `uv`-managed Python `>=3.11` (offline TOML parsing), `brew`
