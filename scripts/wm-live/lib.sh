@@ -56,6 +56,9 @@ bin_dir=''
 
 app_pid=''
 window_pid=''
+# Assigned by setup_six_windows_and_zoom_b for sourced live check modules.
+# shellcheck disable=SC2034
+wm_live_original_frames=''
 # Every process a check started, so the exit trap ends them all, by ID.
 started_pids=()
 # Scratch processes with unsaved documents (such as TextEdit) that must be
@@ -199,6 +202,23 @@ tile() {
 	ctl scope "$@" >/dev/null || fail 'the scope was refused' || return 1
 	ctl on >"$scratch/query.json" || fail 'tiling did not start' || return 1
 	jq '[.displays[].screen]' "$scratch/query.json" >"$scratch/displays.json"
+}
+
+# setup_six_windows_and_zoom_b: opens 6 helper windows, launches SweetMX, sends
+# windows to workspaces A and B, focuses B, and zooms in. Sets `wm_live_original_frames`.
+setup_six_windows_and_zoom_b() {
+	start_windows --count 6 || return 1
+	# shellcheck disable=SC2034  # exported into caller shell for frame restoration checks
+	wm_live_original_frames=$(probe frames "$window_pid") || return 1
+	start_app && tile "$window_pid" || return 1
+	[[ $(tiled_count) -eq 6 ]] || fail "expected 6 tiled windows, saw $(tiled_count)" || return 1
+
+	ctl 'do' send A >/dev/null || return 1
+	ctl 'do' send A >/dev/null || return 1
+	ctl 'do' send B >/dev/null || return 1
+	ctl 'do' send B >/dev/null || return 1
+	ctl 'do' send B >/dev/null || return 1
+	ctl 'do' goto B >"$scratch/query.json" || return 1
 }
 
 # query: the build's state, into query.json.

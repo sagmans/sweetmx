@@ -25,20 +25,11 @@ readonly RELOADED_GAP=12
 # frame on screen and wm-rescue.json is cleaned up. Uses row-1 workspaces A and B
 # so the check behaves identically on single- and multi-monitor Macs.
 check_sigkill_multi_workspace_rescue() {
-	local original hidden_original rescue_path rescue_dir dir_mode file_mode
+	local original hidden_original rescue_path rescue_dir dir_mode file_mode wm_live_original_frames=''
 	rescue_path="$scratch/$SIMULATED_HOME/$WM_RESCUE_RELPATH"
 	rescue_dir=$(dirname "$rescue_path")
-	start_windows --count 6 || return 1
-	original=$(probe frames "$window_pid") || return 1
-	start_app && tile "$window_pid" || return 1
-	[[ $(tiled_count) -eq 6 ]] || fail "expected 6 tiled windows, saw $(tiled_count)" || return 1
-
-	ctl 'do' send A >/dev/null || return 1
-	ctl 'do' send A >/dev/null || return 1
-	ctl 'do' send B >/dev/null || return 1
-	ctl 'do' send B >/dev/null || return 1
-	ctl 'do' send B >/dev/null || return 1
-	ctl 'do' goto B >"$scratch/query.json" || return 1
+	setup_six_windows_and_zoom_b || return 1
+	original="$wm_live_original_frames"
 	ctl 'do' zoom in >"$scratch/query.json" || return 1
 	[[ $(tiled_count) -eq 1 ]] || fail 'zoom in on workspace B did not leave 1 visible window' || return 1
 	! all_on_screen "$window_pid" || fail 'expected hidden windows across 3 workspaces before SIGKILL' || return 1

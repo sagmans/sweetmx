@@ -69,18 +69,7 @@ final class WorldClockPanelKeyRoutingTests: XCTestCase {
         modifiers: NSEvent.ModifierFlags = [],
         isARepeat: Bool = false
     ) throws -> NSEvent {
-        try XCTUnwrap(NSEvent.keyEvent(
-            with: .keyDown,
-            location: .zero,
-            modifierFlags: modifiers,
-            timestamp: 0,
-            windowNumber: 0,
-            context: nil,
-            characters: characters,
-            charactersIgnoringModifiers: characters,
-            isARepeat: isARepeat,
-            keyCode: code
-        ))
+        try PanelKeyFixture.keyDown(code, characters: characters, modifiers: modifiers, isARepeat: isARepeat)
     }
 
     func testLayeredEscapeViaPanelSendEvent() throws {
@@ -103,17 +92,7 @@ final class WorldClockPanelKeyRoutingTests: XCTestCase {
 
     func testEscapeDefersToInputMethodWhileComposing() throws {
         controller.show()
-        let textView = NSTextView(frame: NSRect(x: 0, y: 0, width: 120, height: 24))
-        let container = NSView(frame: NSRect(x: 0, y: 0, width: 120, height: 24))
-        container.addSubview(textView)
-        controller.panel.contentView = container
-        XCTAssertTrue(controller.panel.makeFirstResponder(textView))
-        textView.setMarkedText(
-            "あ",
-            selectedRange: NSRange(location: 0, length: 1),
-            replacementRange: NSRange(location: NSNotFound, length: 0)
-        )
-        XCTAssertTrue(textView.hasMarkedText())
+        let textView = try PanelKeyFixture.focusMarkedTextView(in: controller.panel)
 
         try controller.panel.sendEvent(keyEvent(LauncherKeyCode.escape))
         XCTAssertTrue(controller.isVisible, "sendEvent must leave Esc to IME during composition")
@@ -170,17 +149,7 @@ final class WorldClockPanelKeyRoutingTests: XCTestCase {
         XCTAssertEqual(controller.model.searchFocusNonce, initialNonce + 1)
 
         // Defer `⌘F` while IME composition holds active marked text on the first responder.
-        let textView = NSTextView(frame: NSRect(x: 0, y: 0, width: 120, height: 24))
-        let container = NSView(frame: NSRect(x: 0, y: 0, width: 120, height: 24))
-        container.addSubview(textView)
-        controller.panel.contentView = container
-        XCTAssertTrue(controller.panel.makeFirstResponder(textView))
-        textView.setMarkedText(
-            "あ",
-            selectedRange: NSRange(location: 0, length: 1),
-            replacementRange: NSRange(location: NSNotFound, length: 0)
-        )
-        XCTAssertTrue(textView.hasMarkedText())
+        let textView = try PanelKeyFixture.focusMarkedTextView(in: controller.panel)
         XCTAssertFalse(controller.panel.performKeyEquivalent(with: cmdF))
         XCTAssertEqual(controller.model.searchFocusNonce, initialNonce + 1)
     }

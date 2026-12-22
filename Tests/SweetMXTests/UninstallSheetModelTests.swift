@@ -7,7 +7,7 @@ import XCTest
 /// Proves selection, Command-A keyboard focus, button sizing copy, localized formatting, and
 /// administrator-note decisions of `UninstallSheetModel` using scripted seams only.
 @MainActor
-final class UninstallSheetModelTests: XCTestCase {
+final class UninstallSheetModelTests: UninstallSheetTestCase {
     private typealias Path = UninstallSheetFixture.Path
     private typealias Size = UninstallSheetFixture.Size
 
@@ -18,28 +18,6 @@ final class UninstallSheetModelTests: XCTestCase {
         /// Key code of "a"; the handler matches the character, the code only builds the event.
         static let aKeyCode: UInt16 = 0
         static let choiceKey = "a"
-    }
-
-    private var world: UninstallSheetFixture!
-
-    override static func setUp() {
-        super.setUp()
-        OverlayScrollBars.pin()
-    }
-
-    override func setUp() async throws {
-        try await super.setUp()
-        world = UninstallSheetFixture()
-    }
-
-    override func tearDown() async throws {
-        world.launcher.hide()
-        world = nil
-        try await super.tearDown()
-    }
-
-    private func index(of path: String, in model: UninstallSheetModel) throws -> Int {
-        try XCTUnwrap(model.rows.firstIndex { $0.item.url.path == path })
     }
 
     private func size(_ bytes: Int64) -> String {

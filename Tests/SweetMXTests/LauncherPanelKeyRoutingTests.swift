@@ -43,18 +43,7 @@ final class LauncherPanelKeyRoutingTests: XCTestCase {
         modifiers: NSEvent.ModifierFlags = [],
         isARepeat: Bool = false
     ) throws -> NSEvent {
-        try XCTUnwrap(NSEvent.keyEvent(
-            with: .keyDown,
-            location: .zero,
-            modifierFlags: modifiers,
-            timestamp: 0,
-            windowNumber: 0,
-            context: nil,
-            characters: characters,
-            charactersIgnoringModifiers: characters,
-            isARepeat: isARepeat,
-            keyCode: code
-        ))
+        try PanelKeyFixture.keyDown(code, characters: characters, modifiers: modifiers, isARepeat: isARepeat)
     }
 
     // MARK: - Panel Key Routing
@@ -120,13 +109,7 @@ final class LauncherPanelKeyRoutingTests: XCTestCase {
     func testPanelLeavesReservedKeysToInputMethodWhileComposing() throws {
         let controller = LauncherController(model: model)
         model.show()
-        let textView = NSTextView(frame: NSRect(x: 0, y: 0, width: 100, height: 20))
-        let container = NSView(frame: NSRect(x: 0, y: 0, width: 100, height: 20))
-        container.addSubview(textView)
-        controller.panel.contentView = container
-        XCTAssertTrue(controller.panel.makeFirstResponder(textView))
-        textView.setMarkedText("あ", selectedRange: NSRange(location: 0, length: 1), replacementRange: NSRange(location: NSNotFound, length: 0))
-        XCTAssertTrue(textView.hasMarkedText())
+        _ = try PanelKeyFixture.focusMarkedTextView(in: controller.panel)
 
         try controller.panel.sendEvent(keyEvent(LauncherKeyCode.escape))
 

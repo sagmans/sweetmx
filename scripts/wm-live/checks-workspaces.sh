@@ -226,18 +226,9 @@ check_clipboard_paste_zoomed() {
 
 # P4 Live 6: quitting SweetMX while zoomed on workspace B restores every window across all workspaces.
 check_quit_zoomed_restore() {
-	local original
-	start_windows --count 6 || return 1
-	original=$(probe frames "$window_pid") || return 1
-	start_app && tile "$window_pid" || return 1
-	[[ $(tiled_count) -eq 6 ]] || fail "expected 6 tiled windows, saw $(tiled_count)" || return 1
-
-	ctl 'do' send A >/dev/null || return 1
-	ctl 'do' send A >/dev/null || return 1
-	ctl 'do' send B >/dev/null || return 1
-	ctl 'do' send B >/dev/null || return 1
-	ctl 'do' send B >/dev/null || return 1
-	ctl 'do' goto B >"$scratch/query.json" || return 1
+	local original wm_live_original_frames=''
+	setup_six_windows_and_zoom_b || return 1
+	original="$wm_live_original_frames"
 	[[ $(tiled_count) -eq 3 ]] || fail "expected 3 windows on workspace B, saw $(tiled_count)" || return 1
 	ctl 'do' zoom in >"$scratch/query.json" || return 1
 	[[ $(tiled_count) -eq 1 ]] || fail 'zoom in on workspace B did not leave 1 visible window' || return 1

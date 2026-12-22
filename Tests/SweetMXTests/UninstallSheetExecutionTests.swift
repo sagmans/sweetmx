@@ -7,7 +7,7 @@ import XCTest
 /// Proves uninstall sheet confirmation guards, index readiness locking, move execution, pending
 /// result hand-offs, and exit actions (`showInFinder`, notice links) using scripted seams only.
 @MainActor
-final class UninstallSheetExecutionTests: XCTestCase {
+final class UninstallSheetExecutionTests: UninstallSheetTestCase {
     private typealias Path = UninstallSheetFixture.Path
 
     private enum Fixture {
@@ -16,28 +16,6 @@ final class UninstallSheetExecutionTests: XCTestCase {
         static let unsafeLink = "file:///etc/hosts"
         static let otherAppPath = "/Applications/Other.app"
         static let otherAppName = "Other"
-    }
-
-    private var world: UninstallSheetFixture!
-
-    override static func setUp() {
-        super.setUp()
-        OverlayScrollBars.pin()
-    }
-
-    override func setUp() async throws {
-        try await super.setUp()
-        world = UninstallSheetFixture()
-    }
-
-    override func tearDown() async throws {
-        world.launcher.hide()
-        world = nil
-        try await super.tearDown()
-    }
-
-    private func index(of path: String, in model: UninstallSheetModel) throws -> Int {
-        try XCTUnwrap(model.rows.firstIndex { $0.item.url.path == path })
     }
 
     // MARK: - When Confirming Is Off

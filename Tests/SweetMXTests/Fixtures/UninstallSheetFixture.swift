@@ -2,6 +2,7 @@
 
 import Foundation
 @testable import SweetMX
+import XCTest
 
 /// A scripted Mac with one removable app and the Library items the sheet tests need, shared by the
 /// sheet model tests and the sheet snapshots so both describe the same world. Nothing here touches a
@@ -190,5 +191,32 @@ final class UninstallSheetFixture {
     /// The account cannot write the app's folder, so only Finder could move it.
     func makeAppFolderReadOnly() {
         fileSystem.writableDirectories.remove(Path.appFolder)
+    }
+}
+
+/// Shared XCTest setup and row-lookup harness for uninstall sheet test suites.
+@MainActor
+class UninstallSheetTestCase: XCTestCase {
+    var world: UninstallSheetFixture!
+
+    override static func setUp() {
+        super.setUp()
+        OverlayScrollBars.pin()
+    }
+
+    override func setUp() async throws {
+        try await super.setUp()
+        world = UninstallSheetFixture()
+    }
+
+    override func tearDown() async throws {
+        world?.launcher.hide()
+        world = nil
+        try await super.tearDown()
+    }
+
+    /// Returns the row index matching `path` in `model`, failing the test if absent.
+    func index(of path: String, in model: UninstallSheetModel) throws -> Int {
+        try XCTUnwrap(model.rows.firstIndex { $0.item.url.path == path })
     }
 }
