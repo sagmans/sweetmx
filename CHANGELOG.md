@@ -8,6 +8,19 @@ Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [1.4.2] - 2026-12-22
+
+### Security
+
+- Hardened recent application history (`recent_applications.json`) reads and
+  writes through `PrivateFileStore` (`0700` directory, `0600` owner-only file,
+  symlink/hardlink rejection, non-blocking regular-file checks, `64 KiB` /
+  `50`-entry bounds, and fail-closed unsafe path lockout), preserving corrupt
+  files across passive startup while healing on explicit launches
+- Tightened shared local path validation across search persistence stores to
+  reject control/bidi scalars and canonical NFC-to-NFD expansion past
+  `PATH_MAX - 1`
+
 ## [1.4.1] - 2026-12-22
 
 ### Fixed
