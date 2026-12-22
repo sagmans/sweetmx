@@ -55,7 +55,7 @@ class _LexerState:
     cur_code: list[str] = field(default_factory=list)
     cur_masked: list[str] = field(default_factory=list)
     cur_comments: list[tuple[str, str]] = field(default_factory=list)
-    first_token: str | None = None
+    first_element_kind: str | None = None
     lines: list[SwiftLine] = field(default_factory=list)
 
     def flush_line(self) -> None:
@@ -65,18 +65,18 @@ class _LexerState:
                 code="".join(self.cur_code),
                 masked="".join(self.cur_masked),
                 comments=self.cur_comments,
-                first=self.first_token,
+                first=self.first_element_kind,
             )
         )
         self.cur_code = []
         self.cur_masked = []
         self.cur_comments = []
-        self.first_token = None
+        self.first_element_kind = None
         self.line_no += 1
 
     def mark_code(self) -> None:
-        if self.first_token is None:
-            self.first_token = "code"
+        if self.first_element_kind is None:
+            self.first_element_kind = "code"
 
     def append_both(self, text: str) -> None:
         self.cur_code.append(text)
@@ -130,14 +130,14 @@ def _prev_allows_bare_regex(chunks: list[str]) -> bool:
 def _lex_block_comment(st: _LexerState) -> None:
     src = st.source
     if src.startswith("/*", st.idx):
-        if st.first_token is None:
-            st.first_token = "block"
+        if st.first_element_kind is None:
+            st.first_element_kind = "block"
         st.block_depth += 1
         st.idx += 2
         return
     if src.startswith("*/", st.idx):
-        if st.first_token is None:
-            st.first_token = "block"
+        if st.first_element_kind is None:
+            st.first_element_kind = "block"
         st.block_depth -= 1
         st.idx += 2
         return
@@ -149,8 +149,8 @@ def _lex_block_comment(st: _LexerState) -> None:
         and not src.startswith("*/", st.idx)
     ):
         st.idx += 1
-    if st.first_token is None:
-        st.first_token = "block"
+    if st.first_element_kind is None:
+        st.first_element_kind = "block"
     st.cur_comments.append(("block", src[start : st.idx]))
     if st.idx < st.length and src[st.idx] == "\n":
         st.flush_line()
@@ -213,8 +213,8 @@ def _lex_line_comment(st: _LexerState) -> None:
     kind = "doc" if is_doc else "line"
     body = raw[3:] if is_doc else raw[2:]
     st.cur_comments.append((kind, body))
-    if st.first_token is None:
-        st.first_token = kind
+    if st.first_element_kind is None:
+        st.first_element_kind = kind
     st.idx = end
 
 
@@ -355,6 +355,6 @@ def lex_swift_lines(source: str) -> list[SwiftLine]:
             _lex_string_body(st)
         else:
             _lex_code_char(st)
-    if st.cur_code or st.cur_comments or st.first_token is not None:
+    if st.cur_code or st.cur_comments or st.first_element_kind is not None:
         st.flush_line()
     return st.lines

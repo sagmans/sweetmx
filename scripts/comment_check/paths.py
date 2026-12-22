@@ -6,8 +6,9 @@ from __future__ import annotations
 import errno
 import os
 import re
+import shutil
 import stat
-import subprocess
+import subprocess  # nosec B404  # invoked with resolved git binary and fixed argv without shell
 
 MAX_SHEBANG_BYTES = 255
 GIT_TIMEOUT_SECONDS = 30
@@ -176,9 +177,12 @@ def normalize_explicit_path(raw: str, repo_root: str) -> str:
 
 def discover_tracked_targets(repo_root: str) -> list[tuple[str, str]]:
     """Lists regular tracked files from git index stage entries, deduplicating merge conflicts."""
+    git_bin = shutil.which("git")
+    if git_bin is None:
+        raise DiscoveryError("git executable not found")
     try:
-        proc = subprocess.run(
-            ["git", "-C", repo_root, "ls-files", "--stage", "-z"],
+        proc = subprocess.run(  # nosec B603  # fixed argv list with shell=False and timeout
+            [git_bin, "-C", repo_root, "ls-files", "--stage", "-z"],
             check=True,
             capture_output=True,
             timeout=GIT_TIMEOUT_SECONDS,

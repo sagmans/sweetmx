@@ -16,6 +16,7 @@ set -euo pipefail
 # E501 is omitted because ruff format owns wrapping and long SVG/log strings stay intact.
 readonly RUFF_SELECT='E,F,W,I,B,UP,EXE'
 readonly RUFF_IGNORE='E501'
+readonly PYRIGHT_VERSION='1.1.414'
 # Git hooks and command-line tools often have no language suffix.
 readonly INTERPRETER_PREFIX='^[[:blank:]]*([^[:blank:]]*/)?(env[[:blank:]]+(-S[[:blank:]]+)?)?([^[:blank:]]*/)?'
 readonly SHELL_INTERPRETER="${INTERPRETER_PREFIX}(sh|bash|dash|ksh|mksh)([[:space:]]|$)"
@@ -177,7 +178,7 @@ if [ "${#shell_files[@]}" -gt 0 ]; then
 fi
 if [ "${#python_files[@]}" -gt 0 ]; then
 	ruff_pin=$(parse_mise_pin "$mise_config" ruff)
-	pin_specs+=("ruff@$ruff_pin")
+	pin_specs+=("ruff@$ruff_pin" "npm:pyright@$PYRIGHT_VERSION")
 fi
 
 prepend_pinned_mise_paths "$repo_root" "${pin_specs[@]}"
@@ -192,7 +193,13 @@ fi
 
 if [ "${#python_files[@]}" -gt 0 ]; then
 	check_tool_version ruff "$ruff_pin" '--version' 's/^ruff \([^[:space:]]*\).*/\1/p'
+	check_tool_version pyright "$PYRIGHT_VERSION" '--version' 's/^pyright \([^[:space:]]*\).*/\1/p'
 
 	ruff format --isolated --no-cache --check --diff -- "${python_files[@]}"
 	ruff check --isolated --no-cache --select "$RUFF_SELECT" --ignore "$RUFF_IGNORE" -- "${python_files[@]}"
+	pyright_targets=()
+	for path in "${python_files[@]}"; do
+		pyright_targets+=("./${path#./}")
+	done
+	pyright "${pyright_targets[@]}"
 fi
