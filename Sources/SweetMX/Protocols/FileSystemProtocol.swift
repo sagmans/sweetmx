@@ -1,5 +1,6 @@
 // Boundary protocol and URL safety helpers for filesystem access across indexing, storage, and uninstall.
 
+import Darwin
 import Foundation
 
 /// What sits at a path, as seen without following links.
@@ -160,10 +161,57 @@ private nonisolated enum FileSystemPathConstants {
     static let firstNonRootComponentCount = 2
     /// Sealed root-volume links (`/var`, `/tmp`, `/etc`) preserved by Foundation's `standardizedFileURL`.
     static let sealedSystemRootLinks: Set<String> = ["/var", "/tmp", "/etc"]
+    /// Real POSIX path byte limit excluding the trailing NUL terminator.
+    static let maxPathBytes = Int(PATH_MAX) - 1
+    static let asciiPrintableMin: UInt32 = 0x20
+    static let asciiDelete: UInt32 = 0x7F
+    static let c1ControlRange: ClosedRange<UInt32> = 0x80 ... 0x9F
+    static let lineSeparator: UInt32 = 0x2028
+    static let paragraphSeparator: UInt32 = 0x2029
+    /// Unicode bidi overrides and isolates that can spoof path display or reorder characters visually.
+    static let bidiControls: Set<UInt32> = [
+        0x061C, 0x200E, 0x200F,
+        0x202A, 0x202B, 0x202C, 0x202D, 0x202E,
+        0x2066, 0x2067, 0x2068, 0x2069,
+    ]
+
+    static func isUnsafePathScalar(_ scalar: Unicode.Scalar) -> Bool {
+        let value = scalar.value
+        return value < asciiPrintableMin
+            || value == asciiDelete
+            || c1ControlRange.contains(value)
+            || value == lineSeparator
+            || value == paragraphSeparator
+            || bidiControls.contains(value)
+    }
 }
 
 /// Shared URL boundary checks so domain and system layers validate local file URLs identically.
 public nonisolated extension URL {
+    /// Accepts only lexically clean local absolute paths without control/bidi scalars, `.`/`..`
+    /// segments, trailing slashes, or NFC-to-NFD expansion past `PATH_MAX - 1`.
+    static func isValidLocalAbsolutePath(_ path: String) -> Bool {
+        // Check segments lexically rather than comparing `URL.standardizedFileURL`, which strips `/private`
+        // only for existing entries under `/private/var` and would reject indexed sandbox paths.
+        guard !path.isEmpty,
+              path.utf8.count <= FileSystemPathConstants.maxPathBytes,
+              path.hasPrefix(FileSystemPathConstants.rootPath),
+              !path.hasSuffix(FileSystemPathConstants.rootPath),
+              !path.contains("//"),
+              !path.unicodeScalars.contains(where: FileSystemPathConstants.isUnsafePathScalar)
+        else {
+            return false
+        }
+        let segments = path.split(separator: "/", omittingEmptySubsequences: false)
+        guard !segments.contains("."), !segments.contains("..") else {
+            return false
+        }
+        let url = URL(fileURLWithPath: path, isDirectory: false)
+        return url.isLocalAbsoluteFileURL
+            && url.path == path
+            && url.path.utf8.count <= FileSystemPathConstants.maxPathBytes
+    }
+
     /// True only for an absolute `file://` URL pointing at the local host (empty host or `localhost`).
     var isLocalAbsoluteFileURL: Bool {
         guard isFileURL, path.hasPrefix(FileSystemPathConstants.rootPath) else { return false }

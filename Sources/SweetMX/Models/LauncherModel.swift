@@ -102,7 +102,9 @@ final class LauncherModel {
         let apps = AppSearchModel(
             workspace: workspace,
             fileSystem: fileSystem,
-            recents: RecentApplicationsStore(fileSystem: fileSystem),
+            recents: RecentApplicationsStore(
+                storageURL: usesLiveSystem ? RecentApplicationsStore.defaultStorageURL() : nil
+            ),
             usageStore: AppUsageStore(
                 storageURL: usesLiveSystem ? AppUsageStore.defaultStorageURL() : nil,
                 preferences: usesLiveSystem ? .standard : nil

@@ -29,7 +29,8 @@ priority.
 
 - **`PrivateFileStore` (`Sources/WMPlatform/PrivateFileStore.swift`):**
   Protects `app-settings.json` (`64 KiB`), `app_usage.json` (`128 KiB`, `<= 500`
-  standardized `.app` entries, zero query strings persisted), `scratchpad.md`
+  standardized `.app` entries, zero query strings persisted),
+  `recent_applications.json` (`64 KiB`, `<= 50` entries), `scratchpad.md`
   (`512 KiB`), `wm-session.json` (`256 KiB`), and `wm-rescue.json` (`256 KiB`)
   under `~/Library/Application Support/SweetMX/`. Enforces `0700` owner-only
   directories (`O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC`, tightening loose owned
@@ -44,14 +45,12 @@ priority.
   temp writes (`O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC`, `st_nlink == 1`,
   `fsync`, `renameat`), and `O_NOFOLLOW | O_NONBLOCK` reads; on load errors,
   `storageWritesAllowed` stays `false` until a confirmed **Clear History**.
-  `recent_applications.json` is written via `writePrivateFile` and read via
-  `FileSystemProtocol`. Application discovery (`isApplicationBundle`) bypasses
-  `NSBundle` caching and validates `Info.plist` via `O_DIRECTORY | O_NOFOLLOW`
-  dirfd-pinned descriptor walks (`1 MiB`), rejecting executables outside the
-  bundle root and limiting `XPC!` package types strictly to user-facing apps
-  under `/System/Applications/` while failing closed on unexpected
-  `LSBackgroundOnly`/`LSUIElement` values (`APPL` apps remain indexed so
-  menu-bar utilities stay launchable).
+  Application discovery (`isApplicationBundle`) bypasses `NSBundle` caching and
+  validates `Info.plist` via `O_DIRECTORY | O_NOFOLLOW` dirfd-pinned descriptor
+  walks (`1 MiB`), rejecting executables outside the bundle root and limiting
+  `XPC!` package types strictly to user-facing apps under `/System/Applications/`
+  while failing closed on unexpected `LSBackgroundOnly`/`LSUIElement` values
+  (`APPL` apps remain indexed so menu-bar utilities stay launchable).
 - **Clipboard privacy & integrity ([docs/CLIPBOARD.md](docs/CLIPBOARD.md)):**
   Excludes `org.nspasteboard.ConcealedType`, `org.nspasteboard.TransientType`,
   and `.generatedClipboardContent`; validates `sourceBundleID` (<=255 chars,
@@ -70,8 +69,8 @@ priority.
   symlinks before quit and move; uses structured Apple Events (`core`/`delo`,
   never AppleScript text or shells) for Finder hand-off.
 - **Log hygiene:** `OSLog` relies on default redaction for queries and clip
-  payloads, and search-ranking persistence (`AppUsageStore`) logs only
-  operation names without app names, bundle paths, or queries
+  payloads, and search persistence (`AppUsageStore`, `RecentApplicationsStore`)
+  logs only operation names without app names, bundle paths, or queries
   (`PasteRelaunch.swift` explicitly logs the app bundle path publicly on
   relaunch failures); release SAST (`.semgrep-swift.yml`) forbids `print`
   and `NSLog` in shipped targets.

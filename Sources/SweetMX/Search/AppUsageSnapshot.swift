@@ -87,9 +87,6 @@ nonisolated struct AppUsageSnapshot: Codable, Equatable, Sendable {
         static let minTimestamp = Date(timeIntervalSince1970: 0)
         /// Caps deserialized or recorded timestamps at 2100-01-01 UTC to bound skewed clocks and date formatting.
         static let maxTimestamp = Date(timeIntervalSince1970: 4_102_444_800)
-        static let asciiPrintableMin: UInt32 = 0x20
-        static let asciiDelete: UInt32 = 0x7F
-        static let maxPathBytes = Int(PATH_MAX)
         /// Coalesces rapid repeated app launches into one background write while explicit resets flush immediately.
         static let saveCoalesceDelay: Duration = .seconds(5)
     }
@@ -111,24 +108,8 @@ nonisolated struct AppUsageSnapshot: Codable, Equatable, Sendable {
 
     /// Accepts only lexically clean absolute local `.app` bundle paths without control characters or trailing slashes.
     static func isValidBundlePath(_ path: String) -> Bool {
-        // Check segments lexically rather than comparing `URL.standardizedFileURL`, which strips `/private`
-        // only for existing entries under `/private/var` and would reject indexed sandbox bundles.
-        guard !path.isEmpty,
-              path.utf8.count <= Limit.maxPathBytes,
-              !path.hasSuffix("/"),
-              !path.contains("//"),
-              !path.unicodeScalars.contains(where: { $0.value < Limit.asciiPrintableMin || $0.value == Limit.asciiDelete })
-        else {
-            return false
-        }
-        let segments = path.split(separator: "/", omittingEmptySubsequences: false)
-        guard !segments.contains("."), !segments.contains("..") else {
-            return false
-        }
-        let url = URL(fileURLWithPath: path, isDirectory: true)
-        return url.pathExtension.lowercased() == Limit.bundlePathExtension
-            && url.isLocalAbsoluteFileURL
-            && url.path == path
+        guard URL.isValidLocalAbsolutePath(path) else { return false }
+        return (path as NSString).pathExtension.lowercased() == Limit.bundlePathExtension
     }
 
     /// Encodes a validated snapshot deterministically within `Limit.maxBytes`.

@@ -75,7 +75,7 @@ final class UninstallSheetFixture {
         let apps = AppSearchModel(
             workspace: workspace,
             fileSystem: fileSystem,
-            recents: RecentApplicationsStore(fileSystem: fileSystem)
+            recents: RecentApplicationsStore(storageURL: nil)
         )
         let dependencies = UninstallDependencies(
             fileSystem: fileSystem,

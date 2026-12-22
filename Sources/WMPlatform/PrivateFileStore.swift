@@ -1,8 +1,8 @@
 // Shared hardened POSIX atomic file storage primitives for SweetMX private state files.
 //
-// Reused by `CrashRescueStore`, `SessionStore`, `AppSettingsStore`, and `ScratchpadStore` so every
-// private file under `~/Library/Application Support/SweetMX/` enforces identical fail-closed
-// security invariants:
+// Reused by `CrashRescueStore`, `SessionStore`, `AppSettingsStore`, `AppUsageStore`,
+// `ScratchpadStore`, and `RecentApplicationsStore` so every private file under
+// `~/Library/Application Support/SweetMX/` enforces identical fail-closed security invariants:
 // - Verified user-owned `0700` parent directory opened with `O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC`.
 // - Atomic replacement via `0600` temp file (`O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC`),
 //   `fstat` (`S_IFREG`, `geteuid()`, `st_nlink == 1`), `fsync`, `close`, and `renameat`.

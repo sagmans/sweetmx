@@ -1,12 +1,11 @@
 // Fail-closed, owner-only (`0600`) usage frequency store driving weighted search and inspector UI.
 //
-// Reads and writes solely through `WMPlatform.PrivateFileStore` with `5 s` coalesced pick saves,
-// immediate explicit resets, zero app-path logging, and optional in-memory storage for tests.
+// Delegates `WMPlatform.PrivateFileStore` I/O, coalescing, and fail-closed FSM state to
+// `CoalescedPrivateFileWriter` with `5 s` coalesced pick saves, immediate explicit resets, zero
+// app-path logging, and optional in-memory storage for tests.
 
 import Foundation
 import Observation
-import OSLog
-import WMPlatform
 
 /// Snapshot row presented by ranking visibility surfaces (`AppRankingInspectorView`).
 struct AppUsageRecord: Identifiable, Equatable, Sendable {
@@ -31,13 +30,19 @@ final class AppUsageStore {
         AppDataLocation.directoryURL().appendingPathComponent(AppUsageSnapshot.Limit.fileName)
     }
 
-    /// Mirrors `AppSettingsStore` fail-closed semantics so corrupt files stay untouched until user action
+    /// Mirrors `PrivateFilePersistenceState` so corrupt files stay untouched until user action
     /// and unsafe paths block all reads and writes for the session.
-    enum PersistenceState: Equatable, Sendable {
-        case healthy
-        case corruptPreserved
-        case refusedUnsafe
-    }
+    typealias PersistenceState = PrivateFilePersistenceState
+
+    private static let writerPolicy = CoalescedPrivateFileWriter.Policy(
+        tempPrefix: AppUsageSnapshot.Limit.tempPrefix,
+        maxBytes: AppUsageSnapshot.Limit.maxBytes,
+        saveDelay: AppUsageSnapshot.Limit.saveCoalesceDelay,
+        queueLabel: "sweetmx.appUsage.io",
+        logCategory: "ranking",
+        operationPrefix: "app-usage",
+        label: "app usage"
+    )
 
     private(set) var snapshot: AppUsageSnapshot = .empty
     private(set) var persistenceState: PersistenceState = .healthy
@@ -49,65 +54,9 @@ final class AppUsageStore {
     /// Notifies `SearchService` whenever effective weights change (load, pick, reset, prune, show).
     @ObservationIgnored var onWeightsChanged: ((AppRankingWeights) -> Void)?
 
-    /// Write caller tag selecting the log message while sharing one snapshot-encoding guard.
-    private enum WritePhase {
-        case immediate
-        case flush
-    }
-
-    private struct PreparedWrite {
-        let targetURL: URL
-        let data: Data
-        let generation: UInt64
-        let revision: UInt64
-    }
-
-    /// Completed disk write metadata transferred across `ioQueue` so synchronous flushes adopt finished results.
-    private struct CompletedWrite: Sendable {
-        let writeGeneration: UInt64
-        let contentRevision: UInt64
-        let outcome: PrivateFileStore.WriteOutcome
-    }
-
-    /// Carries the latest completed `ioQueue` write so `flushPendingPersistence()` applies state synchronously.
-    /// Once an `.unsafe` outcome occurs on `ioQueue`, later non-`.unsafe` results cannot overwrite it unread.
-    private final nonisolated class WriteOutcomeBox: @unchecked Sendable {
-        private var latest: CompletedWrite?
-
-        func record(_ next: CompletedWrite) {
-            if let existing = latest, case .unsafe = existing.outcome, next.outcome != .unsafe {
-                return
-            }
-            latest = next
-        }
-
-        func take() -> CompletedWrite? {
-            let current = latest
-            latest = nil
-            return current
-        }
-    }
-
-    @ObservationIgnored private let storageURL: URL?
     @ObservationIgnored private let preferences: UserDefaults?
     @ObservationIgnored private let clock: () -> Date
-    @ObservationIgnored private let ioQueue = DispatchQueue(label: "sweetmx.appUsage.io", qos: .utility)
-    @ObservationIgnored private let outcomeBox = WriteOutcomeBox()
-    @ObservationIgnored private let logger = Logger(subsystem: LogSubsystem.name, category: "ranking")
-    @ObservationIgnored private var pendingSaveTask: Task<Void, Never>?
-    @ObservationIgnored private var contentRevision: UInt64 = 0
-    @ObservationIgnored private var persistedRevision: UInt64 = 0
-    @ObservationIgnored private var writeGeneration: UInt64 = 0
-    @ObservationIgnored private var lastAppliedWriteGeneration: UInt64 = 0
-    @ObservationIgnored private var allowCorruptOverwrite = false
-
-    private var hasUnsavedChanges: Bool {
-        contentRevision != persistedRevision
-    }
-
-    private var canPersist: Bool {
-        storageURL != nil && (persistenceState == .healthy || (persistenceState == .corruptPreserved && allowCorruptOverwrite))
-    }
+    @ObservationIgnored private let writer: CoalescedPrivateFileWriter
 
     /// Configures usage persistence (`storageURL == nil` keeps history in memory; `preferences == nil` isolates pause state).
     init(
@@ -116,17 +65,21 @@ final class AppUsageStore {
         clock: @escaping () -> Date = Date.init,
         onWeightsChanged: ((AppRankingWeights) -> Void)? = nil
     ) {
-        self.storageURL = storageURL
         self.preferences = preferences
         self.clock = clock
         self.onWeightsChanged = onWeightsChanged
+        writer = CoalescedPrivateFileWriter(storageURL: storageURL, policy: Self.writerPolicy)
         isTrackingPaused = preferences?.bool(forKey: Self.trackingPausedKey) ?? false
-        loadFromDisk()
+        writer.onStateChange = { [weak self] state in
+            self?.persistenceState = state
+        }
+        writer.encodeSnapshot = { [weak self] in
+            self?.snapshot.encode()
+        }
+        if let loaded = writer.load(decode: AppUsageSnapshot.decode(from:)) {
+            snapshot = loaded
+        }
         publishWeights()
-    }
-
-    isolated deinit {
-        pendingSaveTask?.cancel()
     }
 
     /// Returns the active clock timestamp so callers evaluate decay on the store's timeline.
@@ -160,9 +113,8 @@ final class AppUsageStore {
         let updated = snapshot.recordingPick(bundlePath: bundlePath, at: clock())
         guard updated != snapshot else { return }
         snapshot = updated
-        contentRevision &+= 1
         publishWeights()
-        scheduleCoalescedSave()
+        writer.markDirty(mode: .coalesced)
     }
 
     /// Clears history for one app immediately unless history is locked unsafe, keeping `isTrackingPaused` intact.
@@ -178,10 +130,7 @@ final class AppUsageStore {
         guard persistenceState != .refusedUnsafe,
               snapshot != .empty || persistenceState == .corruptPreserved
         else { return }
-        if persistenceState == .corruptPreserved {
-            allowCorruptOverwrite = true
-        }
-        applyImmediateMutation(.empty)
+        applyImmediateMutation(.empty, allowCorruptOverwrite: true)
     }
 
     /// Drops stale entries whose bundle path is missing from a complete index scan.
@@ -208,150 +157,15 @@ final class AppUsageStore {
 
     /// Cancels delayed saves, drains any finished background write, and flushes pending edits before quit.
     func flushPendingPersistence() {
-        pendingSaveTask?.cancel()
-        pendingSaveTask = nil
-        guard storageURL != nil, persistenceState != .refusedUnsafe else { return }
-
-        // Synchronize any completed async write outcome before checking whether exit still owes a write.
-        let box = outcomeBox
-        let drained = ioQueue.sync { box.take() }
-        if let drained {
-            applyWriteOutcome(drained, allowReschedule: false)
-        }
-
-        guard let prepared = prepareWrite(phase: .flush) else { return }
-        let outcome = ioQueue.sync {
-            PrivateFileStore.write(
-                prepared.data,
-                to: prepared.targetURL,
-                tempPrefix: AppUsageSnapshot.Limit.tempPrefix,
-                maxBytes: AppUsageSnapshot.Limit.maxBytes
-            )
-        }
-        applyWriteOutcome(
-            CompletedWrite(
-                writeGeneration: prepared.generation,
-                contentRevision: prepared.revision,
-                outcome: outcome
-            ),
-            allowReschedule: false
-        )
+        writer.flush()
     }
 
-    // MARK: - Persistence Internals
+    // MARK: - Internals
 
-    private func loadFromDisk() {
-        guard let storageURL else { return }
-        switch PrivateFileStore.readDecoded(
-            from: storageURL,
-            maxBytes: AppUsageSnapshot.Limit.maxBytes,
-            decode: AppUsageSnapshot.decode(from:)
-        ) {
-        case .missing:
-            persistenceState = .healthy
-        case let .valid(loaded):
-            snapshot = loaded
-            persistenceState = .healthy
-        case .corrupt:
-            persistenceState = .corruptPreserved
-            logger.error("Ignoring corrupt app usage file: operation=app-usage-load")
-        case .unsafe:
-            persistenceState = .refusedUnsafe
-            logger.error("Refused unsafe app usage file: operation=app-usage-load")
-        }
-    }
-
-    private func applyImmediateMutation(_ next: AppUsageSnapshot) {
+    private func applyImmediateMutation(_ next: AppUsageSnapshot, allowCorruptOverwrite: Bool = false) {
         snapshot = next
-        contentRevision &+= 1
         publishWeights()
-        persistImmediately()
-    }
-
-    private func scheduleCoalescedSave() {
-        guard canPersist, hasUnsavedChanges, pendingSaveTask == nil else { return }
-        pendingSaveTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(for: AppUsageSnapshot.Limit.saveCoalesceDelay)
-            guard !Task.isCancelled, let self else { return }
-            pendingSaveTask = nil
-            persistImmediately()
-        }
-    }
-
-    private func prepareWrite(phase: WritePhase) -> PreparedWrite? {
-        guard canPersist, hasUnsavedChanges, let targetURL = storageURL else { return nil }
-        guard let data = snapshot.encode() else {
-            switch phase {
-            case .immediate:
-                logger.error("Refused invalid app usage snapshot: operation=app-usage-save")
-            case .flush:
-                logger.error("Refused invalid app usage snapshot: operation=app-usage-flush")
-            }
-            return nil
-        }
-        writeGeneration &+= 1
-        return PreparedWrite(
-            targetURL: targetURL,
-            data: data,
-            generation: writeGeneration,
-            revision: contentRevision
-        )
-    }
-
-    private func persistImmediately() {
-        pendingSaveTask?.cancel()
-        pendingSaveTask = nil
-        guard let prepared = prepareWrite(phase: .immediate) else { return }
-        let box = outcomeBox
-        ioQueue.async { [weak self] in
-            let outcome = PrivateFileStore.write(
-                prepared.data,
-                to: prepared.targetURL,
-                tempPrefix: AppUsageSnapshot.Limit.tempPrefix,
-                maxBytes: AppUsageSnapshot.Limit.maxBytes
-            )
-            let completed = CompletedWrite(
-                writeGeneration: prepared.generation,
-                contentRevision: prepared.revision,
-                outcome: outcome
-            )
-            box.record(completed)
-            Task { @MainActor [weak self] in
-                self?.applyWriteOutcome(completed)
-            }
-        }
-    }
-
-    private func applyWriteOutcome(_ completed: CompletedWrite, allowReschedule: Bool = true) {
-        // Session unsafe refusal is terminal even if a concurrent background write succeeded meanwhile.
-        guard persistenceState != .refusedUnsafe else { return }
-        if case .unsafe = completed.outcome {
-            lastAppliedWriteGeneration = max(lastAppliedWriteGeneration, completed.writeGeneration)
-            persistenceState = .refusedUnsafe
-            allowCorruptOverwrite = false
-            pendingSaveTask?.cancel()
-            pendingSaveTask = nil
-            logger.error("Refused unsafe app usage path: operation=app-usage-save")
-            return
-        }
-
-        guard completed.writeGeneration > lastAppliedWriteGeneration else { return }
-        lastAppliedWriteGeneration = completed.writeGeneration
-
-        switch completed.outcome {
-        case .written:
-            persistedRevision = max(persistedRevision, completed.contentRevision)
-            persistenceState = .healthy
-            allowCorruptOverwrite = false
-            // Picks made while overwriting a corrupt file wait until the overwrite succeeds, then schedule flush.
-            if allowReschedule, hasUnsavedChanges {
-                scheduleCoalescedSave()
-            }
-        case .unsafe:
-            break
-        case .failed:
-            logger.error("Failed to save app usage archive: operation=app-usage-save")
-        }
+        writer.markDirty(mode: .immediate, allowCorruptOverwrite: allowCorruptOverwrite)
     }
 
     private func publishWeights() {

@@ -1,6 +1,7 @@
 // Shared launcher test harness and state-level unit tests for `LauncherModel`.
 
 @testable import SweetMX
+import WMPlatform
 import XCTest
 
 /// Shared launcher model fixture wiring `MockFileSystem`, `MockPasteboard`, `MockWorkspace`,
@@ -23,15 +24,38 @@ final class LauncherTestHarness {
         model = makeModel(uninstallEnabled: uninstallEnabled)
     }
 
-    func makeModel(uninstallEnabled: Bool = true) -> LauncherModel {
+    func makeModel(uninstallEnabled: Bool = true, recentsStorageURL: URL? = nil) -> LauncherModel {
         preferences = IsolatedPreferences(uninstallEnabled: uninstallEnabled)
-        let created = LauncherModel(
-            workspace: workspace,
-            pasteboard: pasteboard,
-            eventSource: eventSource,
-            fileSystem: fileSystem,
-            uninstallSettings: preferences.uninstallSettings
-        )
+        let created: LauncherModel
+        if let recentsStorageURL {
+            // Wire isolated disk recents through the designated initializer so
+            // `LauncherModel.convenience init` stays free of test-only parameters.
+            let apps = AppSearchModel(
+                workspace: workspace,
+                fileSystem: fileSystem,
+                recents: RecentApplicationsStore(storageURL: recentsStorageURL)
+            )
+            created = LauncherModel(
+                apps: apps,
+                clips: ClipboardModel(
+                    replay: ClipboardReplay(workspace: workspace, pasteboard: pasteboard, eventSource: eventSource)
+                ),
+                uninstall: .live(
+                    workspace: workspace,
+                    fileSystem: fileSystem,
+                    installedApps: { [weak apps] in apps?.searchService?.applicationSnapshot().applications }
+                ),
+                uninstallSettings: preferences.uninstallSettings
+            )
+        } else {
+            created = LauncherModel(
+                workspace: workspace,
+                pasteboard: pasteboard,
+                eventSource: eventSource,
+                fileSystem: fileSystem,
+                uninstallSettings: preferences.uninstallSettings
+            )
+        }
         searchService = SearchService(indexer: ApplicationIndexer(fileSystem: fileSystem))
         created.setSearchService(searchService)
         clipboardManager = ClipboardManager(pasteboard: pasteboard, fileSystem: fileSystem)
@@ -111,18 +135,30 @@ final class LauncherModelTests: XCTestCase {
     }
 
     func testApplicationsModeOrdersByRecentApps() throws {
-        let appSupportURL = harness.fileSystem.mockURLs.first ?? harness.fileSystem.mockHomeDirectory
-        let appDirectory = appSupportURL.appendingPathComponent(AppDataLocation.folderName, isDirectory: true)
-        try? harness.fileSystem.createDirectory(at: appDirectory, withIntermediateDirectories: true)
+        let tempRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("SweetMXRecentsTest-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(
+            at: tempRoot,
+            withIntermediateDirectories: true,
+            attributes: [.posixPermissions: PrivateFileStore.Limit.directoryMode]
+        )
+        defer { try? FileManager.default.removeItem(at: tempRoot) }
 
-        let recentURL = appDirectory.appendingPathComponent("recent_applications.json")
+        let recentURL = tempRoot.appendingPathComponent(RecentApplicationsStore.Limit.fileName)
         let recentPaths = [
             "/Applications/Slack.app",
             "/System/Applications/Safari.app",
         ]
-        _ = try harness.fileSystem.createFile(atPath: recentURL.path, contents: JSONEncoder().encode(recentPaths), attributes: nil)
+        let payload = try JSONEncoder().encode(recentPaths)
+        let outcome = PrivateFileStore.write(
+            payload,
+            to: recentURL,
+            tempPrefix: RecentApplicationsStore.Limit.tempPrefix,
+            maxBytes: RecentApplicationsStore.Limit.maxBytes
+        )
+        XCTAssertEqual(outcome, .written)
 
-        let freshModel = harness.makeModel()
+        let freshModel = harness.makeModel(recentsStorageURL: recentURL)
         defer { freshModel.hide() }
         freshModel.show()
 

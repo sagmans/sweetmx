@@ -1,166 +1,144 @@
-// Persisted most-recently-used application launch order with debounced private disk writes.
+// Persisted most-recently-used application launch order backed by hardened private storage.
 //
-// Keeps launcher empty-query ordering responsive without waiting on disk during app activation
-// while protecting the user's launch history with owner-only file permissions.
+// Delegates `WMPlatform.PrivateFileStore` I/O, coalescing, fail-closed FSM state, and static OSLog
+// hygiene to `CoalescedPrivateFileWriter` while preserving corrupt files across passive startup
+// seeds and healing them on explicit launches.
 
 import Foundation
-import OSLog
 
-/// Persists launch recency so search ordering survives restarts; owned outside any view so the
-/// models can share one store. Main-actor isolated by target default, keeping `pendingSave` single-threaded.
+/// Persists launch recency so empty-query search ordering survives restarts; owned outside any view
+/// so launcher models share one store. Main-actor isolated by target default.
 final class RecentApplicationsStore {
-    private let fileSystem: FileSystemProtocol
-    private let storageURL: URL
+    /// Storage limits, temp-file prefix, and coalescing cadence for `recent_applications.json`.
+    nonisolated enum Limit {
+        static let fileName = "recent_applications.json"
+        /// Sibling staging prefix cleaned up by `WMPlatform.PrivateFileStore` on failure.
+        static let tempPrefix = ".recent-apps-"
+        /// Caps empty-query recents length alongside the serialized JSON byte bound.
+        static let maxCount = 50
+        static let maxBytes = 64 * 1024
+        /// Every Cmd-Tab is an activation, so one save per window bounds disk writes and fsyncs; a
+        /// crash loses at most this window of empty-query sort order.
+        static let saveDelay: Duration = .seconds(5)
+    }
 
-    /// Serializes reads and mutations of `recentBundlePaths` across main and persistence queues.
-    private let queue = DispatchQueue(label: "sweetmx.recentApps", qos: .userInitiated)
-    /// Orders disk writes so an earlier snapshot can never overwrite a later launch order.
-    private let persistenceQueue = DispatchQueue(label: "sweetmx.recentApps.persistence", qos: .utility)
+    typealias PersistenceState = PrivateFilePersistenceState
 
-    private let fileName = "recent_applications.json"
-    /// Caps persisted file size and empty-query recents length.
-    private let maxCount = 50
-    /// Every Cmd-Tab is an activation, so saving each one rewrote and fsynced the file many times a
-    /// minute. One save per window bounds the rate; a crash loses at most this much ordering, which
-    /// only affects how the empty query is sorted.
-    private static let saveDelay: Duration = .seconds(5)
-
-    private var recentBundlePaths: [String] = []
-    /// The delayed save, if one is waiting. Nil means the file already holds the latest order.
-    private var pendingSave: Task<Void, Never>?
-    /// Records a failed save; the domain and code only, because the file lists which apps the user opens.
-    private let logger = Logger(
-        subsystem: LogSubsystem.name,
-        category: "recentApps"
+    private static let writerPolicy = CoalescedPrivateFileWriter.Policy(
+        tempPrefix: Limit.tempPrefix,
+        maxBytes: Limit.maxBytes,
+        saveDelay: Limit.saveDelay,
+        queueLabel: "sweetmx.recentApps.persistence",
+        logCategory: "recentApps",
+        operationPrefix: "recent-apps",
+        label: "recent applications"
     )
 
-    init(fileSystem: FileSystemProtocol) {
-        self.fileSystem = fileSystem
+    /// Default owner-only path under SweetMX's Application Support directory.
+    static func defaultStorageURL() -> URL {
+        AppDataLocation.directoryURL().appendingPathComponent(Limit.fileName)
+    }
 
-        let appSupportURL = fileSystem.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
-            ?? fileSystem.homeDirectoryForCurrentUser
-        let appDirectory = appSupportURL.appendingPathComponent(AppDataLocation.folderName, isDirectory: true)
-        if !fileSystem.fileExists(atPath: appDirectory.path) {
-            try? fileSystem.createDirectory(at: appDirectory, withIntermediateDirectories: true)
+    var persistenceState: PersistenceState {
+        writer.state
+    }
+
+    private let writer: CoalescedPrivateFileWriter
+    private var recentBundlePaths: [String] = []
+
+    /// Configures recents storage (`storageURL == nil` keeps ordering strictly in memory for tests).
+    init(storageURL: URL? = RecentApplicationsStore.defaultStorageURL()) {
+        writer = CoalescedPrivateFileWriter(storageURL: storageURL, policy: Self.writerPolicy)
+        writer.encodeSnapshot = { [weak self] in
+            self.flatMap { Self.encodeRecents($0.recentBundlePaths) }
         }
-        storageURL = appDirectory.appendingPathComponent(fileName)
-
-        recentBundlePaths = loadRecentsFromDisk()
+        recentBundlePaths = writer.load(decode: Self.decodeRecents(from:)) ?? []
     }
 
-    /// Launch order, most recent first, so the empty-query list can put these apps ahead of the
-    /// alphabetical rest. May name apps that are no longer installed; the caller skips those.
+    /// Launch order, most recent first, so empty queries show recent apps ahead of alphabetical rest.
+    /// Entries may refer to uninstalled apps; callers skip paths missing from the current index.
     func recentOrder() -> [String] {
-        queue.sync { recentBundlePaths }
+        recentBundlePaths
     }
 
-    /// Moves an app to the front of the recents once it launched, so the order follows real use. Persisting
-    /// is delayed and coalesced because a launch must not wait on disk, and app switching would otherwise
-    /// rewrite the file on every activation.
-    ///
-    /// Returns whether the order changed, so callers can skip refreshing views when it did not.
+    /// Moves a valid local path to the front of recents after launch, coalescing disk writes so
+    /// switching apps stays off the main thread. Returns whether the order changed.
     @discardableResult
     func recordLaunch(bundlePath: String) -> Bool {
-        let changed = queue.sync { () -> Bool in
-            // Switching back to the app already in front leaves the order as it is.
-            guard recentBundlePaths.first != bundlePath else { return false }
-            var updated = recentBundlePaths.filter { $0 != bundlePath }
-            updated.insert(bundlePath, at: 0)
-            if updated.count > maxCount {
-                updated = Array(updated.prefix(maxCount))
-            }
-            recentBundlePaths = updated
-            return true
+        guard URL.isValidLocalAbsolutePath(bundlePath) else { return false }
+        guard recentBundlePaths.first != bundlePath else {
+            writer.scheduleRetryIfDirty(allowCorruptOverwrite: true)
+            return false
         }
 
-        if changed {
-            scheduleSave()
+        var updated = recentBundlePaths.filter { $0 != bundlePath }
+        updated.insert(bundlePath, at: 0)
+        if updated.count > Limit.maxCount {
+            updated = Array(updated.prefix(Limit.maxCount))
         }
-        return changed
+        recentBundlePaths = updated
+        writer.markDirty(mode: .coalesced, allowCorruptOverwrite: true)
+        return true
     }
 
-    /// Writes a waiting delayed save now and waits for every save to reach disk, so quitting inside the
-    /// save window keeps the latest order.
-    func flushPendingPersistence() {
-        if let pending = pendingSave {
-            pending.cancel()
-            pendingSave = nil
-            persistRecentsAsync(queue.sync { recentBundlePaths })
-        }
-        persistenceQueue.sync {}
-    }
-
-    /// Gives a first run something to show before the user has launched anything. Ignored once recents
-    /// exist, so the user's own history is never overwritten by defaults.
+    /// Gives a first run initial ordering before the user launches anything. Ignored once recents
+    /// exist, and never writes over a corrupt or unsafe on-disk file during passive startup.
     func seedIfEmpty(with bundlePaths: [String]) {
-        var seen = Set<String>()
-        var ordered: [String] = []
-        ordered.reserveCapacity(bundlePaths.count)
-
-        for path in bundlePaths {
-            if seen.insert(path).inserted {
-                ordered.append(path)
-            }
-        }
-
+        guard recentBundlePaths.isEmpty else { return }
+        let ordered = Self.normalizePaths(bundlePaths)
         guard !ordered.isEmpty else { return }
 
-        let snapshot = queue.sync { () -> [String]? in
-            guard recentBundlePaths.isEmpty else { return nil }
-            let limited = Array(ordered.prefix(maxCount))
-            recentBundlePaths = limited
-            return limited
-        }
-
-        guard let snapshot else { return }
-        // A seed is one write at startup, so it saves at once and never waits on the save window.
-        persistRecentsAsync(snapshot)
+        recentBundlePaths = ordered
+        // `canPersist` keeps `.corruptPreserved` and `.refusedUnsafe` untouched on disk while still
+        // tracking in-memory divergence so an explicit launch later heals cleanly.
+        writer.markDirty(mode: .immediate)
     }
 
-    /// Starts one delayed save unless one is already waiting. The save reads the order when it fires, so
-    /// every activation inside the window lands in that single write.
-    private func scheduleSave() {
-        guard pendingSave == nil else { return }
-        pendingSave = Task { [weak self] in
-            do {
-                try await Task.sleep(for: Self.saveDelay)
-            } catch {
-                // Cancelled because a flush already wrote this order.
-                return
+    /// Cancels a waiting delayed save, drains any finished background outcome, and flushes unsaved
+    /// launch changes synchronously so quitting inside the save window preserves the latest order.
+    func flushPendingPersistence() {
+        writer.flush()
+    }
+
+    /// Validates raw decoded JSON `[String]` strictly against size, count, and lexical path bounds
+    /// without requiring `.app` so pre-existing entries from `NSWorkspace` remain readable.
+    private nonisolated static func decodeRecents(from data: Data) -> [String]? {
+        guard data.count <= Limit.maxBytes,
+              let decoded = try? JSONDecoder().decode([String].self, from: data),
+              decoded.count <= Limit.maxCount,
+              decoded.allSatisfy(URL.isValidLocalAbsolutePath)
+        else { return nil }
+        return deduplicatePreservingOrder(decoded)
+    }
+
+    /// Encodes normalized recents without slash escaping, trimming oldest tail entries if long paths
+    /// would push the serialized array past `Limit.maxBytes`.
+    private nonisolated static func encodeRecents(_ paths: [String]) -> Data? {
+        var candidate = normalizePaths(paths)
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.withoutEscapingSlashes]
+        while true {
+            guard let data = try? encoder.encode(candidate) else { return nil }
+            if data.count <= Limit.maxBytes {
+                return data
             }
-            // A flush can cancel after the sleep ended but before this resumed; it already wrote, and
-            // clearing pendingSave here could drop a newer save it scheduled.
-            guard !Task.isCancelled, let self else { return }
-            pendingSave = nil
-            persistRecentsAsync(queue.sync { recentBundlePaths })
+            guard !candidate.isEmpty else { return nil }
+            candidate.removeLast()
         }
     }
 
-    /// Saves owner-only, like the clipboard history: launch history shows what the user works with, and
-    /// the umask default would leave it readable by other users once the directory is moved or loosened.
-    /// A failed save is logged and otherwise ignored, because recents only order results and the next
-    /// launch saves again.
-    private func persistRecentsAsync(_ snapshot: [String]) {
-        persistenceQueue.async { [snapshot, storageURL, fileSystem, logger] in
-            do {
-                let data = try JSONEncoder().encode(snapshot)
-                try fileSystem.writePrivateFile(data, to: storageURL)
-            } catch {
-                let failure = error as NSError
-                logger.error("Recent applications save failed: \(failure.domain, privacy: .public) \(failure.code, privacy: .public)")
-            }
-        }
+    private nonisolated static func normalizePaths(_ paths: [String]) -> [String] {
+        let valid = paths.filter(URL.isValidLocalAbsolutePath)
+        return Array(deduplicatePreservingOrder(valid).prefix(Limit.maxCount))
     }
 
-    /// Degrades missing or corrupt history to empty because recents only govern empty-query sorting.
-    private func loadRecentsFromDisk() -> [String] {
-        guard fileSystem.fileExists(atPath: storageURL.path), let data = fileSystem.contents(atPath: storageURL.path) else { return [] }
-
-        do {
-            let decoder = JSONDecoder()
-            return try decoder.decode([String].self, from: data)
-        } catch {
-            return []
+    private nonisolated static func deduplicatePreservingOrder(_ paths: [String]) -> [String] {
+        var seen = Set<String>(minimumCapacity: paths.count)
+        var ordered: [String] = []
+        ordered.reserveCapacity(paths.count)
+        for path in paths where seen.insert(path).inserted {
+            ordered.append(path)
         }
+        return ordered
     }
 }
