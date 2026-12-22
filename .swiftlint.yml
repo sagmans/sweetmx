@@ -31,7 +31,7 @@ disabled_rules:
   - for_where
   - todo
 
-# Some default rules are noisy for Swift packages / test helpers
+  # Some default rules are noisy for Swift packages / test helpers
   - compiler_protocol_init
   - opening_brace
   - redundant_discardable_let
@@ -39,7 +39,7 @@ disabled_rules:
   - force_try
   - non_optional_string_data_conversion
 
-# Prefer SwiftFormat for whitespace/indentation.
+  # Prefer SwiftFormat for whitespace/indentation.
   - trailing_whitespace
 
 # Opt-in rules chosen for high signal and zero repo noise:
