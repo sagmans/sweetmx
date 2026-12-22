@@ -116,8 +116,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         // Start watching before the scan so an install during startup queues a refresh.
         indexer.startMonitoring()
+        // Warm cached apps immediately in display order so opening App Search right after launch
+        // does not wait for the full filesystem rescan to finish.
+        launcher.prewarmAppIcons(applications: indexer.allApplications)
         indexer.scanForApplicationsAsync { [weak launcher] apps in
-            launcher?.prewarmAppIcons(applications: apps)
+            launcher?.prewarmAppIcons(applications: apps, replaceQueued: true)
             launcher?.handleInitialIndexScanComplete()
         }
         return launcher

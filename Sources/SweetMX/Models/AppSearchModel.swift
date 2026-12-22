@@ -74,6 +74,11 @@ nonisolated struct AlphabeticalAppRows {
         }
         return ordered
     }
+
+    /// Reuses `AlphabeticalAppRows` so prewarm order cannot drift from empty-query display order.
+    static func orderedBundlePaths(applications: [ApplicationInfo], recentPaths: [String]) -> [String] {
+        AlphabeticalAppRows(applications: applications, revision: 0).ordered(recentPaths: recentPaths).map(\.id)
+    }
 }
 
 /// How a launch request ended, kept as plain values so it can cross from the workspace callback.
@@ -352,6 +357,11 @@ final class AppSearchModel {
     }
 
     // MARK: - Recents & Ranking Persistence
+
+    /// Current launch-recency order exposed read-only so icon prewarming matches empty-query display order.
+    func recentBundlePaths() -> [String] {
+        recents.recentOrder()
+    }
 
     /// Current indexed application list exposed read-only for ranking visibility surfaces.
     var installedApplications: [ApplicationInfo] {

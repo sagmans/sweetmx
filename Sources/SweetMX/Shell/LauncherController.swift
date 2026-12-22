@@ -18,6 +18,8 @@ final class LauncherController: NSObject, NSWindowDelegate {
 
     /// Shared by rows and the ranking inspector so icons load from one cache and queue.
     private let iconCache: AppIconCache
+    /// Serializes prewarm ordering so a cached startup pass can never overwrite a later scan refresh.
+    private let prewarmOrderQueue = DispatchQueue(label: "sweetmx.icons.prewarmOrder", qos: .utility)
     /// Shared by rows and the preview so each clip image is decoded once.
     private let imageCache = ClipboardImageCache()
     /// Lazily opened standalone ranking inspector reusing `model` and `iconCache`.
@@ -185,11 +187,19 @@ final class LauncherController: NSObject, NSWindowDelegate {
         model.searchShortcutHelp = help
     }
 
-    /// Loads icons on a utility queue ahead of the first search so decoding never stalls startup or typing.
-    func prewarmAppIcons(applications: [ApplicationInfo]) {
-        let bundlePaths = applications.map(\.bundlePath)
-        DispatchQueue.global(qos: .utility).async { [iconCache] in
-            iconCache.prewarm(bundlePaths: bundlePaths)
+    /// Loads icons on a utility queue ahead of the first search in display order (recents first, then
+    /// alphabetical) so visible rows warm before hidden bundles without stalling startup or typing.
+    /// Pass `replaceQueued: true` after a full rescan so newly discovered apps reorder ahead of
+    /// unstarted cached entries.
+    func prewarmAppIcons(applications: [ApplicationInfo], replaceQueued: Bool = false) {
+        guard replaceQueued || !applications.isEmpty else { return }
+        let recentPaths = applications.isEmpty ? [] : model.apps.recentBundlePaths()
+        prewarmOrderQueue.async { [iconCache] in
+            let orderedPaths = AlphabeticalAppRows.orderedBundlePaths(
+                applications: applications,
+                recentPaths: recentPaths
+            )
+            iconCache.prewarm(bundlePaths: orderedPaths, replaceQueued: replaceQueued)
         }
     }
 

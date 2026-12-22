@@ -1,4 +1,4 @@
-// Application search result row and notification-driven icon view for the launcher list.
+// Application search result row and live-updating icon view for the launcher list.
 //
 // Keeps row equality scoped to displayed data and selection so typing skips unchanged rows, while
 // `AppIconView` handles placeholder-to-icon swaps and derived glow updates in one reusable place.
@@ -54,10 +54,10 @@ enum RowSubtitle {
     }
 }
 
-/// An app icon that redraws when the cache finishes loading it.
+/// An app icon that swaps in its cached artwork and glow as soon as background loading completes.
 ///
-/// The cache hands out a placeholder first and loads the real icon off the main thread, so the view
-/// listens for the load notification instead of polling.
+/// Uses atomic cache awaits via `.task(id:)` rather than subscribing to notifications after `body`,
+/// and retains resolved values per path so `NSCache` evictions cannot stall a visible row on `app.dashed`.
 struct AppIconView: View {
     let bundlePath: String
     let icons: AppIconCache
@@ -66,37 +66,81 @@ struct AppIconView: View {
     var size = DesignTokens.Layout.iconSize
     var glows = true
 
-    /// Bumped on load notifications so the body re-reads the cache.
-    @State private var loadCount = 0
+    /// Scoped by `bundlePath` so awaited values survive `NSCache` eviction without leaking across reused views.
+    @State private var resolvedIcon: (path: String, image: NSImage)?
+    @State private var resolvedAverage: (path: String, color: Color?)?
+
+    /// Single pending stage for `.task(id:)`, avoiding illegal dual-missing states.
+    private enum PendingLoad: Equatable {
+        case icon(String)
+        case average(String)
+    }
 
     var body: some View {
-        let icon = icons.icon(forBundlePath: bundlePath)
+        let iconState: AppIconCache.IconState = if let resolvedIcon, resolvedIcon.path == bundlePath {
+            .cached(resolvedIcon.image)
+        } else {
+            icons.iconState(forBundlePath: bundlePath)
+        }
+        let averageState: AppIconCache.ColorState = if !glows {
+            .cached(nil)
+        } else if let resolvedAverage, resolvedAverage.path == bundlePath {
+            .cached(resolvedAverage.color)
+        } else if case let .cached(loadedIcon) = iconState {
+            icons.averageColorState(forBundlePath: bundlePath, fallbackIcon: loadedIcon)
+        } else {
+            .pending
+        }
+        let pendingLoad: PendingLoad? = switch (iconState, averageState) {
+        case (.pending, _): .icon(bundlePath)
+        case (.cached, .pending): .average(bundlePath)
+        default: nil
+        }
+        let glowColor: Color? = if case let .cached(color) = averageState {
+            color
+        } else {
+            nil
+        }
+        let backingIcon: NSImage? = if case let .cached(image) = iconState {
+            image
+        } else {
+            nil
+        }
+
         // A placeholder has no representations; showing a symbol keeps the row from looking broken
         // while the real icon loads or if loading fails.
         Group {
-            if icon.representations.isEmpty {
+            if iconState.image.representations.isEmpty {
                 Image(systemName: DesignTokens.Symbol.missingIcon)
                     .resizable()
                     .scaledToFit()
                     .foregroundStyle(.secondary)
             } else {
-                Image(nsImage: icon)
+                Image(nsImage: iconState.image)
                     .resizable()
                     .scaledToFit()
             }
         }
         .frame(width: size, height: size)
         // The glow borrows the icon's own tone so each app has a soft identity color; absent until the
-        // background average lands, which is why the view re-reads on the load notification.
+        // background average lands, which triggers a second targeted update after the icon itself draws.
         .shadow(
-            color: (glows ? icons.averageColor(forBundlePath: bundlePath) : nil)?.opacity(DesignTokens.Palette.iconGlowOpacity) ?? .clear,
+            color: glowColor?.opacity(DesignTokens.Palette.iconGlowOpacity) ?? .clear,
             radius: DesignTokens.Metrics.iconGlowRadius
         )
-        // Changing identity forces the icon and derived glow to re-read from cache once loaded.
-        .id(loadCount)
-        .onReceive(NotificationCenter.default.publisher(for: AppIconCache.didLoad)) { note in
-            if note.userInfo?[AppIconCache.pathKey] as? String == bundlePath {
-                loadCount += 1
+        .task(id: pendingLoad) {
+            guard let pendingLoad else { return }
+            switch pendingLoad {
+            case let .icon(path):
+                if let image = await icons.ensureIconLoaded(bundlePath: path), !Task.isCancelled {
+                    resolvedIcon = (path, image)
+                }
+            case let .average(path):
+                if case let .cached(color) = await icons.ensureAverageLoaded(bundlePath: path, fallbackIcon: backingIcon),
+                   !Task.isCancelled
+                {
+                    resolvedAverage = (path, color)
+                }
             }
         }
         .accessibilityHidden(true)
