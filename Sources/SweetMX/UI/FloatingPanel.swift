@@ -115,7 +115,8 @@ class FloatingPanel: NSPanel {
 
     init(
         contentRect: NSRect,
-        styleMask: NSWindow.StyleMask = [.nonactivatingPanel, .fullSizeContentView, .borderless],
+        // Omit `.fullSizeContentView` because borderless panels have no titlebar chrome to extend under.
+        styleMask: NSWindow.StyleMask = [.nonactivatingPanel, .borderless],
         collectionBehavior: NSWindow.CollectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
     ) {
         super.init(
@@ -128,7 +129,8 @@ class FloatingPanel: NSPanel {
         self.collectionBehavior = collectionBehavior
         isOpaque = false
         backgroundColor = .clear
-        hasShadow = true
+        // Disable WindowServer shadows so macOS never traces square or aliased dark rims around rounded glass.
+        hasShadow = false
         // Panels never activate SweetMX, so deactivate-hide would desync from controller visibility.
         hidesOnDeactivate = false
         // Controllers retain panels across show/hide cycles without rebuilding AppKit window state.

@@ -15,7 +15,7 @@ final class ScratchpadPanel: FloatingPanel {
         // Omit `.transient` so the floating scratchpad stays visible beside other apps across Spaces.
         super.init(
             contentRect: contentRect,
-            styleMask: [.nonactivatingPanel, .fullSizeContentView, .borderless, .resizable],
+            styleMask: [.nonactivatingPanel, .borderless, .resizable],
             collectionBehavior: [.canJoinAllSpaces, .fullScreenAuxiliary]
         )
         minSize = ScratchpadTokens.Layout.minSize

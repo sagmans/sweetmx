@@ -31,6 +31,7 @@ struct LauncherView: View {
     }
 
     var body: some View {
+        let shape = RoundedRectangle(cornerRadius: DesignTokens.Layout.cornerRadius)
         GlassEffectContainer(spacing: DesignTokens.Metrics.glassMergeSpacing) {
             // A flexible body keeps the search bar and footer fixed whatever the result count; without
             // it an empty state shrinks and the stack centers in the fixed-size panel.
@@ -62,7 +63,7 @@ struct LauncherView: View {
             .glassEffectID(DesignTokens.Glass.bodyID, in: glassSpace)
             // The wash is the same in both modes, so the hairline carries the mode accent.
             .overlay {
-                RoundedRectangle(cornerRadius: DesignTokens.Layout.cornerRadius)
+                shape
                     .strokeBorder(tint.opacity(hairlineOpacity), lineWidth: DesignTokens.Metrics.hairline)
                     // Keep the decorative border from intercepting clicks along panel edges.
                     .allowsHitTesting(false)
@@ -70,6 +71,9 @@ struct LauncherView: View {
         }
         // Top alignment keeps the search bar anchored while mode changes resize the panel height/width.
         .frame(width: size.width, height: size.height, alignment: .top)
+        // Clip outside `GlassEffectContainer` because its backdrop shadow renders past inner clips,
+        // filling the panel's rectangular window spandrels.
+        .clipShape(shape)
         .panelPresentation(isPresented: model.isPresented)
         .animation(DesignTokens.motion(DesignTokens.Motion.open, reduceMotion: reduceMotion), value: model.mode)
     }
