@@ -15,36 +15,24 @@
 from __future__ import annotations
 
 import argparse
-import base64
 import datetime
-import hashlib
 import json
 import math
 import os
 import re
-import ssl
-import stat
 import sys
 import tempfile
-import urllib.error
-import urllib.parse
-import urllib.request
 import zoneinfo
 from dataclasses import dataclass
 from pathlib import Path
 
-NATURAL_EARTH_URL = (
-    "https://raw.githubusercontent.com/nvkelso/natural-earth-vector/"
-    "v5.1.2/geojson/ne_110m_land.geojson"
+from world_clock_land_map import (
+    COORD_SCALE,
+    build_map_payload_swift,
+    read_bounded_regular_file,
 )
-NATURAL_EARTH_SHA256 = (
-    "9e0729ee253ca7d7a5c4ae9395fb1902264c5377c52e224d13dd85010e2835d9"
-)
-FETCH_TIMEOUT_SECONDS = 30
-MAX_GEOJSON_BYTES = 8 * 1024 * 1024
+
 MAX_TEXT_INPUT_BYTES = 1 * 1024 * 1024
-COORD_SCALE = 100
-BASE64_WRAP_COLS = 100
 DEFAULT_ZONE_TAB = Path("/usr/share/zoneinfo/zone.tab")
 DEFAULT_CITIES_TABLE = Path(__file__).resolve().with_name("world-clock-cities.txt")
 SLUG_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
@@ -124,17 +112,6 @@ LEGACY_TIMEZONE_LINKS: dict[str, str] = {
     "Etc/GMT-14": "Pacific/Kiritimati",
 }
 
-MAP_PAYLOAD_SWIFT_TEMPLATE = '''// Offline Natural Earth 110m land polygon payload emitted by scripts/generate-world-clock-data.py.
-// Source: Public Domain Natural Earth v5.1.2 (ne_110m_land.geojson), quantized to 0.01 deg.
-
-nonisolated extension WorldClockMapData {
-    /// Base64-encoded zigzag delta varints at 0.01 deg resolution (`__RING_COUNT__` rings, `__VERTEX_COUNT__` vertices).
-    static let packedPolygons: StaticString = """
-__PACKED_BODY__
-    """
-}
-'''
-
 CATALOG_DATA_SWIFT_TEMPLATE = '''// Offline world clock city catalog payload and IANA fallback table emitted by scripts/generate-world-clock-data.py.
 // Timezone fallback metadata derives from Public Domain tzdb zone.tab.
 
@@ -171,144 +148,6 @@ class ZoneTabEntry:
     iana: str
 
 
-def _zigzag(value: int) -> int:
-    return (value << 1) ^ (value >> 63)
-
-
-def _append_uvarint(buffer: bytearray, value: int) -> None:
-    while value >= 0x80:
-        buffer.append((value & 0x7F) | 0x80)
-        value >>= 7
-    buffer.append(value)
-
-
-class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        raise urllib.error.HTTPError(
-            req.full_url,
-            code,
-            f"refusing HTTP redirect to {newurl}",
-            headers,
-            fp,
-        )
-
-
-def _fetch_natural_earth_bytes(url: str) -> bytes:
-    parsed = urllib.parse.urlparse(url)
-    if parsed.scheme.lower() != "https":
-        raise ValueError(f"refusing non-HTTPS Natural Earth URL: {url}")
-    request = urllib.request.Request(
-        url,
-        headers={"User-Agent": "SweetMX-WorldClock-Generator/1.0"},
-    )
-    context = ssl.create_default_context()
-    opener = urllib.request.build_opener(
-        _NoRedirectHandler(), urllib.request.HTTPSHandler(context=context)
-    )
-    try:
-        with opener.open(request, timeout=FETCH_TIMEOUT_SECONDS) as response:
-            payload = response.read(MAX_GEOJSON_BYTES + 1)
-    except (OSError, urllib.error.URLError) as exc:
-        raise RuntimeError(f"failed downloading {url}: {exc}") from exc
-    if len(payload) > MAX_GEOJSON_BYTES:
-        raise ValueError(f"downloaded payload exceeds {MAX_GEOJSON_BYTES} bytes")
-    digest = hashlib.sha256(payload).hexdigest()
-    if digest != NATURAL_EARTH_SHA256:
-        raise ValueError(
-            f"SHA-256 mismatch: expected {NATURAL_EARTH_SHA256}, got {digest}"
-        )
-    return payload
-
-
-def _read_bounded_regular_file(path: Path, max_bytes: int, label: str) -> bytes:
-    if path.is_symlink():
-        raise ValueError(f"refusing symlinked {label} path: {path}")
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
-    fd = os.open(path, flags)
-    try:
-        file_stat = os.fstat(fd)
-        if not stat.S_ISREG(file_stat.st_mode):
-            raise ValueError(f"refusing non-regular {label} path: {path}")
-        if file_stat.st_size > max_bytes:
-            raise ValueError(f"{label} exceeds {max_bytes} bytes: {path}")
-        chunks: list[bytes] = []
-        remaining = max_bytes + 1
-        while remaining > 0:
-            chunk = os.read(fd, min(65_536, remaining))
-            if not chunk:
-                break
-            chunks.append(chunk)
-            remaining -= len(chunk)
-        data = b"".join(chunks)
-    finally:
-        os.close(fd)
-    if len(data) > max_bytes:
-        raise ValueError(f"{label} exceeds {max_bytes} bytes: {path}")
-    return data
-
-
-def _read_local_geojson(path: Path) -> bytes:
-    return _read_bounded_regular_file(path, MAX_GEOJSON_BYTES, "GeoJSON")
-
-
-def _quantize_ring(raw_ring: list[list[float]]) -> list[tuple[int, int]]:
-    points = (
-        raw_ring[:-1] if len(raw_ring) > 1 and raw_ring[0] == raw_ring[-1] else raw_ring
-    )
-    quantized: list[tuple[int, int]] = []
-    for coord in points:
-        lon = max(-180.0, min(180.0, float(coord[0])))
-        lat = max(-90.0, min(90.0, float(coord[1])))
-        item = (round(lon * COORD_SCALE), round(lat * COORD_SCALE))
-        if not quantized or item != quantized[-1]:
-            quantized.append(item)
-    if len(quantized) > 1 and quantized[-1] == quantized[0]:
-        quantized.pop()
-    return quantized
-
-
-def _extract_land_rings(geojson_bytes: bytes) -> list[list[tuple[int, int]]]:
-    doc = json.loads(geojson_bytes.decode("utf-8"))
-    features = doc.get("features")
-    if not isinstance(features, list) or not features:
-        raise ValueError("GeoJSON contains no features")
-    rings: list[list[tuple[int, int]]] = []
-    for feature in features:
-        geom = feature.get("geometry") or {}
-        gtype = geom.get("type")
-        coords = geom.get("coordinates") or []
-        polygons = (
-            [coords]
-            if gtype == "Polygon"
-            else coords
-            if gtype == "MultiPolygon"
-            else []
-        )
-        for polygon in polygons:
-            for raw_ring in polygon:
-                ring = _quantize_ring(raw_ring)
-                if len(ring) >= 3:
-                    rings.append(ring)
-    if not rings:
-        raise ValueError("GeoJSON produced no valid polygon rings")
-    return rings
-
-
-def _encode_rings_base64(rings: list[list[tuple[int, int]]]) -> str:
-    buffer = bytearray()
-    _append_uvarint(buffer, len(rings))
-    for ring in rings:
-        _append_uvarint(buffer, len(ring))
-        prev_lon = 0
-        prev_lat = 0
-        for lon_q, lat_q in ring:
-            _append_uvarint(buffer, _zigzag(lon_q - prev_lon))
-            _append_uvarint(buffer, _zigzag(lat_q - prev_lat))
-            prev_lon = lon_q
-            prev_lat = lat_q
-    return base64.b64encode(bytes(buffer)).decode("ascii")
-
-
 def _parse_iso6709(coord: str) -> tuple[float, float]:
     match = ISO6709_RE.match(coord)
     if not match:
@@ -327,7 +166,7 @@ def _parse_iso6709(coord: str) -> tuple[float, float]:
 
 
 def _load_zone_tab(zone_tab_path: Path) -> list[ZoneTabEntry]:
-    raw_bytes = _read_bounded_regular_file(
+    raw_bytes = read_bounded_regular_file(
         zone_tab_path, MAX_TEXT_INPUT_BYTES, "zone.tab"
     )
     entries: list[ZoneTabEntry] = []
@@ -370,7 +209,7 @@ def _validate_city_row(raw_line: str, seen_ids: set[str]) -> CityRecord:
 
 def _validate_cities(cities_table_path: Path) -> list[CityRecord]:
     """Load and validate every curated city record before generating Swift code."""
-    raw_bytes = _read_bounded_regular_file(
+    raw_bytes = read_bounded_regular_file(
         cities_table_path, MAX_TEXT_INPUT_BYTES, "cities table"
     )
     seen_ids: set[str] = set()
@@ -392,13 +231,20 @@ def _haversine_km(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
     return 2.0 * r_km * math.asin(min(1.0, math.sqrt(a)))
 
 
+def _offset_seconds(tz: zoneinfo.ZoneInfo, moment: datetime.datetime) -> int:
+    offset = tz.utcoffset(moment)
+    if offset is None:
+        raise ValueError(
+            f"timezone {tz.key} has no UTC offset for {moment.isoformat()}"
+        )
+    return int(offset.total_seconds())
+
+
 def _offset_pair(iana: str) -> tuple[int, int]:
     tz = zoneinfo.ZoneInfo(iana)
     jan = datetime.datetime(2026, 1, 15, 12, 0, tzinfo=datetime.UTC)
     jul = datetime.datetime(2026, 7, 15, 12, 0, tzinfo=datetime.UTC)
-    return int(tz.utcoffset(jan).total_seconds()), int(
-        tz.utcoffset(jul).total_seconds()
-    )
+    return _offset_seconds(tz, jan), _offset_seconds(tz, jul)
 
 
 def _pick_best_fallback_city(
@@ -459,21 +305,6 @@ def _build_iana_fallbacks(
         )
         fallbacks.append((iana, city_idx))
     return fallbacks
-
-
-def _render_map_payload_swift(
-    b64_payload: str, ring_count: int, vertex_count: int
-) -> str:
-    wrapped = [
-        b64_payload[idx : idx + BASE64_WRAP_COLS]
-        for idx in range(0, len(b64_payload), BASE64_WRAP_COLS)
-    ]
-    body = "\\\n".join(f"    {line}" for line in wrapped)
-    return (
-        MAP_PAYLOAD_SWIFT_TEMPLATE.replace("__RING_COUNT__", str(ring_count))
-        .replace("__VERTEX_COUNT__", str(vertex_count))
-        .replace("__PACKED_BODY__", body)
-    )
 
 
 def _pack_catalog_payload(
@@ -576,21 +407,13 @@ def main(argv: list[str]) -> int:
         catalog_data_swift = _render_catalog_data_swift(cities, fallbacks)
 
         if not args.catalog_only:
-            geojson_bytes = (
-                _fetch_natural_earth_bytes(NATURAL_EARTH_URL)
-                if args.fetch
-                else _read_local_geojson(args.land_geojson)
-            )
-            rings = _extract_land_rings(geojson_bytes)
-            b64_payload = _encode_rings_base64(rings)
-            vertex_count = sum(len(ring) for ring in rings)
-            map_payload_swift = _render_map_payload_swift(
-                b64_payload, len(rings), vertex_count
+            map_payload_swift, packed_bytes, ring_count = build_map_payload_swift(
+                fetch=args.fetch, land_geojson=args.land_geojson
             )
             _write_atomic(out_dir / "WorldClockCatalogData.swift", catalog_data_swift)
             _write_atomic(out_dir / "WorldClockMapPayload.swift", map_payload_swift)
             print(
-                f"Generated WorldClockMapPayload.swift ({len(b64_payload)} B packed, {len(rings)} rings) "
+                f"Generated WorldClockMapPayload.swift ({packed_bytes} B packed, {ring_count} rings) "
                 f"and WorldClockCatalogData.swift ({len(cities)} cities, {len(fallbacks)} IANA fallbacks)"
             )
         else:
