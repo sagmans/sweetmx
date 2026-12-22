@@ -154,10 +154,8 @@ done
 
 filter_csv=''
 if [[ $# -gt 0 ]]; then
-	filter_csv=$(
-		IFS=,
-		printf '%s' "$*"
-	)
+	joined=$(printf ',%s' "$@")
+	filter_csv="${joined#,}"
 fi
 
 printf 'Building debug SweetMX...\n'
