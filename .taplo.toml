@@ -1,0 +1,22 @@
+# Repository Taplo config for TOML formatting and validation (.githooks/lib/checks/toml.sh).
+# Intentional invalid-syntax test fixtures under Tests/WMScenarios/config/invalid/ are
+# excluded here while all valid TOML fixtures and configs remain checked.
+
+# Deliberately unparseable TOML fixtures asserting parser error diagnostics in tests.
+exclude = [
+  "Tests/WMScenarios/config/invalid/duplicate-gesture.toml",
+  "Tests/WMScenarios/config/invalid/duplicate-key.toml",
+  "Tests/WMScenarios/config/invalid/trailing-text.toml",
+]
+
+[formatting]
+# Two spaces keeps nested tables readable in line-wrapped diffs.
+indent_string = "  "
+# LF line endings match git config and Unix tooling.
+crlf = false
+# POSIX text files always terminate with a single newline.
+trailing_newline = true
+# Avoid re-indenting unrelated keys when one entry changes length.
+align_entries = false
+# Keep logical/commented key order instead of sorting alphabetically.
+reorder_keys = false
