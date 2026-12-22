@@ -17,20 +17,17 @@
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>1.3.0</string>
+	<string>1.4.0</string>
 	<key>CFBundleVersion</key>
-	<string>1.3.0</string>
+	<string>1.4.0</string>
 	<key>LSMinimumSystemVersion</key>
 	<string>26.0</string>
-	<!-- Menu-bar-only agent: keeps SweetMX out of the Dock and app switcher. -->
 	<key>LSUIElement</key>
 	<true/>
-	<!-- Shown by macOS Automation consent when Finder handles an admin-authorized Trash move. -->
 	<key>NSAppleEventsUsageDescription</key>
 	<string>SweetMX asks Finder to move an app to Trash when your account needs an administrator to do it.</string>
 	<key>NSHighResolutionCapable</key>
 	<true/>
-	<!-- Keep termination explicit so quit/SIGTERM always restores tiled windows and flushes state. -->
 	<key>NSSupportsAutomaticTermination</key>
 	<false/>
 	<key>NSSupportsSuddenTermination</key>

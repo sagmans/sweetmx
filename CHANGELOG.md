@@ -8,6 +8,33 @@ Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [1.4.0] - 2026-12-22
+
+### Added
+
+- World Clock floating map panel with offline world map, live solar day/night
+  terminator, customizable city pins, global shortcut, and menu bar integration
+- Frequency-weighted App Search ranking backed by local pick history and an App
+  Ranking inspector
+- Deferred startup session preservation in the window manager so live same-boot
+  windows unreachable during initial Accessibility discovery (native Full-Screen
+  Spaces, other Spaces, hidden apps, or momentarily stalled apps) remain
+  preserved in `wm-session.json` across restarts and restore cleanly on arrival
+
+### Changed
+
+- Modularized floating panel, shell chrome, World Clock, and App Search
+  internals and hardened local comment-freshness, type-check, and security hook
+  checks
+
+### Fixed
+
+- App Search now discovers newly installed, nested, and Cryptex-hosted app
+  bundles (including dotted executable names) without stale cache poisoning,
+  prefers real bundles over aliases, and deduplicates canonical paths
+- Window manager resolves the frontmost app cleanly when `AXFocusedUIElement` is
+  absent (such as Chromium and Electron apps)
+
 ## [1.3.0] - 2026-12-18
 
 ### Added
