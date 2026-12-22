@@ -8,6 +8,18 @@ Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [1.4.1] - 2026-12-22
+
+### Fixed
+
+- Opening App Search on a fresh start now loads visible and recent app icons
+  (and their colored glows) promptly and updates them live in place instead of
+  leaving rows stuck on placeholder squares until reopening, without causing
+  off-screen redraw storms
+- Floating overlays (launcher, Quick Scratchpad, and World Clock) no longer
+  display sharp rectangular shadow outlines, stepped top corner lines, or
+  tinted corner spandrels around rounded glass edges on macOS 26 and 27
+
 ## [1.4.0] - 2026-12-22
 
 ### Added
